@@ -1,0 +1,312 @@
+"""Independently replay a frozen development batch and export private usage reports."""
+
+import argparse
+from collections import Counter
+import csv
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+
+from bench import resources, run
+from bench.verify import truth_rows, verify
+from harness import adapters, slots
+from harness.common import label as run_label, read
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def verify_hash(root, name, expected):
+    path = root / name
+    check(path.resolve().is_relative_to(root.resolve()), "artifact outside archive")
+    run.require_file(path)
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            h.update(block)
+    check(h.hexdigest() == expected, f"hash mismatch for {name}")
+
+
+def count_tokens(agent, adapter):
+    """Count settled usage only. Streaming updates overlap final messages."""
+    if adapter == "claude":
+        events = [agent.get("usage")]
+        fields = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    else:
+        events = [m.get("usage") for m in agent["messages"]]
+        fields = ("input", "cacheWrite", "cacheRead", "output")
+    counts = Counter()
+    partial = bool(not agent.get("end") or agent.get("returncode") != 0 or agent.get("is_error"))
+    reasoning = 0
+    for event in events:
+        if not event or any(event.get(field) is None for field in fields):
+            partial = True
+            continue
+        values = [event[field] for field in fields]
+        if adapter == "pi":
+            check(sum(values) == event["totalTokens"], "Pi usage mismatch")
+            thought = event.get("reasoning")
+        else:
+            thought = (event.get("output_tokens_details") or {}).get("thinking_tokens")
+        check(all(type(n) is int and n >= 0 for n in values + [thought] if n is not None),
+              "invalid token count")
+        reasoning = None if thought is None or reasoning is None else reasoning + thought
+        counts.update(dict(zip(("input", "cache_write", "cache_read", "output"), values)))
+        counts["total"] += sum(values)
+    if not counts["total"]:
+        return {}, True
+    return dict(counts, reasoning=reasoning), bool(partial)
+
+
+def audit_agents(folder, alias, model, child_limit, stop):
+    agents = {}
+    intervals = []
+    responses, served, levels = set(), set(), set()
+    usage = Counter()
+    partial = False
+    children = sorted(p for p in folder.glob("child-*") if p.is_dir())
+    for directory in [folder / "root", *children]:
+        path = directory / "metrics.json"
+        agent = read(path)
+        child = path.parent.name != "root"
+        check(agent["child"] == child and agent["key"] == alias, "unexpected agent role")
+        check(agent["requested_effort"] == model["effort"], "wrong requested effort")
+        if child:
+            intervals.append((agent["start"], 1))
+            if agent.get("end"):
+                intervals.append((agent["end"], -1))
+        else:
+            normal = (agent.get("returncode") == 0 and not agent.get("failure")
+                      and not agent.get("is_error") and agent.get("finish") in ("success", "stop"))
+            expected = "timeout" if agent.get("timeout") else "auto" if normal else "error"
+            check(stop == expected, "stop classification mismatch")
+        if agent.get("effort"):
+            check(agent["effort"] == model["effort"], "wrong effort")
+        allowed = adapters.tool_names({"children": child_limit}, child)
+        if model["adapter"] == "claude" and agent.get("tools") is not None:
+            check(set(agent["tools"]) == {"mcp__lab__" + name for name in allowed}, "unexpected tools")
+        elif model["adapter"] == "pi":
+            for line in (directory / "stderr").read_text(errors="replace").splitlines():
+                if line.startswith("AIG_TOOLS="):
+                    check(set(json.loads(line.split("=", 1)[1])) == set(allowed), "unexpected tools")
+        if agent.get("model"):
+            check(agent["model"] == model["model"], "wrong requested model")
+        responses.update(agent.get("modelUsage") or {})
+        for message in agent["messages"]:
+            if message.get("model") not in (None, "<synthetic>"):
+                served.add(message["model"])
+            if message.get("responseModel"):
+                responses.add(message["responseModel"])
+            if message.get("providerThinkingLevel"):
+                levels.add(message["providerThinkingLevel"])
+            if message.get("thinkingLevel"):
+                check(message["thinkingLevel"] == model["effort"], "wrong thinking level")
+        counts, incomplete = count_tokens(agent, model["adapter"])
+        partial |= incomplete
+        agents[path.parent.name] = counts
+        usage.update({k: v for k, v in counts.items() if v is not None})
+    for name in served | responses:
+        check(name in model["allowed_responses"], "unexpected response model")
+    active = peak = 0
+    for _, delta in sorted(intervals):
+        active += delta
+        peak = max(peak, active)
+    check(peak <= child_limit, "child concurrency exceeded")
+    if any(count.get("reasoning") is None for count in agents.values()):
+        usage.pop("reasoning", None)
+    status = "unknown" if not usage else "lower_bound" if partial or stop != "auto" else "complete"
+    return dict(agents=agents, peak_children=peak, token_status=status, **usage,
+                served=sorted(served), response_models=sorted(responses), provider_effort=sorted(levels))
+
+
+def replay_call(directory, event, truth, spec):
+    check(event["id"] == directory.name and read(directory / "result.json") == event,
+          "tool result differs from archive")
+    for name, digest in event["artifacts"].items():
+        verify_hash(directory, name, digest)
+    status = event["status"]
+    check(status != "infrastructure_error", "tool infrastructure failure")
+    check(event["tool"] in {"submit", "run_python", "delegate"}, "unexpected tool")
+    check(not (event["child"] and event["tool"] == "delegate"), "nested delegation")
+    check(not (status == "passed" and event["tool"] != "submit"), "invalid tool success")
+    if event["tool"] != "submit":
+        return
+    verdict = event.get("verdict")
+    if not verdict:
+        check(status not in {"passed", "not_equivalent", "over_depth"}, "missing verdict")
+        return
+    check("candidate.aiger" in event["artifacts"], "missing submitted candidate")
+    if "undecided" in verdict:
+        check(status == "undecided", "invalid undecided record")
+        return
+    data = run.read_file(directory / "candidate.aiger", run.MAX_AIGER)
+    try:
+        result = verify(data, truth, dimensions=run.dimensions(spec))
+    except ValueError as error:
+        result = {"error": str(error)}
+    check(result == verdict, "candidate replay differs")
+    if "error" in result:
+        expected = "invalid_candidate"
+    elif not result["equivalent"]:
+        expected = "not_equivalent"
+    elif result["depth"] > spec["depth"]:
+        expected = "over_depth"
+    else:
+        expected = "passed"
+    check(status in {expected, "timeout"}, "submission status disagrees with replay")
+
+
+def replay(folder, record, truth):
+    calls = record["calls"]
+    archived = {p.parent.name for p in folder.glob("call-*/result.json")}
+    check(len(archived) == len(calls) and archived == {e["id"] for e in calls}, "call index mismatch")
+    passed = []
+    outcomes = Counter()
+    for event in calls:
+        directory = folder / event["id"]
+        check(not directory.is_symlink(), "invalid tool directory")
+        replay_call(directory, event, truth, record["case"])
+        outcomes[event["tool"] + "/" + event["status"]] += 1
+        if event["status"] == "passed":
+            elapsed = event["end"] - record["start"]
+            check(0 <= elapsed <= record["timeout"], "late submission")
+            passed.append(event)
+    row = dict(passed=bool(passed), calls=len(calls), outcomes=outcomes, valid=len(passed))
+    if not passed:
+        check(not record.get("best") and not (folder / "candidate.aiger").exists(), "unearned best")
+        return row
+    first = min(passed, key=lambda e: e["end"])
+    best = min(passed, key=lambda e: (e["verdict"]["ands"], e["verdict"]["depth"]))
+    check(record["best"] == best, "wrong best candidate")
+    check(record["artifacts"]["candidate.aiger"] == best["artifacts"]["candidate.aiger"],
+          "archived candidate differs from best")
+    return dict(row, ands=best["verdict"]["ands"], depth=best["verdict"]["depth"],
+                first_ands=first["verdict"]["ands"], first_seconds=first["end"] - record["start"],
+                best_seconds=best["end"] - record["start"])
+
+
+def audit_run(folder, batch, case, truth, alias):
+    model = batch["models"][alias]
+    record = read(folder / "run.json")
+    check(record["infrastructure_errors"] == [], f"infra errors: {record['infrastructure_errors']}")
+    check(not (folder / "infra_error").exists(), "infrastructure failure marker")
+    check(record["stop_class"] in {"auto", "timeout"}, "harness failure")
+    check(record["model"] == model["model"] and record["requested_effort"] == model["effort"],
+          "model or effort mismatch")
+    check(record["timeout"] == batch["duration"] and record["max_parallel_children"] == batch["children"],
+          "run limits differ from batch")
+    check(record["versions"]["image_id"] == batch["image"], "wrong frozen image")
+    verify_hash(folder.parent, "batch.json", record["batch_sha256"])
+    limits = record["resources"]
+    profile, raw = resources.load(run.ROOT / batch["resources"])
+    check(profile == limits["profile"] and run.digest(raw) == limits["sha256"], "resource profile drift")
+    check(limits["cpuset"] in batch["cpusets"], "wrong CPU slot")
+    for key in ("cgroup_start", "cgroup"):
+        slots.validate_cgroup(record[key], profile, limits["cpuset"])
+    check(case["id"] == record["case_name"] and case["case"] == record["case"], "wrong task")
+    check(case["case"]["depth"] == batch["depth"], "wrong depth target")
+    check(run.digest(truth) == record["truth_sha256"] == case["truth_sha256"], "truth mismatch")
+    truth_rows(truth, *run.dimensions(case["case"]))
+    for name, digest in record["artifacts"].items():
+        verify_hash(folder, name, digest)
+    if record["snapshot_ok"]:
+        check("workspace.tar.gz" in record["artifacts"], "missing workspace snapshot hash")
+    prompt = (folder / "public.txt").read_bytes()
+    check(prompt == (folder / "root/prompt.txt").read_bytes(), "prompt mismatch")
+    for name in run.PUBLIC_FILES:
+        key = "task/" + name
+        check(case["artifacts"][key] == record["artifacts"][key], "public task hash mismatch")
+        check((folder / key).read_bytes() in prompt, "missing public task")
+    check(not any(marker.encode() in prompt for marker in [str(folder.parent), *batch["order"]]),
+          "private prompt marker")
+    return dict(seconds=record["elapsed"], stop=record["stop_class"], cgroup=record["cgroup"],
+                snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
+                **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),
+                **replay(folder, record, truth))
+
+
+def audit(out, truth_dir):
+    batch = read(out / "batch.json")
+    check(batch["models"] and batch["order"] and batch["source"], "empty batch")
+    for name, digest in batch["source"].items():
+        verify_hash(run.ROOT, name, digest)
+    verify_hash(out, "cases.jsonl", batch["cases_sha256"])
+    cases = [json.loads(line) for line in (out / "cases.jsonl").read_text().splitlines()]
+    check([entry["id"] for entry in cases] == batch["order"], "case list mismatch")
+    check(len({entry["truth_sha256"] for entry in cases}) == len(cases), "duplicate truth")
+    rows = []
+    for case in cases:
+        case_id = case["id"]
+        check(case_id and Path(case_id).name == case_id, "invalid case ID")
+        truth = run.read_file(truth_dir / (case_id + ".truth"), run.MAX_TRUTH)
+        prompts = set()
+        for alias, model in batch["models"].items():
+            label = run_label(batch, alias, case_id)
+            check(Path(label).name == label, "invalid run label")
+            row = dict(label=label, case=case_id, model=model["model"], effort=model["effort"])
+            try:
+                row.update(audit_run(out / label, batch, case, truth, alias))
+                prompts.add(row["prompt_sha256"])
+                check(len(prompts) == 1, "inconsistent prompt across models")
+                row["state"] = "verified"
+            except (KeyError, ValueError, OSError, TypeError, RuntimeError) as error:
+                row.update(state="invalid", error=str(error))
+            rows.append(row)
+    return rows
+
+
+def csv_value(value):
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def export(out, rows):
+    summary = dict(planned=len(rows), verified=sum(r["state"] == "verified" for r in rows),
+                   passed=sum(r["state"] == "verified" and r["passed"] for r in rows),
+                   problems={r["label"]: r["error"] for r in rows if r["state"] != "verified"})
+    lines = [
+        "# E0 開發紀錄",
+        "",
+        f"已核對 {summary['verified']} / {summary['planned']} 組，達標 {summary['passed']} 組。",
+        "",
+        "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 |",
+        "|---|---|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for row in rows:
+        cells = [row.get(k, "—") for k in ("label", "state", "stop", "ands", "depth", "first_seconds",
+                                           "seconds", "total", "token_status")]
+        lines.append("| " + " | ".join(str(round(v, 3) if isinstance(v, float) else v) for v in cells) + " |")
+    lines.extend(f"\n- {label}　{why}" for label, why in summary["problems"].items())
+    report = "\n".join(lines) + "\n"
+    for filename, data in (("summary.md", report), ("summary.json", summary),
+                           ("usage.json", rows), ("usage.csv", None)):
+        with tempfile.NamedTemporaryFile(dir=out, mode="w", encoding="utf-8", delete=False) as stream:
+            if filename.endswith(".csv"):
+                writer = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
+                writer.writeheader()
+                writer.writerows({k: csv_value(v) for k, v in r.items()} for r in rows)
+            elif filename.endswith(".json"):
+                json.dump(data, stream, ensure_ascii=False, indent=2)
+            else:
+                stream.write(data)
+        Path(stream.name).replace(out / filename)
+    print(report)
+    return int(bool(summary["problems"]))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--truth-dir", type=Path, required=True)
+    args = parser.parse_args()
+    return export(args.out, audit(args.out, args.truth_dir))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

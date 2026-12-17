@@ -1,0 +1,21 @@
+{
+  "models": {
+    "luna": {"adapter": "pi", "provider": "openai-codex", "model": "gpt-6-luna", "effort": "high", "allowed_responses": ["gpt-6-luna"]},
+    "opus": {"adapter": "claude", "provider": "anthropic", "model": "claude-opus-5-5", "effort": "high", "allowed_responses": ["claude-opus-5-5"]},
+    "flash": {"adapter": "pi", "provider": "opencode-go", "model": "deepseek-flash", "effort": "high", "allowed_responses": ["deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash"]}
+  },
+  "duration": 1200,
+  "preflight_seconds": 60,
+  "archive_seconds": 30,
+  "children": 2,
+  "depth": 64,
+  "stop": "autonomous",
+  "token_policy": "native",
+  "order": ["ex258", "ex245", "ex202", "ex269", "ex279", "ex213", "ex226", "ex241", "ex250", "ex254", "ex289", "ex294", "ex284", "ex295", "ex299"],
+  "smoke_case": "ex258",
+  "image": "sha256:9ff8152c594cfd7e1d7a9934d82bb174a19054aba4a0b55a7bae49f26e6f47c3",
+  "resources": "configs/resources/e0-cpu.json",
+  "cpusets": ["16-19", "20-23", "24-27", "28-31"],
+  "gpu": false,
+  "tool_info": "Available offline in the container: Python 3 standard library, ABC (abc) and Yosys (yosys) with generic Verilog support. Read /opt/eda/README.txt for usage. Run native commands via Python subprocess, keeping tool logs separate from graph output. You may copy and change tools, add your own or replace any solver tool in /work. The base image is read-only."
+}

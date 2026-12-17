@@ -1,0 +1,131 @@
+"""Freeze reviewed inputs, then test the image without invoking a model."""
+
+import json
+import platform
+import sys
+import time
+
+from bench import run
+from bench.verify import verify
+from harness import slots
+from harness.common import ROOT, dump, fingerprint, read
+
+REFERENCES = [
+    "docs/proposal.md#內圈｜Function → AIG",
+    "docs/protocol.md#工作次序",
+    "docs/protocol.md#發題前檢查",
+    "docs/protocol.md#發題契約",
+    "docs/protocol.md#獨立判定",
+    "docs/environment.md#只隔離內圈",
+    "docs/environment.md#執行與驗收",
+    "docs/notes.md#Gotchas",
+]
+
+FUNCTION_CHECK = r"""
+import hashlib, json, os
+from pathlib import Path
+from function import f
+
+assert not Path('/var/run/docker.sock').exists()
+assert not Path('/work/earlier').exists() and not Path('/work/previous.py').exists()
+assert not any(k.startswith('AIG_') for k in os.environ)
+assert {p.name for p in Path('/task').iterdir()} == {'task.txt','case.json','function.py'}
+assert Path('/opt/eda/README.txt').is_file()
+Path('earlier').touch()
+spec = json.loads(Path('/task/case.json').read_bytes())
+def calc(x):
+    if 'fields' not in spec:
+        return f(x)
+    args = []
+    for n in spec['fields']:
+        x, field = divmod(x, 1 << n)
+        args.append(field)
+    return f(*args)
+values = [calc(i) for i in range(1 << spec['inputs'])]
+assert all(type(v) is int and 0 <= v < (1 << spec['outputs']) for v in values)
+rows = [bytes(48 + ((x >> bit) & 1) for x in reversed(values)) for bit in range(spec['outputs'])]
+print(hashlib.sha256(b'\n'.join(rows)).hexdigest())
+"""
+
+TOOL_CHECK = """
+import subprocess, sys
+from pathlib import Path
+assert not Path('/work/earlier').exists()
+Path('f.v').write_text('module top(input a,input b,output y); assign y=a&b; endmodule')
+subprocess.run(['yosys','-q','-p','read_verilog f.v; synth -top top; aigmap; write_aiger f.aig'],
+               check=True, capture_output=True)
+subprocess.run(['abc','-c','read_aiger f.aig; strash; balance; rewrite; write_aiger g.aig'],
+               check=True, capture_output=True)
+sys.stdout.buffer.write(Path('g.aig').read_bytes())
+"""
+
+
+def freeze_cases(root, cfg, source, truth_dir):
+    cases = {c["id"]: c for c in map(json.loads, (source / "cases.jsonl").read_text().splitlines())}
+    records = []
+    for case in cfg["order"]:
+        record = cases[case]
+        folder = root / "cases" / case
+        folder.mkdir(parents=True)
+        report = {"artifacts": {}}
+        spec = run.stage_task(source / "cases" / case, folder, report)
+        if spec != record["case"] or spec["depth"] != cfg["depth"] or report["artifacts"] != record["artifacts"]:
+            raise ValueError(f"{case}: reviewed task or depth mismatch")
+        truth = run.read_file(truth_dir / (case + ".truth"), run.MAX_TRUTH)
+        if run.digest(truth) != record["truth_sha256"]:
+            raise ValueError(f"{case}: wrong truth table")
+        run.preflight(folder, spec, report, truth)
+        records.append(record)
+    if len({r["normalized_truth_sha256"] for r in records}) != len(records):
+        raise ValueError("duplicate truth tables")
+    (root / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    return records
+
+
+def check_image(root, batch, records, profile):
+    cpuset = batch["cpusets"][0]
+    checks = {"cases": {}, "versions": {}}
+    docker, limits = run.local_docker(root, checks, batch["image"], ROOT / batch["resources"], cpuset)
+    if checks["versions"]["image_id"] != batch["image"] or checks["resources"]["profile"] != profile:
+        raise ValueError("image or resources changed")
+
+    def probe(folder, code):
+        (folder / "solver.py").write_text(code)
+        deadline = time.monotonic() + batch["preflight_seconds"]
+        if run.run_solver(docker, limits, folder, batch["image"], deadline):
+            raise RuntimeError(f"container preflight failed in {folder.name}")
+        return (folder / "solver.stdout").read_bytes()
+
+    with slots.reserve(profile, cpuset):
+        for record in records:
+            folder = root / "cases" / record["id"]
+            if probe(folder, FUNCTION_CHECK).decode().strip() != record["normalized_truth_sha256"]:
+                raise ValueError("function failed in container")
+            checks["cases"][record["id"]] = record["input_count"]
+        graph = probe(folder, TOOL_CHECK)
+        if not verify(graph, b"1000")["equivalent"] or verify(graph, b"0111")["equivalent"]:
+            raise ValueError("ABC/Yosys round trip failed")
+    checks["binary_abc_yosys_positive_negative"] = True
+    checks["reset"] = True
+    return checks
+
+
+def prepare(args, cfg, profile):
+    root = args.out
+    batch = dict(cfg, mode="smoke" if args.smoke else "development",
+                 id=root.name, config=str(args.config.resolve().relative_to(ROOT)),
+                 references=REFERENCES, source=fingerprint(args.config, cfg),
+                 gpu_status=slots.gpu_status(), host_verifier_python=sys.version,
+                 cpu=platform.machine(), argv=sys.argv)
+    if args.smoke:
+        batch["order"] = [cfg["smoke_case"]]
+    records = freeze_cases(root, batch, args.inputs, args.truth_dir)
+    batch["cases_sha256"] = run.digest((root / "cases.jsonl").read_bytes())
+    batch["tool_manifest"] = read(args.manifest)
+    if batch["tool_manifest"].get("id") != batch["image"]:
+        raise ValueError("tool manifest image mismatch")
+    dump(root / "batch.json", batch)
+    checks = check_image(root, batch, records, profile)
+    checks["batch"] = run.digest((root / "batch.json").read_bytes())
+    dump(root / "checks.json", checks)
+    return batch
