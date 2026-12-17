@@ -77,7 +77,7 @@ def solve(args, out, report):
     case = run.stage_task(args.case, out, report)
     truth = run.read_file(args.truth, run.MAX_TRUTH)
     run.preflight(out, case, report, truth)
-    docker = run.local_docker(out, report, args.image)
+    docker, limits = run.local_docker(out, report, args.image, args.resources, args.cpuset)
     task = out / "task"
     history = INSTRUCTIONS + "".join(
         f"\n{name}\n{(task / name).read_text(encoding='utf8')}\n" for name in run.PUBLIC_FILES)
@@ -85,7 +85,7 @@ def solve(args, out, report):
     deadline = started + args.timeout
     try:
         init = "import signal\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nsignal.pause()"
-        with run.container(docker, report["versions"]["image_id"], deadline, init) as name:
+        with run.container(docker, report["versions"]["image_id"], deadline, init, limits) as name:
             run.checked([*docker, "start", name], run.remaining(deadline))
             for index in range(1, args.turns + 1):
                 folder = out / f"turn-{index}"
@@ -139,11 +139,14 @@ def main():
     parser.add_argument("case", type=Path)
     parser.add_argument("--truth", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--image", default="python:3.12-slim")
+    parser.add_argument("--image", required=True, help="local Docker image or image ID")
+    parser.add_argument("--resources", type=Path, required=True,
+                        help="container resource profile, e.g. configs/resources/e0-cpu.json")
+    parser.add_argument("--cpuset", help="host cores to pin the solver container to, e.g. 16-19")
     parser.add_argument("--adapter", type=Path, required=True, help="trusted outer model adapter")
     parser.add_argument("--model", required=True)
-    parser.add_argument("--timeout", type=float, default=120)
-    parser.add_argument("--turns", type=int, default=2)
+    parser.add_argument("--timeout", type=float, required=True)
+    parser.add_argument("--turns", type=int, required=True)
     args = parser.parse_args()
     if args.turns < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("positive turns and a finite positive timeout required")

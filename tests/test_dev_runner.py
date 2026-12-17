@@ -13,6 +13,9 @@ from bench.run import docker_endpoint
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "python:3.12-slim"
+SMOKE = ROOT / "configs/resources/smoke.json"
+# Experiment parameters are explicit CLI arguments; tests supply small fixtures.
+FIXTURE_FLAGS = {"--timeout": "30", "--resources": str(SMOKE), "--image": IMAGE, "--turns": "2"}
 GRAPH = b"aag 3 2 0 1 1\n2\n4\n6\n6 2 4\n"
 TASK = "Compute AND of two bits, with x[0] first and x[1] second. Depth <= 1.\n"
 FUNCTION = "def f(x):\n    return (x & 1) & (x >> 1)\n"
@@ -35,10 +38,18 @@ class RunnerFixture(unittest.TestCase):
         self.truth = private / "oracle.truth"
         self.truth.write_bytes(b"1000\n")
 
-    def run_cli(self, name, *args, exit_code=0, env=None):
+    def fixture_flags(self, args):
+        if "--dry-run" in args:
+            return []
+        wanted = ("--timeout", "--resources", "--image", "--turns") if self.module == "bench.loop" \
+            else ("--timeout",) + (("--resources", "--image") if "--solver" in args else ())
+        return [item for flag in wanted if flag not in args for item in (flag, FIXTURE_FLAGS[flag])]
+
+    def run_cli(self, name, *args, exit_code=0, env=None, fixtures=True):
         output = self.root / name
+        args = [*map(str, args)]
         command = [sys.executable, "-m", self.module, str(self.case),
-                   "--output", str(output), *map(str, args)]
+                   "--output", str(output), *args, *(self.fixture_flags(args) if fixtures else [])]
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                                 env=env, timeout=30)
         self.assertEqual(result.returncode, exit_code, result.stdout + result.stderr)
@@ -276,6 +287,30 @@ print(runpy.run_path(str(tool))['graph'], end='')
                                       env={**os.environ, "PATH": str(self.root)})
         self.assertEqual(report["status"], "invalid_candidate")
         self.assertFalse((output / "candidate.aiger").exists())
+
+    def test_container_limits_come_from_the_resource_profile(self):
+        profile = json.loads(SMOKE.read_text())
+        _, report = self.run_solver("limits", f"""\
+from pathlib import Path
+cg = Path('/sys/fs/cgroup')
+assert int((cg / 'memory.max').read_text()) == {profile['memory_mib']} * 1024 * 1024
+assert int((cg / 'pids.max').read_text()) == {profile['pids']}
+quota, period = (cg / 'cpu.max').read_text().split()
+assert int(quota) == {profile['cpus']} * int(period)
+print({GRAPH.decode()!r}, end='')
+""")
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["resources"]["profile"], profile)
+        self.assertEqual(report["resources"]["sha256"], hashlib.sha256(SMOKE.read_bytes()).hexdigest())
+
+    def test_solver_requires_explicit_image_and_resources(self):
+        solver = self.root / "solver.py"
+        solver.write_text("pass\n")
+        command = [sys.executable, "-m", "bench.run", str(self.case), "--output", str(self.root / "x"),
+                   "--truth", str(self.truth), "--timeout", "5", "--solver", str(solver)]
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--image and --resources", result.stderr)
 
     def test_solver_failure_has_no_verdict(self):
         _, report = self.run_solver("failed", "raise SystemExit(3)\n", exit_code=1)

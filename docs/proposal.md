@@ -33,13 +33,13 @@ flowchart LR
 
 ## 附錄
 
-- [研究執行規格、判分與驗收清單](./aig-protocol.md)
-- [函數家族與自動出題](./aig-families.md)
-- [題庫、資料分區與位寬](./aig-benchmarks.md)
-- [歷屆 IWLS 逐題資料](./iwls-widths.csv)
-- [工具探索、子群組與文件](./aig-discovery.md)
-- [函式庫、引擎與程式介面](./aig-tools.md)
-- [實驗環境與延伸對照](./aig-environment.md)
-- [自動出題試作](./aig-family-pilot.py)
-- [40 題驗證紀錄](./aig-family-pilot.csv)
-- [Related Work](./aig-related-work.md)
+- [研究執行規格、判分與驗收清單](./protocol.md)
+- [函數家族與自動出題](./families.md)
+- [題庫、資料分區與位寬](./benchmarks.md)
+- [歷屆 IWLS 逐題資料](../data/iwls-widths.csv)
+- [工具探索、子群組與文件](./discovery.md)
+- [函式庫、引擎與程式介面](./tools.md)
+- [實驗環境與延伸對照](./environment.md)
+- [自動出題試作](../scripts/family_pilot.py)
+- [40 題驗證紀錄](../data/family-pilot.csv)
+- [Related Work](./related-work.md)

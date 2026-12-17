@@ -1,0 +1,9 @@
+{
+  "purpose": "E0/E1 GPU solver container, per docs/environment.md resource draft (4 CPU, 16 GiB, one exclusive GPU).",
+  "cpus": 4,
+  "memory_mib": 16384,
+  "pids": 4096,
+  "shm_mib": 2048,
+  "tmpfs_mib": {"task": 16, "work": 8192, "tmp": 2048},
+  "gpus": ["0"]
+}

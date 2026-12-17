@@ -1,8 +1,8 @@
 # AIG 工具架構
 
-[研究提案](./aig-optimization-proposal.md)
+[研究提案](./proposal.md)
 
-**每個群組都能新增與改寫工具。** [修改權限](./aig-environment.md)與[文件登錄](./aig-discovery.md)適用於自寫程式與既有求解函式庫。 LLM 在 Python 選擇、串接或自寫操作，重複的圖運算在 C++ 或 GPU 內批次完成。ABC 保留為可選後端與比較基準。正式驗收獨立執行。
+**每個群組都能新增與改寫工具。** [修改權限](./environment.md)與[文件登錄](./discovery.md)適用於自寫程式與既有求解函式庫。 LLM 在 Python 選擇、串接或自寫操作，重複的圖運算在 C++ 或 GPU 內批次完成。ABC 保留為可選後端與比較基準。正式驗收獨立執行。
 
 ```mermaid
 flowchart TD
@@ -21,7 +21,7 @@ flowchart TD
 
 ## 離線工具清單
 
-[EPFL Logic Synthesis Libraries](https://github.com/lsils/lstools-showcase) 是一組分工的 C++ 函式庫。以 [LSILS](https://github.com/lsils) 組織下的五個專案為核心。下表是預定映像內容，尚未安裝。啟動只給[工具索引](./aig-discovery.md)，範例、標頭與原始碼按需讀取。
+[EPFL Logic Synthesis Libraries](https://github.com/lsils/lstools-showcase) 是一組分工的 C++ 函式庫。以 [LSILS](https://github.com/lsils) 組織下的五個專案為核心。下表是預定映像內容，尚未安裝。啟動只給[工具索引](./discovery.md)，範例、標頭與原始碼按需讀取。
 
 | 工具 | 在本研究的用途 |
 |---|---|

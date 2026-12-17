@@ -1,6 +1,6 @@
 # EPFL 原圖資料備查
 
-[函數題庫](./aig-benchmarks.md)
+[函數題庫](./benchmarks.md)
 
 歷史備查，獨立於本次 Function → AIG 研究。
 
