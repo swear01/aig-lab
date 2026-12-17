@@ -49,7 +49,9 @@ def ask(adapter, model, folder, prompt, deadline):
 
 
 def submit(docker, name, folder, case, truth, deadline, turn):
-    command = [*docker, "exec", "-i", name, "python3", "-I", "-B", "-c", run.SOLVER_BOOT]
+    # Confirm the interpreter actually started before attributing a nonzero exit to the solver.
+    boot = "import sys\nprint('solver started', file=sys.stderr, flush=True)\n" + run.SOLVER_BOOT
+    command = [*docker, "exec", "-i", name, "python3", "-I", "-B", "-c", boot]
     candidate = folder / "candidate.aiger"
     log_path = folder / "solver.stderr"
     with candidate.open("wb") as output, log_path.open("wb") as log:
@@ -61,6 +63,11 @@ def submit(docker, name, folder, case, truth, deadline, turn):
         turn["output_limit"] = True
         return "invalid_candidate" if oversized else "solver_failed"
     if proc.returncode:
+        state = run.container_state(docker, name, deadline)
+        with log_path.open("rb") as log:
+            started = log.readline(64) == b"solver started\n"
+        if not started or state["Error"] or not state["Running"]:
+            raise RuntimeError("Docker exec failed, see the private turn log")
         turn["exit_code"] = proc.returncode
         return "solver_failed"
     return run.judge(folder, case, truth, deadline, turn)
@@ -77,8 +84,8 @@ def solve(args, out, report):
     started = time.monotonic()
     deadline = started + args.timeout
     try:
-        with run.container(docker, report["versions"]["image_id"], deadline,
-                           "import signal; signal.pause()") as name:
+        init = "import signal\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nsignal.pause()"
+        with run.container(docker, report["versions"]["image_id"], deadline, init) as name:
             run.checked([*docker, "start", name], run.remaining(deadline))
             for index in range(1, args.turns + 1):
                 folder = out / f"turn-{index}"

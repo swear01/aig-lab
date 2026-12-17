@@ -209,6 +209,11 @@ def container(docker, image, deadline, boot):
             raise RuntimeError("container cleanup failed")
 
 
+def container_state(docker, name, deadline):
+    state = checked([*docker, "inspect", "--format", "{{json .State}}", name], remaining(deadline))
+    return json.loads(state.stdout)
+
+
 def run_solver(docker, out, image, deadline):
     payload = solver_input(out)
     with container(docker, image, deadline, SOLVER_BOOT) as name:
@@ -219,8 +224,7 @@ def run_solver(docker, out, image, deadline):
         if (out / "solver.stderr").stat().st_size > MAX_AIGER:
             return proc.returncode or 1
         if proc.returncode and (out / "solver.stdout").stat().st_size <= MAX_AIGER:
-            state = checked([*docker, "inspect", "--format", "{{json .State}}", name], remaining(deadline))
-            info = json.loads(state.stdout)
+            info = container_state(docker, name, deadline)
             if info["Error"] or info["Status"] != "exited" or info["ExitCode"] != proc.returncode:
                 raise RuntimeError("Docker failed to run the solver")
         return proc.returncode

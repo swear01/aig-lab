@@ -1,15 +1,39 @@
+from contextlib import redirect_stdout
+import io
 import json
 import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
+from bench import loop
 from bench.run import docker_endpoint, image_id
 from test_dev_runner import GRAPH, IMAGE, RunnerFixture
 
 
 CORRECT = GRAPH.decode()
 INVERTED = CORRECT.replace("\n6\n", "\n7\n")
+
+
+class ExecutionTests(RunnerFixture):
+    def test_verifier_resource_exhaustion_is_undecided(self):
+        (self.root / "task").symlink_to(self.case, target_is_directory=True)
+        (self.root / "candidate.aiger").write_bytes(GRAPH)
+        output = io.StringIO()
+        with patch.object(loop.run.resource, "setrlimit"), patch.object(loop.run, "verify", side_effect=MemoryError):
+            with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(self.truth.read_bytes()))):
+                with redirect_stdout(output):
+                    loop.run.check_worker(self.root, "candidate")
+        self.assertIn("undecided", json.loads(output.getvalue()))
+
+    def test_stopped_container_is_infrastructure_failure(self):
+        (self.root / "solver.py").write_text("pass")
+        (self.root / "task").symlink_to(self.case, target_is_directory=True)
+        with patch.object(loop.run, "container_state", return_value={"Running": False, "Error": ""}):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 125)):
+                with self.assertRaisesRegex(RuntimeError, "Docker exec failed"):
+                    loop.submit(["docker"], "fixture", self.root, {}, b"", float("inf"), {})
 
 
 class LoopTests(RunnerFixture):
@@ -73,6 +97,10 @@ print(runpy.run_path(str(tool))['graph'], end='')
     def test_later_wrong_candidate_preserves_pass(self):
         prompt = self.run_pair(f"print({CORRECT!r}, end='')", f"print({INVERTED!r}, end='')")
         self.assertIn("passed", prompt)
+
+    def test_solver_exit_code_is_not_a_docker_failure(self):
+        prompt = self.run_pair("raise SystemExit(125)", f"print({CORRECT!r}, end='')")
+        self.assertIn("solver_failed", prompt)
 
     def test_empty_response_can_recover(self):
         prompt = self.run_pair("", f"print({CORRECT!r}, end='')")
