@@ -89,6 +89,7 @@ def capture(obj, cfg, report):
                     report["text"] = part["text"]
         elif kind == "result":
             report.update(text=obj.get("result") or report.get("text", ""), usage=obj.get("usage"),
+                          duration_api_ms=obj.get("duration_api_ms"),
                           modelUsage=obj.get("modelUsage", {}), finish=obj.get("subtype"),
                           is_error=obj.get("is_error"), denials=len(obj.get("permission_denials", [])))
             if set(report["modelUsage"]) - set(allowed):
@@ -104,6 +105,7 @@ def capture(obj, cfg, report):
             raise RuntimeError("unexpected served model")
         report.update(model=msg["model"], effort=msg.get("thinkingLevel"), finish=msg["stopReason"])
         report["messages"].append(dict(time=time.time(), usage=msg.get("usage"), model=served,
+                                       timestamp=msg.get("timestamp"), durationMs=msg.get("durationMs"),
                                        stop=msg["stopReason"], responseModel=msg.get("responseModel"),
                                        providerThinkingLevel=msg.get("providerThinkingLevel"),
                                        thinkingLevel=msg.get("thinkingLevel")))

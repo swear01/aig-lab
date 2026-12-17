@@ -7,7 +7,7 @@ import unittest
 
 from bench import resources, run
 from bench.verify import verify
-from harness import audit
+from harness import audit, timing
 from harness.common import dump, read
 
 
@@ -50,7 +50,7 @@ class AuditTests(unittest.TestCase):
         call = folder / "call-one"
         call.mkdir()
         (call / "candidate.aiger").write_bytes(graph)
-        event = dict(id=call.name, tool="submit", status="passed", end=2, child=False,
+        event = dict(id=call.name, tool="submit", status="passed", start=1.5, end=2, child=False,
                      artifacts={"candidate.aiger": run.digest(graph)}, verdict=verify(graph, truth))
         dump(call / "result.json", event)
         (folder / "candidate.aiger").write_bytes(graph)
@@ -67,8 +67,14 @@ class AuditTests(unittest.TestCase):
                            start=1, elapsed=3, truth_sha256=run.digest(truth), snapshot_ok=False,
                            batch_sha256=run.digest((out / "batch.json").read_bytes()),
                            resources=dict(profile=profile, sha256=run.digest(raw), cpuset=slot),
-                           max_parallel_children=0, calls=[event], best=event,
+                           max_parallel_children=0, calls=[event], interrupted_calls=[], best=event,
                            artifacts={**public, **event["artifacts"]})
+
+        self.record.update(timing.summarize(folder, self.record, "pi"))
+
+    def test_rejects_altered_timing(self):
+        self.record["timing"]["tool_total_seconds"] += 1
+        self.assertIn("timing or inference differs", self.replay()["error"])
 
     def replay(self):
         dump(self.folder / "run.json", self.record)

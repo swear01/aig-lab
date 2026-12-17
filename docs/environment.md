@@ -100,3 +100,14 @@ flowchart LR
 - **ABC 對照**　從相同函數開始，另跑固定前端搭配 resyn2 或等時多流程，計入建圖時間。固定流程和參數在開發階段鎖定。跨後端只比較整套系統，硬體加速另用相同候選量測。
 
 延伸實驗另列成本。單次結果報逐題配對差異，不據此宣稱模型表現穩定。
+
+## 每組時間和推理紀錄
+
+`run.json`、`usage.json` 和 `usage.csv` 的 `timing` 與 `inference` 由事件紀錄重算。計時上限和自主停止政策維持不變。
+
+- `model_wait_seconds` 是主模型和所有助手的 API 請求時間總和。Pi 取回應的 `timestamp` 和 `durationMs`，Claude Code 取各 session 的 `duration_api_ms` 總計。缺項以 `lower_bound` 或 `unknown` 標示。
+- `tool_seconds` 分列 `run_python`、`submit`、`delegate`，`tool_total_seconds` 為三者總和。中斷呼叫算至本組結束。委派可涵蓋助手的 API 和工具時間，累計秒數可能超過實際經過時間。
+- `wall_seconds` 將經過時間拆成互不重疊的工具、模型等待與其餘開銷。工具區間取聯集，委派內的工作歸入工具。Pi 按主模型請求區間扣除重疊，只有總數時標為估算。無法拆分的部分保留空值。依據見 `wall_basis`。
+- `response_models` 保存回應提供的 `responseModel`，`provider_efforts` 僅列上游明報的強度。模型字串未必能識別實際路由，請求的強度也無法證明上游已採用。推理 token 數見 `reasoning_tokens`，完整性見 `reasoning_status`。
+
+Pi 的請求區間需要同時具備有效的開始時間與持續時間。若串流中斷，仍保存已知的量測。若紀錄損壞導致統計失敗，`run.json` 會保留其他執行結果，在 `infrastructure_errors` 記下原因，並將 `timing` 和 `inference` 設為 `null`。

@@ -10,7 +10,7 @@ import tempfile
 
 from bench import resources, run
 from bench.verify import truth_rows, verify
-from harness import adapters, slots
+from harness import adapters, slots, timing
 from harness.common import label as run_label, read
 
 
@@ -230,13 +230,16 @@ def audit_run(folder, batch, case, truth, alias):
         check((folder / key).read_bytes() in prompt, "missing public task")
     check(not any(marker.encode() in prompt for marker in [str(folder.parent), *batch["order"]]),
           "private prompt marker")
+    replayed = replay(folder, record, truth)
+    measured = timing.summarize(folder, record, model["adapter"])
+    check(all(record[k] == v for k, v in measured.items()), "timing or inference differs from archive")
     return dict(seconds=record["elapsed"], stop=record["stop_class"], cgroup=record["cgroup"],
                 host=record["host"], cpu_model=record["cpu_model"], mode=record["mode"],
                 cpu_interference=record["cpu_interference"],
                 gpu_sampling={k: v for k, v in gpu.items() if k != "samples"},
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
                 **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),
-                **replay(folder, record, truth))
+                **replayed, **measured)
 
 
 def smoke_evidence(row):
