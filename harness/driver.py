@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from bench import run
-from harness import adapters, slots, metrics as monitoring
+from harness import adapters, slots, timing, metrics as monitoring
 from harness.common import ROOT, dump, fingerprint, label, read
 
 # PID 1 must reap orphaned solver processes, including background tool jobs.
@@ -137,6 +137,8 @@ def execute(root, key, case, cpuset, truth_dir):
     except Exception as error:
         report["infrastructure_errors"].append(repr(error)[:500])
     collect(out, report)
+    if "elapsed" in report:
+        report.update(timing.summarize(out, report, model["adapter"]))
     if report["infrastructure_errors"]:
         report["stop_class"] = "infrastructure_error"
     dump(out / "run.json", report)
