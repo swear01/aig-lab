@@ -37,10 +37,12 @@ class AuditTests(unittest.TestCase):
         profile, raw = resources.load(run.ROOT / config)
         slot = "0"
         batch = dict(models={"fixture": model}, children=0, order=["taskID"], depth=task["depth"],
-                     duration=5, resources=config, image="fixture", cpusets=[slot],
+                     duration=5, resources=config, image=dict(daemon_ids=["fixture"], layers=[], config_digest="fixture"),
+                     identity=dict(daemon_id="fixture", layers=[], config_digest="fixture"),
+                     host="test", cpu_model="test", gpu="shared", cpusets=[slot],
                      source={config: run.digest(raw)}, cases_sha256=run.digest((out / "cases.jsonl").read_bytes()))
         dump(out / "batch.json", batch)
-        cgroup = {"cpu.max": f"{int(profile['cpus']*100000)} 100000", "cpuset.cpus.effective": slot,
+        cgroup = {"affinity": [0], "usage_usec": 0, "cpu.max": f"{int(profile['cpus']*100000)} 100000", "cpuset.cpus.effective": slot,
                   "memory.max": str(profile["memory_mib"] * 1024**2), "memory.swap.max": "0",
                   "pids.max": str(profile["pids"]), "pids.events": {"max": 0},
                   "memory.events": {"max": 0, "oom": 0, "oom_kill": 0}}
@@ -56,10 +58,12 @@ class AuditTests(unittest.TestCase):
         dump(folder / "root/metrics.json", dict(key="fixture", child=False, requested_effort="test",
                                                 finish="stop", returncode=0, end=4, model="dummy",
                                                 messages=[dict(model="dummy", usage=usage)]))
-        self.record = dict(model="dummy", case_name="taskID", case=task, stop_class="auto",
+        self.record = dict(identity=batch["identity"], host="test", cpu_model="test", mode="gpu",
+                           gpu="shared", gpu_sampling=dict(count=1, samples=[{}]),
+                           cpu_interference=dict(capacity_seconds=1), model="dummy", case_name="taskID", case=task, stop_class="auto",
                            infrastructure_errors=[], cgroup=cgroup, cgroup_start=cgroup.copy(),
                            requested_effort="test",
-                           versions={"image_id": batch["image"]}, timeout=batch["duration"],
+                           versions={"image_id": batch["identity"]["daemon_id"]}, timeout=batch["duration"],
                            start=1, elapsed=3, truth_sha256=run.digest(truth), snapshot_ok=False,
                            batch_sha256=run.digest((out / "batch.json").read_bytes()),
                            resources=dict(profile=profile, sha256=run.digest(raw), cpuset=slot),

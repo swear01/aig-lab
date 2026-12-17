@@ -9,24 +9,26 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import time
 
 from bench import resources, run
 
 
+CPU_ROOT = Path("/sys/devices/system/cpu")
 LOCK_ROOT = Path("/var/tmp/aig-lab/.locks")
 
 
-def _cores(cpuset, size):
+def _cores(cpuset, size=None):
     if not isinstance(cpuset, str) or not resources.CPUSET.fullmatch(cpuset):
         raise ValueError(f"invalid cpuset {cpuset!r}")
     cores = set()
     for part in cpuset.split(","):
         start, _, end = part.partition("-")
         span = range(int(start), int(end or start) + 1)
-        if not span or len(span) > size or not cores.isdisjoint(span):
+        if not span or (size is not None and len(span) > size) or not cores.isdisjoint(span):
             raise ValueError(f"invalid CPU range in {cpuset}")
         cores.update(span)
-    if len(cores) != size:
+    if size is not None and len(cores) != size:
         raise ValueError(f"{cpuset} must contain {size} logical CPUs")
     return cores
 
@@ -45,56 +47,93 @@ def validate_slots(profile, cpusets):
         raise ValueError("expected unique canonical GPU indices")
 
 
-def gpu_status():
-    """Record occupancy, without persisting GPU UUIDs, PIDs or process names."""
+def check_topology(profile, cpusets):
+    """Check the whole host before dispatch and the selected cluster before each run."""
+    validate_slots(profile, cpusets)
+    online = _cores((CPU_ROOT / "online").read_text().strip())
+    for cpuset in cpusets:
+        cores = _cores(cpuset, math.ceil(profile["cpus"]))
+        if not cores <= online:
+            raise ValueError(f"offline CPU in {cpuset}")
+        for cpu in sorted(cores):
+            root = CPU_ROOT / f"cpu{cpu}"
+            siblings = (root / "topology/thread_siblings_list").read_text().strip()
+            if _cores(siblings) != {cpu}:
+                raise ValueError(f"CPU {cpu} has SMT siblings")
+            if not any((cache / "level").read_text().strip() == "2" and
+                       _cores((cache / "shared_cpu_list").read_text().strip()) == cores
+                       for cache in (root / "cache").glob("index*")):
+                raise ValueError(f"CPU {cpu} must share L2 with exactly {cpuset}")
+
+
+def gpu_status(*, timeout=None):
+    """Collect the private NVIDIA snapshots without changing device allocation."""
+    queries = []
+    deadline = time.monotonic() + timeout if timeout is not None else None
+
     def query(fields):
-        proc = subprocess.run(["nvidia-smi", fields, "--format=csv,noheader,nounits"],
-                              capture_output=True, text=True, check=True)
-        return csv.reader(proc.stdout.splitlines(), skipinitialspace=True)
+        args = ["nvidia-smi", fields, "--format=csv,noheader,nounits"]
+        remaining = None if deadline is None else max(0, deadline - time.monotonic())
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=remaining)
+        queries.append(dict(args=args, stdout=proc.stdout, stderr=proc.stderr, returncode=proc.returncode))
+        proc.check_returncode()
+        return csv.reader(proc.stdout.splitlines(), skipinitialspace=True, strict=True)
 
     devices = {}
+    by_uuid = {}
     try:
-        for index, uuid, name, utilization in query("--query-gpu=index,uuid,name,utilization.gpu"):
-            devices[uuid] = dict(index=index, name=name, utilization_percent=int(utilization),
-                                 compute_processes=0, busy=int(utilization) > 0)
-        for uuid, in query("--query-compute-apps=gpu_uuid"):
-            devices[uuid]["compute_processes"] += 1
-            devices[uuid]["busy"] = True
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, csv.Error):
-        return {"available": False, "gpus": {}}
-    return {"available": bool(devices), "gpus": {d["index"]: d for d in devices.values()}}
+        for index, uuid, name, used, utilization in query(
+                "--query-gpu=index,uuid,name,memory.used,utilization.gpu"):
+            if (not index.isdecimal() or not uuid or not name or int(used) < 0
+                    or not 0 <= int(utilization) <= 100 or index in devices or uuid in by_uuid):
+                raise ValueError("invalid or duplicate GPU")
+            devices[index] = dict(index=index, uuid=uuid, name=name, memory_used_mib=int(used),
+                                  utilization_percent=int(utilization), compute_processes=0, processes=[])
+            by_uuid[uuid] = devices[index]
+        if not devices:
+            raise ValueError("no GPU detected")
+        for uuid, pid, used in query("--query-compute-apps=gpu_uuid,pid,used_memory"):
+            if uuid not in by_uuid:
+                continue
+            if int(pid) <= 0 or int(used) < 0:
+                raise ValueError("invalid GPU process")
+            device = by_uuid[uuid]
+            device["processes"].append(dict(pid=int(pid), memory_used_mib=int(used)))
+            device["compute_processes"] += 1
+    except (OSError, subprocess.SubprocessError, ValueError, csv.Error) as error:
+        failure = RuntimeError(f"nvidia-smi query failed: {error}")
+        failure.queries = queries
+        raise failure from error
+    return {"gpus": devices, "queries": queries}
 
 
 @contextmanager
 def reserve(profile, cpuset):
-    """Hold all locks until container cleanup. Keep lock inodes between batches."""
+    """Keep one host lock per logical CPU until container cleanup."""
     validate_slots(profile, [cpuset])
-    keys = [f"cpu-{c}" for c in sorted(_cores(cpuset, math.ceil(profile["cpus"])))]
-    keys.extend(f"gpu-{g}" for g in profile["gpus"])
     LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as stack:
-        for key in keys:
+        for cpu in sorted(_cores(cpuset, math.ceil(profile["cpus"]))):
+            key = f"cpu-{cpu}"
             fd = os.open(LOCK_ROOT / f"{key}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             stack.callback(os.close, fd)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise RuntimeError(f"{key} is reserved") from error
-        if profile["gpus"]:
-            inventory = gpu_status()["gpus"]
-            for index in profile["gpus"]:
-                if index not in inventory or inventory[index]["busy"]:
-                    raise RuntimeError(f"GPU {index} busy or unavailable")
         yield
 
 
 PROBE = """\
 import json
+import os
 from pathlib import Path
 
 cgroup = Path('/sys/fs/cgroup')
 values = {name: (cgroup / name).read_text().strip() for name in
           ('cpu.max', 'cpuset.cpus.effective', 'memory.max', 'memory.swap.max', 'pids.max')}
+values['affinity'] = sorted(os.sched_getaffinity(0))
+values['usage_usec'] = int(dict(row.split() for row in (cgroup / 'cpu.stat').read_text().splitlines())['usage_usec'])
 for name in ('memory.events', 'pids.events'):
     rows = (cgroup / name).read_text().splitlines()
     values[name] = {key: int(value) for key, value in (row.split() for row in rows)}
@@ -109,6 +148,12 @@ def validate_cgroup(values, profile, cpuset):
     size = math.ceil(profile["cpus"])
     if _cores(values["cpuset.cpus.effective"], size) != _cores(cpuset, size):
         raise ValueError(f"unexpected cpuset.cpus.effective {values['cpuset.cpus.effective']}")
+    affinity = values.get("affinity")
+    if (not isinstance(affinity, list) or any(type(cpu) is not int for cpu in affinity)
+            or sorted(affinity) != sorted(_cores(cpuset, size))):
+        raise ValueError(f"unexpected affinity {affinity}")
+    if type(values.get("usage_usec")) is not int or values["usage_usec"] < 0:
+        raise ValueError("invalid cpu.stat usage_usec")
     expected = {"memory.max": str(profile["memory_mib"] * 1024**2),
                 "memory.swap.max": "0", "pids.max": str(profile["pids"])}
     for key, limit in expected.items():

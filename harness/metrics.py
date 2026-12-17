@@ -1,0 +1,122 @@
+"""Per-run shared GPU samples and external CPU occupancy on the pinned cores."""
+
+from contextlib import contextmanager
+import math
+import os
+from pathlib import Path
+import signal
+import threading
+import time
+
+from harness import slots
+
+
+def busy_jiffies(cores):
+    wanted = {f"cpu{core}" for core in cores}
+    counters = {}
+    for line in Path("/proc/stat").read_text().splitlines():
+        name, *values = line.split()
+        if name in wanted:
+            # user, nice, system, irq, softirq and steal. Guest time is already in user/nice.
+            counters[name] = sum(int(values[i]) for i in (0, 1, 2, 5, 6, 7))
+    if counters.keys() != wanted:
+        raise RuntimeError("missing CPU counters for slot")
+    return counters
+
+
+def interference(start, end, usage_start, usage_end, elapsed, ticks):
+    if (not start or start.keys() != end.keys() or any(end[c] < start[c] for c in start)
+            or usage_end < usage_start or elapsed <= 0 or ticks <= 0):
+        raise ValueError("invalid CPU accounting interval")
+    busy = sum(end[c] - start[c] for c in start) / ticks
+    usage = (usage_end - usage_start) / 1_000_000
+    capacity = elapsed * len(start)
+    # Retain the signed difference, including sub-tick sampling noise.
+    return dict(start_jiffies=start, end_jiffies=end, ticks_per_second=ticks,
+                start_usage_usec=usage_start, end_usage_usec=usage_end,
+                elapsed_seconds=elapsed, capacity_seconds=capacity,
+                busy_seconds=busy, container_seconds=usage,
+                external_cpu_seconds=busy - usage, fraction=(busy - usage) / capacity)
+
+
+def sample_gpu(stats, devices):
+    timestamp = time.time()
+    try:
+        status = slots.gpu_status(timeout=stats["interval_seconds"])
+    except Exception as error:
+        stats["error"] = dict(time=timestamp, message=str(error), queries=getattr(error, "queries", []))
+        raise
+    if not devices or any(index not in status["gpus"] for index in devices):
+        message = "requested GPU unavailable"
+        stats["error"] = dict(time=timestamp, message=message, queries=status["queries"])
+        raise RuntimeError(message)
+    stats["samples"].append(dict(time=timestamp, **status))
+    stats["count"] += 1
+    for index in devices:
+        gpu = status["gpus"][index]
+        for peak, field in (("peak_processes", "compute_processes"),
+                            ("peak_memory_mib", "memory_used_mib"),
+                            ("peak_utilization_percent", "utilization_percent")):
+            stats[peak] = max(stats[peak], gpu[field])
+
+
+@contextmanager
+def monitor(report, profile, cpuset, interval):
+    """Run in a driver's main thread, between its starting and ending cgroup reads."""
+    if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
+        raise ValueError("GPU sampling interval must be finite and positive")
+    cores = slots._cores(cpuset)
+    started = time.monotonic()
+    before = busy_jiffies(cores)
+    stats = dict(interval_seconds=interval, samples=[], count=0, peak_processes=0,
+                 peak_memory_mib=0, peak_utilization_percent=0)
+    report["gpu_sampling"] = stats
+    sample_gpu(stats, profile["gpus"])
+    stopped = threading.Event()
+    main = threading.get_ident()
+    active = True
+    failure = None
+
+    def interrupt(*_):
+        # Interrupt a model client blocked on its stdout, leaving SIGALRM to the adapter.
+        if active and failure is not None:
+            raise RuntimeError("GPU sampling failed") from failure
+
+    def sample_periodically():
+        nonlocal failure
+        target = started + interval
+        try:
+            while not stopped.wait(max(0, target - time.monotonic())):
+                sample_gpu(stats, profile["gpus"])
+                target += interval
+                if target < time.monotonic():
+                    target = time.monotonic() + interval
+        except Exception as error:
+            failure = error
+            signal.pthread_kill(main, signal.SIGUSR1)
+
+    thread = threading.Thread(target=sample_periodically)
+    previous = signal.signal(signal.SIGUSR1, interrupt)
+    try:
+        thread.start()
+        try:
+            yield stats
+        finally:
+            active = False
+            stopped.set()
+            after = busy_jiffies(cores)
+            elapsed = time.monotonic() - started
+            if "cgroup" in report:
+                report["cpu_interference"] = interference(
+                    before, after, report["cgroup_start"]["usage_usec"], report["cgroup"]["usage_usec"],
+                    elapsed, os.sysconf("SC_CLK_TCK"))
+    finally:
+        active = False
+        stopped.set()
+        if thread.ident is not None:
+            thread.join()
+        signal.signal(signal.SIGUSR1, previous)
+    if failure is not None:
+        raise RuntimeError("GPU sampling failed") from failure
+    if "cpu_interference" not in report:
+        raise RuntimeError("missing final cgroup counters")

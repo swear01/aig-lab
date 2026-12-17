@@ -6,8 +6,8 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import os
 from pathlib import Path
 
-from harness import audit, driver, preflight
-from harness.common import dump, fingerprint, label, load_config, read
+from harness import audit, driver, preflight, slots
+from harness.common import dump, fingerprint, host_config, label, load_config, read
 
 
 def require_smoke(root, truth_dir, config, cfg):
@@ -23,7 +23,7 @@ def require_smoke(root, truth_dir, config, cfg):
 
 def dispatch(root, batch, truth_dir):
     pending = deque((k, case) for case in batch["order"] for k in batch["models"])
-    free = deque(batch["cpusets"][:1] if batch["gpu"] else batch["cpusets"])
+    free = deque(batch["cpusets"])
     active, done = {}, {}
     halted = False
 
@@ -69,6 +69,10 @@ def main():
     if args.out.parent != Path("/var/tmp/aig-lab"):
         parser.error("use a new directory under /var/tmp/aig-lab/")
     cfg, profile = load_config(args.config)
+    cfg = host_config(cfg)
+    if args.out != Path(cfg["root"].replace("<batch>", args.out.name)):
+        parser.error("output path disagrees with machine configuration")
+    slots.check_topology(profile, cfg["cpusets"])
     if args.after_smoke:
         require_smoke(args.after_smoke, args.truth_dir, args.config, cfg)
     args.out.mkdir(mode=0o700, parents=True)

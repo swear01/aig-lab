@@ -198,7 +198,15 @@ def audit_run(folder, batch, case, truth, alias):
           "model or effort mismatch")
     check(record["timeout"] == batch["duration"] and record["max_parallel_children"] == batch["children"],
           "run limits differ from batch")
-    check(record["versions"]["image_id"] == batch["image"], "wrong frozen image")
+    identity = batch["identity"]
+    check(record["versions"]["image_id"] == identity["daemon_id"] in batch["image"]["daemon_ids"]
+          and record["identity"] == identity and all(identity[k] == batch["image"][k]
+          for k in ("config_digest", "layers")), "wrong frozen image")
+    check(record["host"] == batch["host"] and record["cpu_model"] == batch["cpu_model"], "wrong host")
+    gpu = record["gpu_sampling"]
+    check(record["gpu"] == batch["gpu"] and gpu["count"] == len(gpu["samples"]) > 0
+          and "error" not in gpu, "missing or failed GPU measurement")
+    check(record["cpu_interference"]["capacity_seconds"] > 0, "missing CPU measurement")
     verify_hash(folder.parent, "batch.json", record["batch_sha256"])
     limits = record["resources"]
     profile, raw = resources.load(run.ROOT / batch["resources"])
@@ -223,6 +231,9 @@ def audit_run(folder, batch, case, truth, alias):
     check(not any(marker.encode() in prompt for marker in [str(folder.parent), *batch["order"]]),
           "private prompt marker")
     return dict(seconds=record["elapsed"], stop=record["stop_class"], cgroup=record["cgroup"],
+                host=record["host"], cpu_model=record["cpu_model"], mode=record["mode"],
+                cpu_interference=record["cpu_interference"],
+                gpu_sampling={k: v for k, v in gpu.items() if k != "samples"},
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
                 **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),
                 **replay(folder, record, truth))

@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Barrier
 import time
 import unittest
 from unittest.mock import patch
@@ -36,35 +38,83 @@ class SlotTests(unittest.TestCase):
         with slots.reserve(self.pair, "2,1"):
             pass
 
-    @patch.object(slots, "gpu_status")
-    def test_gpu_lock_and_occupancy(self, status):
-        gpu = dict(self.profile, gpus=["0"])
-        for inventory in ({}, {"0": {"busy": True}}):
-            status.return_value = {"gpus": inventory}
-            with self.assertRaisesRegex(RuntimeError, "busy or unavailable"):
-                with slots.reserve(gpu, "1"):
-                    self.fail("GPU was unavailable")
-        status.return_value = {"gpus": {"0": {"busy": False}}}
-        with slots.reserve(gpu, "1"):
-            with self.assertRaisesRegex(RuntimeError, "gpu-0"):
-                with slots.reserve(gpu, "2"):
-                    self.fail("accepted a shared GPU")
+    @patch("harness.slots.subprocess.run")
+    def test_gpu_queries_keep_raw_output_and_ignore_unknown_devices(self, command):
+        gpu = "0, device-a, example, 1024, 3\n1, device-b, example, 0, 0\n"
+        apps = "device-a, 12, 256\nother, 13, 128\n"
+        command.side_effect = [subprocess.CompletedProcess([], 0, data, "") for data in (gpu, apps)]
+        info = slots.gpu_status(timeout=1)
+        card = info["gpus"]["0"]
+        self.assertEqual(card["compute_processes"], 1)
+        self.assertEqual(card["processes"], [{"pid": 12, "memory_used_mib": 256}])
+        self.assertEqual(card["memory_used_mib"], 1024)
+        self.assertEqual(card["utilization_percent"], 3)
+        self.assertEqual(info["gpus"]["1"]["compute_processes"], 0)
+        self.assertEqual([q["stdout"] for q in info["queries"]], [gpu, apps])
+        self.assertEqual([q["args"][1] for q in info["queries"]],
+                         ["--query-gpu=index,uuid,name,memory.used,utilization.gpu",
+                          "--query-compute-apps=gpu_uuid,pid,used_memory"])
+        self.assertTrue(all(0 < call.kwargs["timeout"] <= 1 for call in command.call_args_list))
 
     @patch("harness.slots.subprocess.run")
-    def test_idle_compute_process_counts_as_busy(self, command):
-        command.side_effect = [subprocess.CompletedProcess([], 0, "0, private-id, example, 0\n"),
-                               subprocess.CompletedProcess([], 0, "private-id\n")]
-        info = slots.gpu_status()
-        self.assertTrue(info["gpus"]["0"]["busy"])
-        self.assertNotIn("private-id", json.dumps(info))
-        command.side_effect = FileNotFoundError
-        self.assertFalse(slots.gpu_status()["available"])
+    def test_gpu_query_failure_stops_run(self, command):
+        good = subprocess.CompletedProcess([], 0, "0, card, model, 0, 0\n", "")
+        for failure in ([FileNotFoundError()], [subprocess.TimeoutExpired("nvidia-smi", 1)],
+                        [subprocess.CompletedProcess([], 1, "", "driver error")],
+                        [subprocess.CompletedProcess([], 0, "", "")],
+                        [subprocess.CompletedProcess([], 0, "missing,fields\n", "")],
+                        [good, subprocess.CompletedProcess([], 0, "card, 12, N/A\n", "")]):
+            with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, "nvidia-smi"):
+                command.side_effect = failure
+                slots.gpu_status()
+
+    def fake_topology(self):
+        root = slots.LOCK_ROOT / "sysfs"
+        root.mkdir()
+        (root / "online").write_text("0-7")
+        for cpu in range(8):
+            node = root / f"cpu{cpu}"
+            (node / "topology").mkdir(parents=True)
+            (node / "topology/thread_siblings_list").write_text(str(cpu))
+            cache = node / "cache/index2"
+            cache.mkdir(parents=True)
+            (cache / "level").write_text("2")
+            (cache / "shared_cpu_list").write_text(f"{cpu // 2 * 2}-{cpu // 2 * 2 + 1}")
+        mocked = patch.object(slots, "CPU_ROOT", root)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        return root
+
+    def test_topology_rejects_offline_smt_or_partial_l2(self):
+        root = self.fake_topology()
+        slots.check_topology(self.pair, ["0,1", "2-3"])
+        with self.assertRaisesRegex(ValueError, "offline"):
+            slots.check_topology(self.pair, ["8-9"])
+        with self.assertRaisesRegex(ValueError, "L2"):
+            slots.check_topology(self.pair, ["1-2"])
+        (root / "cpu3/topology/thread_siblings_list").write_text("3,7")
+        with self.assertRaisesRegex(ValueError, "SMT"):
+            slots.check_topology(self.pair, ["2-3"])
+
+    def test_concurrent_slots_lock_only_cpus(self):
+        gpu = dict(self.pair, gpus=["0"])
+        clusters = ["0-1", "2-3", "4-5", "6-7"]
+        barrier = Barrier(len(clusters), timeout=5)
+
+        def run(cpuset):
+            with slots.reserve(gpu, cpuset):
+                barrier.wait()
+
+        with ThreadPoolExecutor(max_workers=len(clusters)) as pool:
+            list(pool.map(run, clusters))
+        self.assertFalse(list(slots.LOCK_ROOT.glob("gpu-*.lock")))
 
     @patch("harness.slots.run.checked")
     def test_measure_and_limits(self, checked):
         values = {"cpu.max": f"{self.pair['cpus'] * 50000} 50000",
                   "memory.max": str(self.pair["memory_mib"] * 1024**2), "memory.swap.max": "0",
                   "pids.max": str(self.pair["pids"]), "cpuset.cpus.effective": "1-2",
+                  "affinity": [1, 2], "usage_usec": 10,
                   "memory.events": {"oom": 0, "oom_kill": 0, "max": 0}, "pids.events": {"max": 0}}
         checked.return_value.stdout = json.dumps(values).encode()
         self.assertEqual(slots.measure(["docker"], "box", time.monotonic() + 1, self.pair, "1,2"), values)
@@ -72,6 +122,7 @@ class SlotTests(unittest.TestCase):
         for key, changed in (("cpu.max", "50000 50000"), ("memory.max", "max"), ("memory.swap.max", "1"),
                              ("pids.max", "1"), ("cpuset.cpus.effective", "2-3"),
                              ("memory.events", dict(values["memory.events"], oom_kill=1)),
+                             ("affinity", [2, 3]), ("affinity", [True, 2]), ("usage_usec", -1),
                              ("pids.events", {"max": 1})):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 slots.validate_cgroup({**values, key: changed}, self.pair, "1,2")

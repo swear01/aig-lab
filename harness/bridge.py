@@ -1,6 +1,6 @@
 """Host-side dispatch for the only tools made available to the model."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import fcntl
 import json
 import multiprocessing
@@ -22,11 +22,8 @@ from harness.common import dump, read
 
 
 def helper(out, cfg, folder, task, index):
-    # Unwind the adapter's finally block so its model client also exits.
-    def cancelled(*_):
-        raise SystemExit(1)
-
-    signal.signal(signal.SIGTERM, cancelled)
+    # Keep the root session, but give this worker and its client a common kill target.
+    os.setpgrp()
     deadline = cfg["deadline"]
     prompt = (
         "You are a same-model helper. Complete only the subtask below and stop when "
@@ -44,6 +41,13 @@ def helper(out, cfg, folder, task, index):
     if report.get("failure"):
         raise RuntimeError("helper failed")
     dump(folder / f"helper-{index}.json", {"answer": report.get("text", "")[:8000]})
+
+
+def reap_helper(proc):
+    proc.join()
+    # The client can still be running if its worker was killed mid-call.
+    with suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)
 
 
 def delegate(out, cfg, folder, args, event):
@@ -70,30 +74,26 @@ def delegate(out, cfg, folder, args, event):
         context = multiprocessing.get_context("fork")
         workers = [context.Process(target=helper, args=(out, cfg, folder, args[k], i))
                    for k, i in zip(keys, reserved)]
-        started = []
+        pending = {}
         try:
             for proc in workers:
                 proc.start()
-                started.append(proc)
-            pending = {proc.sentinel: proc for proc in started}
+                pending[proc.sentinel] = proc
             while pending:
                 ready = wait(pending, timeout=run.remaining(cfg["deadline"]))
                 if not ready:
                     raise TimeoutError()
                 for handle in ready:
                     proc = pending.pop(handle)
-                    proc.join()
+                    reap_helper(proc)
                     if proc.exitcode != 0:
                         raise RuntimeError("helper failed")
         finally:
-            for proc in started:
-                if proc.is_alive():
-                    proc.terminate()
-            for proc in started:
-                proc.join(max(0, cfg["deadline"] - time.monotonic()))
+            for proc in pending.values():
+                # Also cover a worker that has not reached setpgrp() yet.
                 if proc.is_alive():
                     proc.kill()
-                    proc.join()
+                reap_helper(proc)
         answers = {}
         for n, i in enumerate(reserved, 1):
             key = "answer" if n == 1 else f"answer{n}"

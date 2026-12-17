@@ -152,3 +152,55 @@ class AdapterTests(unittest.TestCase):
         with patch.object(bridge, "helper", fake_helper), self.assertRaisesRegex(RuntimeError, "helper failed"):
             bridge.delegate(self.out, self.cfg, self.out, {"task": "wait", "task2": "fail"}, {"child": False})
         self.assertEqual(set(ctx.active_children()), before)
+
+    def _client_tree(self, timeout):
+        # The fake model and its descendant both keep this FIFO open. EOF proves
+        # both have exited, even when an orphan is still awaiting reaping by init.
+        fifo = self.out / "live"
+        os.mkfifo(fifo)
+        fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, fd)
+        self.cfg.update(tool_info="offline")
+        dump(self.out / "config.json", self.cfg)
+        task = self.out / "task"
+        task.mkdir()
+        for name in ("case.json", "function.py", "task.txt"):
+            (task / name).touch()
+        cli = [sys.executable, "-c", """
+import os, signal, sys
+sys.stdin.read()
+timeout = sys.argv[2] == "True"
+if timeout:
+    # Simulate a root client whose helper is in another group of its session.
+    if os.fork():
+        signal.pause()
+    os.setpgrp()
+hold = os.open(sys.argv[1], os.O_WRONLY)
+if not os.fork():
+    signal.alarm(8)
+    signal.pause()
+    sys.exit()
+signal.alarm(8)
+os.write(hold, b"ready")
+if not timeout:
+    worker = os.getppid()
+    if worker > 1 and worker == os.getpgrp():
+        os.kill(worker, signal.SIGKILL)
+signal.pause()
+""", str(fifo), str(timeout)]
+        with patch.object(adapters, "command", return_value=cli):
+            if timeout:
+                result = adapters.harness(self.out, "public", time.monotonic() + 1)
+                self.assertTrue(result["timeout"])
+            else:
+                with self.assertRaisesRegex(RuntimeError, "helper failed"):
+                    bridge.delegate(self.out, self.cfg, self.out, {"task": "test"}, {"child": False})
+        self.assertEqual(os.read(fd, 5), b"ready")
+        self.assertTrue(select.select([fd], [], [], 2)[0], "model process still running")
+        self.assertEqual(os.read(fd, 1), b"")
+
+    def test_sigkilled_helper_reaps_its_client_group(self):
+        self._client_tree(timeout=False)
+
+    def test_root_timeout_reaps_other_groups_in_its_session(self):
+        self._client_tree(timeout=True)

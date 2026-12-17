@@ -9,7 +9,7 @@ import time
 
 from bench import run
 from bench.verify import verify
-from harness import slots
+from harness import identity, slots
 from harness.common import ROOT, dump, fingerprint, read
 
 REFERENCES = [
@@ -113,14 +113,15 @@ def freeze_cases(root, cfg, source, truth_dir):
 def check_image(root, batch, records, profile):
     cpuset = batch["cpusets"][0]
     checks = {"cases": {}, "versions": {}}
-    docker, limits = run.local_docker(root, checks, batch["image"], ROOT / batch["resources"], cpuset)
-    if checks["versions"]["image_id"] != batch["image"] or checks["resources"]["profile"] != profile:
+    image = batch["identity"]["daemon_id"]
+    docker, limits = run.local_docker(root, checks, image, ROOT / batch["resources"], cpuset)
+    if checks["versions"]["image_id"] != image or checks["resources"]["profile"] != profile:
         raise ValueError("image or resources changed")
 
     def probe(folder, code):
         (folder / "solver.py").write_text(code)
         deadline = time.monotonic() + batch["preflight_seconds"]
-        if run.run_solver(docker, limits, folder, batch["image"], deadline):
+        if run.run_solver(docker, limits, folder, image, deadline):
             raise RuntimeError(f"container preflight failed in {folder.name}")
         return (folder / "solver.stdout").read_bytes()
 
@@ -156,7 +157,10 @@ def prepare(args, cfg, profile):
     records = freeze_cases(root, batch, args.inputs, args.truth_dir)
     batch["cases_sha256"] = run.digest((root / "cases.jsonl").read_bytes())
     batch["tool_manifest"] = read(args.manifest)
-    if batch["tool_manifest"].get("id") != batch["image"]:
+    docker = ["docker", "--config", str(root / ".docker"), "--host", run.docker_endpoint()]
+    batch["identity"] = identity.verify_image(docker, cfg["image"])
+    manifest = batch["tool_manifest"]
+    if manifest.get("id", manifest.get("image")) not in cfg["image"]["daemon_ids"]:
         raise ValueError("tool manifest image mismatch")
     dump(root / "batch.json", batch)
     checks = check_image(root, batch, records, profile)

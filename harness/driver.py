@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from bench import run
-from harness import adapters, slots
+from harness import adapters, slots, metrics as monitoring
 from harness.common import ROOT, dump, fingerprint, label, read
 
 # PID 1 must reap orphaned solver processes, including background tool jobs.
@@ -85,26 +85,31 @@ def solve(out, batch, key, case, cpuset, truth, report):
             or expected["truth_sha256"] != run.digest(run.read_file(truth, run.MAX_TRUTH))):
         raise ValueError("frozen task mismatch")
     report["truth_sha256"] = expected["truth_sha256"]
-    docker, limits = run.local_docker(out, report, batch["image"], ROOT / batch["resources"], cpuset)
-    if (report["versions"]["image_id"] != batch["image"]
+    image = batch["identity"]["daemon_id"]
+    docker, limits = run.local_docker(out, report, image, ROOT / batch["resources"], cpuset)
+    if (report["versions"]["image_id"] != image
             or report["resources"]["sha256"] != batch["source"][batch["resources"]]):
         raise ValueError("frozen tool image or profile mismatch")
     profile = report["resources"]["profile"]
     prompt = prompt_for(batch, out / "task")
     run.save(out, "public.txt", prompt.encode(), report)
+    slots.check_topology(profile, [cpuset])
     with slots.reserve(profile, cpuset):
         start = time.monotonic()
         deadline = start + batch["duration"]
         report["start"] = time.time()
         dump(out / "start.json", report)
-        with run.container(docker, batch["image"], deadline, IDLE, limits) as name:
+        with run.container(docker, image, deadline, IDLE, limits) as name:
             run.checked([*docker, "start", name], run.remaining(deadline))
             report["cgroup_start"] = slots.measure(docker, name, deadline, profile, cpuset)
             dump(out / "config.json", dict(deadline=deadline, key=key, model=batch["models"][key],
                  children=batch["children"], tool_info=batch["tool_info"], case=spec,
                  truth=str(truth), docker=docker, name=name))
-            metrics = adapters.harness(out, prompt, deadline)
-            report["elapsed"] = time.monotonic() - start
+            with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"]):
+                metrics = adapters.harness(out, prompt, deadline)
+                report["elapsed"] = time.monotonic() - start
+                cleanup = time.monotonic() + batch["archive_seconds"]
+                report["cgroup"] = slots.measure(docker, name, cleanup, profile, cpuset)
             if metrics.get("timeout"):
                 stop = "timeout"
             elif metrics.get("finish") in ("stop", "success") and not metrics.get("failure"):
@@ -113,11 +118,7 @@ def solve(out, batch, key, case, cpuset, truth, report):
                 stop = "error"
             report.update(stop_class=stop, stop=metrics.get("finish") or stop,
                           stop_reason=metrics.get("text", "")[-1500:])
-            cleanup = time.monotonic() + batch["archive_seconds"]
-            try:
-                archive(out, report, docker, name, cleanup)
-            finally:
-                report["cgroup"] = slots.measure(docker, name, cleanup, profile, cpuset)
+            archive(out, report, docker, name, cleanup)
 
 
 def execute(root, key, case, cpuset, truth_dir):
@@ -127,6 +128,8 @@ def execute(root, key, case, cpuset, truth_dir):
     out.mkdir(mode=0o700)
     report = dict(model=model["model"], requested_effort=model["effort"], case_name=case,
                   timeout=batch["duration"], max_parallel_children=batch["children"],
+                  host=batch["host"], cpu_model=batch["cpu_model"], cpuset=cpuset,
+                  mode="gpu", gpu=batch["gpu"], identity=batch["identity"],
                   versions={}, artifacts={}, snapshot_ok=False, infrastructure_errors=[],
                   batch_sha256=run.digest((root / "batch.json").read_bytes()))
     try:

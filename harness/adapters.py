@@ -118,6 +118,21 @@ def capture(obj, cfg, report):
         raise RuntimeError("unexpected effort")
 
 
+def stop_session(sid):
+    # The root CLI owns a fresh session. Kill the dispatchers first so they cannot
+    # start another helper while we collect the remaining groups in this session.
+    with suppress(ProcessLookupError):
+        os.killpg(sid, signal.SIGKILL)
+    for name in os.listdir("/proc"):
+        if not name.isdecimal():
+            continue
+        with suppress(ProcessLookupError, PermissionError):
+            pid = int(name)
+            group = os.getpgid(pid)
+            if group != sid and os.getsid(pid) == sid:
+                os.killpg(group, signal.SIGKILL)
+
+
 def harness(out, prompt, deadline, child=False):
     cfg = json.loads((out / "config.json").read_bytes())
     path = Path(tempfile.mkdtemp(dir=out, prefix="child-")) if child else out / "root"
@@ -135,11 +150,12 @@ def harness(out, prompt, deadline, child=False):
 
     previous = signal.signal(signal.SIGALRM, alarm)
     try:
-        signal.setitimer(signal.ITIMER_REAL, run.remaining(deadline))
+        run.remaining(deadline)
         with tempfile.TemporaryDirectory(dir=out.parent.parent) as cwd, (path / "stderr").open("wb") as log:
             with subprocess.Popen(command(cfg, out, child), cwd=cwd, env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=log, start_new_session=not child) as proc:
                 try:
+                    signal.setitimer(signal.ITIMER_REAL, run.remaining(deadline))
                     proc.stdin.write(prompt.encode())
                     proc.stdin.close()
                     for raw in proc.stdout:
@@ -163,11 +179,11 @@ def harness(out, prompt, deadline, child=False):
                     if not report.get("model") or not report["messages"]:
                         raise RuntimeError("missing model evidence")
                 finally:
-                    with suppress(ProcessLookupError):
-                        if child:
-                            proc.kill()
-                        else:
-                            os.killpg(proc.pid, signal.SIGKILL)
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    if child:
+                        proc.kill()
+                    else:
+                        stop_session(proc.pid)
     except (TimeoutError, subprocess.TimeoutExpired):
         report["timeout"] = True
     except Exception as error:
