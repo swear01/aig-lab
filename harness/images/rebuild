@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $# != 4 || ! $4 =~ ^[1-9][0-9]*$ ]]; then
+    echo "Usage: rebuild {abc|yosys|aig} source-root install-prefix jobs" >&2
+    exit 2
+fi
+src=$(realpath "$2")
+prefix=$(realpath -m "$3")
+jobs=$4
+mkdir -p "$prefix/bin"
+case "$1" in
+    abc)
+        make -C "$src/abc" -j"$jobs" ABC_MAKE_NO_DEPS=1 CC="gcc -std=gnu17" abc
+        install -m755 "$src/abc/abc" "$prefix/bin/abc"
+        ;;
+    yosys)
+        make -C "$src/yosys" -j"$jobs" CONFIG=gcc OPT_LEVEL="-O2 -g0" \
+            ABCEXTERNAL=abc PREFIX="$prefix" install
+        ;;
+    aig)
+        cmake -S "$src/aig" -B "$src/build-aig" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DAIG_ALLOW_OTHER_COMPILER=ON \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+            -DFETCHCONTENT_SOURCE_DIR_CLI11="$src/cli11" \
+            -DFETCHCONTENT_SOURCE_DIR_CADICAL="$src/cadical"
+        cmake --build "$src/build-aig" --target aig --parallel "$jobs"
+        install -m755 "$src/build-aig/aig" "$prefix/bin/aig"
+        ;;
+    *) exit 2 ;;
+esac

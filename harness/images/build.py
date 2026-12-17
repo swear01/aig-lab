@@ -1,68 +1,63 @@
-"""Assemble a new image from a reviewed local base without starting a container."""
+"""Build the solver Dockerfile and record the inputs and local image identity."""
 
 import argparse
 import json
+import os
 from pathlib import Path
-import re
 import subprocess
 
 from bench import run
+from harness.common import dump, read
+from harness.identity import config_digest
+
+HERE = Path(__file__).resolve().parent
 
 
-def parser(description):
-    cli = argparse.ArgumentParser(description=description)
-    cli.add_argument("--base", required=True, help="full local Docker sha256 image ID")
-    cli.add_argument("--out", type=Path, required=True,
-                     help="new build directory under /var/tmp/aig-lab/<batch>/")
-    return cli
-
-
-def inventory(layer):
-    files = {}
-    for path in sorted(layer.rglob("*")):
-        if path.is_symlink() or path.is_dir():
-            continue
-        data = path.read_bytes()
-        name = path.relative_to(layer).as_posix()
-        if any(marker in data for marker in (b"/home/", b"/Users/", b"/root/", b"/var/tmp/")):
-            raise ValueError(f"private build path in {name}")
-        files[name] = run.digest(data)
-    return files
-
-
-def install(docker, base, layer):
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", base) or run.image_id(docker, base) != base:
-        raise ValueError("expected the exact local base image ID")
-    cid = subprocess.check_output([*docker, "create", "--pull=never", "--network=none", base],
-                                  text=True).strip()
-    try:
-        subprocess.run([*docker, "cp", str(layer) + "/.", cid + ":/"], check=True)
-        image = subprocess.check_output([*docker, "commit", cid], text=True).strip()
-    finally:
-        subprocess.run([*docker, "rm", cid], check=True, stdout=subprocess.DEVNULL)
-    return run.image_id(docker, image)
-
-
-def build(args, stage):
-    out = args.out.resolve()
-    if Path("/var/tmp/aig-lab") not in out.parents:
-        raise ValueError("keep build artifacts under /var/tmp/aig-lab/<batch>/")
+def build(out, jobs):
+    if jobs <= 0 or Path("/var/tmp/aig-lab").resolve() not in out.resolve().parents:
+        raise ValueError("use a positive job count and a new output under /var/tmp/aig-lab/")
     out.mkdir(mode=0o700, parents=True)
-    layer = out / "layer"
-    layer.mkdir()
-    metadata = stage(args, layer)
-    layer.chmod(0o755)
-    for folder in layer.rglob("*"):
-        if not folder.is_symlink() and folder.is_dir():
-            folder.chmod(0o755)
     endpoint = run.docker_endpoint()
-    record = {"arguments": vars(args), "docker_endpoint": endpoint,
-              "plan": ["docs/proposal.md#實驗", "docs/protocol.md#環境與模型",
-                       "docs/environment.md#執行與驗收"]}
-    manifest = {"base": args.base, "sha256": inventory(layer), **metadata}
     docker = ["docker", "--config", str(out / ".docker"), "--host", endpoint]
-    manifest["id"] = install(docker, args.base, layer)
-    (out / "image-id").write_text(manifest["id"] + "\n")
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    (out / "run.json").write_text(json.dumps({**record, **manifest}, default=str, indent=2) + "\n")
-    print(manifest["id"])
+    metadata = out / "metadata.json"
+    command = [*docker, "build", "--target", "solver", "--build-arg", f"JOBS={jobs}",
+               "--metadata-file", str(metadata), "--progress=plain", str(HERE)]
+    files = ["Dockerfile", ".dockerignore", "rebuild", "README.txt", "lsils-cxx", "example.cpp", "binding.cpp"]
+    record = dict(command=command, source={f: run.digest((HERE / f).read_bytes()) for f in files},
+                  plan=["docs/proposal.md#實驗", "docs/protocol.md#環境與模型",
+                        "docs/environment.md#修改權限", "docs/environment.md#執行與驗收"])
+    dump(out / "run.json", record)
+    subprocess.run(command, check=True)
+    result = read(metadata)
+    digest = result.get("containerimage.config.digest")
+    manifest = result["containerimage.digest"]
+    # The classic store names the local image by config, the containerd store by manifest.
+    for ref in dict.fromkeys((manifest, digest)):
+        if not ref:
+            continue
+        info = subprocess.run([*docker, "image", "inspect", ref], capture_output=True)
+        if info.returncode == 0:
+            image, = json.loads(info.stdout)
+            break
+    else:
+        raise RuntimeError("built image is not present in the selected local Docker store")
+    if image["Id"] not in (manifest, digest):
+        raise ValueError("unexpected image ID")
+    layers = image["RootFS"]["Layers"]
+    if not digest:
+        digest = config_digest(docker, image["Id"], layers)
+    identity = dict(config_digest=digest, layers=layers,
+                    daemon_ids=list(dict.fromkeys((manifest, digest))))
+    record.update(id=image["Id"], image=identity, metadata_sha256=run.digest(metadata.read_bytes()))
+    dump(out / "manifest.json", record)
+    dump(out / "run.json", record)
+    print(json.dumps(identity, indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, required=True, help="parallel jobs per build stage")
+    args = parser.parse_args()
+    os.umask(0o077)
+    build(args.out.resolve(), args.jobs)

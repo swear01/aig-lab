@@ -1,0 +1,68 @@
+Offline solver tools
+
+Run abc, yosys, aig or cadical from PATH. For example, from Python
+use subprocess.run(["abc", "-c", "read_aiger in.aig; strash; balance; write_aiger out.aig"],
+check=True, capture_output=True). Use binary AIGER with ABC. To convert
+an ASCII graph, run yosys -q -p 'read_aiger in.aag; write_aiger out.aig'.
+The ABC startup file is /opt/src/abc/abc.rc. Use full command names or
+source that file explicitly. Keep temporary files and outputs in /work.
+
+For shared CUDA, write commands to a file and run aig -f flow.txt.
+A minimal flow is one command per line
+
+    read in.aig
+    stats
+    balance
+    rewrite
+    stats
+    write out.aig
+
+For an interactive GPU session in Python
+
+    from aigdriver import Session
+    with Session("aig", "/work/in.aig", lock_path=None) as session:
+        print(session.read_stats())
+
+To build a tiny graph in Python with the included mockturtle binding
+
+    from lab_aig import Graph
+    g = Graph()
+    a, b = g.input(), g.input()
+    g.output(g.and_(a, g.not_(b)))
+    print(g.ands)
+    open("out.aig", "wb").write(g.aiger())
+
+To compile the C++ header and SAT example
+
+    lsils-cxx /opt/src/lsils/example.cpp /opt/src/lsils/lib/abcsat/*.cpp -o /work/check
+    /work/check
+
+The include tree covers mockturtle, kitty, bill, lorina and percy.
+Use the same wrapper for your own C++ source. A pybind11 example lives
+in /opt/src/lsils/binding.cpp. NumPy is available in Python.
+
+Offline edits and builds
+
+Copy the sources before editing. Set JOBS to the desired parallelism,
+for example JOBS=$(nproc). In a single shell, run the setup and just the
+rebuild commands you need.
+
+    cd /work
+    JOBS=$(nproc)
+    cp -r /opt/src /work/src
+    export LSILS_ROOT=/work/src/lsils
+    export PATH=/work/install/bin:$PATH
+    rebuild abc /work/src /work/install "$JOBS"
+    export ABC=/work/install/bin/abc
+    rebuild yosys /work/src /work/install "$JOBS"
+    rebuild aig /work/src /work/install "$JOBS"
+    (cd src/cadical && ./configure && make -j"$JOBS")
+    lsils-cxx -O2 -shared -fPIC $(python3-config --includes) src/lsils/binding.cpp \
+      -o "/work/lab_aig$(python3-config --extension-suffix)"
+
+The base filesystem is read-only. Use the absolute paths under /work/install/bin
+in later tool calls because shell environment changes are per process.
+Set ABC to the absolute path of a modified abc before invoking Yosys. The
+rebuild script is /usr/local/bin/rebuild. Edit a copy to change build flags.
+Use /opt/eda/SHA256SUMS to check the supplied binaries. Input archives are
+listed in /opt/src/SHA256SUMS.sources. No network access is needed to rebuild.

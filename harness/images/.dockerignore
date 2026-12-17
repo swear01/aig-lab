@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!rebuild
+!README.txt
+!example.cpp
+!binding.cpp
+!lsils-cxx

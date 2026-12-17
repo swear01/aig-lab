@@ -75,3 +75,8 @@ class IdentityTests(unittest.TestCase):
         run.return_value = subprocess.CompletedProcess([], 1, stderr=b"No such image")
         with self.assertRaisesRegex(ValueError, "none of the pinned"):
             identity.verify_image(["docker"], self.definition)
+
+    def test_discover_config_without_build_metadata(self):
+        self.assertEqual(identity._check_archive(self.stream(self.config), None, self.layers), self.digest)
+        with self.assertRaisesRegex(ValueError, "RootFS layers disagree"):
+            identity._check_archive(self.stream(self.config), None, self.layers[::-1])

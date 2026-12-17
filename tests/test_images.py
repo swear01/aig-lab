@@ -1,68 +1,84 @@
-"""Offline checks for image staging. No Docker, CUDA or native tools required."""
+"""Offline tests for the source build command and its evidence."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from bench import run
-from harness.images import build, make_cpu, make_gpu
+from harness.images import build
 
 
 class ImageTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.layer = self.root / "layer"
-        self.layer.mkdir()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.out = self.base / "output"
+        self.endpoint = "unix:///example.sock"
 
-    def test_cpu_stages_only_reviewed_files(self):
-        args = SimpleNamespace(base="cpu-test", manifest=self.root / "manifest.json",
-                               payload=self.root / "payload")
-        manifest = dict(base=args.base, abc="abc-test", python="python-test",
-                        yosys="yosys-test", sha256={})
-        for name in ("usr/local/bin/abc", "usr/local/bin/yosys", "usr/local/bin/yosys-core",
-                     "opt/eda/README.txt", "opt/eda/lib/ld-linux-x86-64.so.2"):
-            path = args.payload / name
-            path.parent.mkdir(exist_ok=True, parents=True)
-            path.write_bytes(name.encode())
-            manifest["sha256"][name] = run.digest(path.read_bytes())
-        (args.payload / "previous-run").touch()
-        args.manifest.write_text(json.dumps(manifest))
-        make_cpu.stage(args, self.layer)
-        self.assertEqual(build.inventory(self.layer), manifest["sha256"])
-        (args.payload / "usr/local/bin/abc").write_bytes(b"changed")
-        with self.assertRaisesRegex(ValueError, "hash mismatch"):
-            make_cpu.stage(args, self.layer)
+    def test_build_and_identity(self):
+        for use_config in (False, True):
+            with self.subTest(classic=use_config):
+                self.check_store(use_config, True)
 
-    def test_gpu_strips_paths_without_shifting_bytes(self):
-        src = self.root / "optimizer"
-        lib = self.root / "libcudart.so"
-        src.write_bytes(b"/home/build/src/file.cc\0/lib/toolset\0end")
-        lib.write_bytes(b"runtime")
-        args = SimpleNamespace(aig=src, lib=[lib], cadical_dir="/home/build/src/",
-                               rpath="/lib/toolset")
-        with patch.object(subprocess, "run") as strip:
-            make_gpu.stage(args, self.layer)
-        strip.assert_called_once()
-        binary = (self.layer / "opt/aig/aig").read_bytes()
-        self.assertIn(b"/opt/aig\0", binary)
-        self.assertEqual(len(binary), src.stat().st_size)
-        self.assertIn("usr/local/bin/aig", build.inventory(self.layer))
-        (self.layer / "opt/aig/aig").write_bytes(src.read_bytes())
-        with self.assertRaisesRegex(ValueError, "private build path"):
-            build.inventory(self.layer)
+    def test_index_only_metadata(self):
+        self.check_store(False, False)
 
-    def test_copy_failure_cleans_stopped_container(self):
-        base = "sha256:" + "0" * 64
-        with patch.object(run, "image_id", return_value=base), \
-                patch.object(subprocess, "check_output", return_value="fixture") as create, \
-                patch.object(subprocess, "run", side_effect=[OSError, None]) as command:
-            with self.assertRaises(OSError):
-                build.install(["docker"], base, self.layer)
-        self.assertIn("--pull=never", create.call_args.args[0])
-        self.assertEqual(command.call_args.args[0], ["docker", "rm", "fixture"])
+    def check_store(self, use_config, provides_config):
+        out = self.base / str(use_config)
+        config = "sha256:" + "a" * 64
+        manifest = "sha256:" + "b" * 64
+        layer = "sha256:" + "c" * 64
+        local = config if use_config else manifest
+
+        prefix = ["docker", "--config", str(out / ".docker"), "--host", self.endpoint]
+
+        def docker(args, **kwargs):
+            self.assertEqual(args[:len(prefix)], prefix)
+            command = args[len(prefix):]
+            if command[0] == "build":
+                self.assertTrue(kwargs["check"])
+                self.assertEqual(args[-1], str(build.HERE))
+                self.assertIn("JOBS=3", args)
+                path = Path(args[args.index("--metadata-file") + 1])
+                metadata = {"containerimage.digest": manifest}
+                if provides_config:
+                    metadata["containerimage.config.digest"] = config
+                path.write_text(json.dumps(metadata))
+                return
+            self.assertIn(command, (["image", "inspect", manifest], ["image", "inspect", config]))
+            image = {"Id": local, "RootFS": {"Layers": [layer]}}
+            return subprocess.CompletedProcess(args, int(args[-1] != local), json.dumps([image]))
+
+        with patch.object(build.run, "docker_endpoint", return_value=self.endpoint), \
+                patch.object(build.subprocess, "run", side_effect=docker), patch("builtins.print"), \
+                patch.object(build, "Path", return_value=self.base):
+            with patch.object(build, "config_digest", return_value=config) as discover:
+                build.build(out, 3)
+                if provides_config:
+                    discover.assert_not_called()
+                else:
+                    discover.assert_called_once_with(prefix, local, [layer])
+        record = build.read(out / "manifest.json")
+        self.assertEqual(record["id"], local)
+        self.assertEqual(record["image"], dict(config_digest=config, layers=[layer],
+                                               daemon_ids=[manifest, config]))
+        for name, digest in record["source"].items():
+            self.assertEqual(hashlib.sha256((build.HERE / name).read_bytes()).hexdigest(), digest)
+
+    def test_failed_build_does_not_publish_manifest(self):
+        with patch.object(build.run, "docker_endpoint", return_value=self.endpoint), \
+                patch.object(build.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "docker")), \
+                patch.object(build, "Path", return_value=self.base), self.assertRaises(subprocess.CalledProcessError):
+            build.build(self.out, 2)
+        self.assertTrue((self.out / "run.json").is_file())
+        self.assertFalse((self.out / "manifest.json").exists())
+
+    def test_unsafe_output_or_jobs_rejected(self):
+        with self.assertRaises(ValueError):
+            build.build(Path("/"), 1)
+        with self.assertRaises(ValueError):
+            build.build(self.out, 0)
