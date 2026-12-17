@@ -51,12 +51,15 @@ def ask(adapter, model, folder, prompt, deadline):
 def submit(docker, name, folder, case, truth, deadline, turn):
     command = [*docker, "exec", "-i", name, "python3", "-I", "-B", "-c", run.SOLVER_BOOT]
     candidate = folder / "candidate.aiger"
-    with candidate.open("wb") as output, (folder / "solver.stderr").open("wb") as log:
+    log_path = folder / "solver.stderr"
+    with candidate.open("wb") as output, log_path.open("wb") as log:
         proc = subprocess.run(command, input=run.solver_input(folder), stdout=output, stderr=log,
                               timeout=run.remaining(deadline), preexec_fn=run.limit_output)
     run.remaining(deadline)
-    if candidate.stat().st_size > run.MAX_AIGER:
-        return "invalid_candidate"
+    oversized = candidate.stat().st_size > run.MAX_AIGER
+    if oversized or log_path.stat().st_size > run.MAX_AIGER:
+        turn["output_limit"] = True
+        return "invalid_candidate" if oversized else "solver_failed"
     if proc.returncode:
         turn["exit_code"] = proc.returncode
         return "solver_failed"
@@ -76,8 +79,7 @@ def solve(args, out, report):
     try:
         with run.container(docker, report["versions"]["image_id"], deadline,
                            "import signal; signal.pause()") as name:
-            subprocess.run([*docker, "start", name], capture_output=True, check=True,
-                           timeout=run.remaining(deadline))
+            run.checked([*docker, "start", name], run.remaining(deadline))
             for index in range(1, args.turns + 1):
                 folder = out / f"turn-{index}"
                 folder.mkdir()
@@ -108,7 +110,12 @@ def solve(args, out, report):
                 history += (f"\nPrevious source:\n{code}\nHost verdict: {turn['status']} "
                             f"{json.dumps(verdict)}\nstderr tail:\n{diagnostics[-2000:].decode(errors='replace')}\n")
                 print(index, turn["status"], verdict, flush=True)
-        report["stop_reason"] = "turn_limit"
+                if turn.get("output_limit"):
+                    # The CLI may have disconnected while the container process still runs.
+                    report["stop_reason"] = "output_limit"
+                    break
+            else:
+                report["stop_reason"] = "turn_limit"
     except subprocess.TimeoutExpired:
         report["stop_reason"] = "timeout"
         if report["turns"] and report["turns"][-1]["status"] == "pending":
@@ -145,6 +152,10 @@ def main():
               "turn_limit": args.turns, "turns": [], "artifacts": {},
               "versions": {"python": sys.version.split()[0]}}
     try:
+        run.require_file(args.truth)
+        run.require_file(args.adapter)
+        if not os.access(args.adapter, os.X_OK):
+            raise ValueError("adapter must be executable")
         for key, path in (("loop", Path(__file__)), ("runner", Path(run.__file__)),
                           ("verifier", run.ROOT / "bench/verify.py"), ("adapter", args.adapter)):
             report["versions"][key + "_sha256"] = run.digest(path.read_bytes())
@@ -153,7 +164,7 @@ def main():
         report.update(status="infrastructure_error", error=str(error))
         if report["turns"] and report["turns"][-1]["status"] == "pending":
             report["turns"][-1]["status"] = "infrastructure_error"
-    (out / "run.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    (out / "run.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(report["status"])
     if report["status"] == "passed":
         return 0

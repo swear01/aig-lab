@@ -41,9 +41,13 @@ runpy.run_path('solver.py', run_name='__main__')
 """
 
 
-def read_file(path, limit):
+def require_file(path):
     if not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError("expected a regular input file")
+        raise ValueError(f"expected a regular input file: {path}")
+
+
+def read_file(path, limit):
+    require_file(path)
     with path.open("rb") as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
@@ -79,7 +83,9 @@ def check_spec(source, truth, n, m, fields=None):
     rows = [row[::-1] for row in truth_rows(truth, n, m)]
     env = {}
     exec(compile(source, "function.py", "exec"), env)
-    function = env["f"]
+    function = env.get("f")
+    if not callable(function):
+        raise ValueError("public function.py must define a callable f")
     for x in range(1 << n):
         if fields is None:
             value = function(x)
@@ -109,7 +115,18 @@ def check_worker(out, stage):
         result = verify((out / "candidate.aiger").read_bytes(), truth, dimensions=(n, m))
     except ValueError as error:
         result = {"error": str(error)}
+    except (MemoryError, RecursionError):
+        result = {"undecided": "verifier resource limit"}
     print(json.dumps(result))
+
+
+def checked(command, timeout, *, input_data=None):
+    """Keep bounded failure details in the outer report, away from solver feedback."""
+    try:
+        return subprocess.run(command, input=input_data, capture_output=True, timeout=timeout, check=True)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr[-2000:].decode(errors="replace").strip()
+        raise RuntimeError(f"{Path(command[0]).name} exited {error.returncode}: {detail}") from error
 
 
 def isolated_check(out, stage, truth, timeout):
@@ -120,9 +137,8 @@ sys.path.insert(0, sys.argv[1])
 from bench.run import check_worker
 check_worker(Path(sys.argv[2]), sys.argv[3])
 """
-    proc = subprocess.run([sys.executable, "-I", "-B", "-c", boot, str(ROOT), str(out), stage],
-                          input=truth, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          timeout=timeout, check=True)
+    proc = checked([sys.executable, "-I", "-B", "-c", boot, str(ROOT), str(out), stage],
+                   timeout, input_data=truth)
     return json.loads(proc.stdout)
 
 
@@ -137,17 +153,15 @@ def docker_endpoint():
     # Resolve the user's selection before switching to a proxy-free CLI config.
     endpoint = os.environ.get("DOCKER_HOST")
     if not endpoint or os.environ.get("DOCKER_CONTEXT"):
-        proc = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-                              capture_output=True, text=True, timeout=5, check=True)
-        endpoint = proc.stdout.strip()
+        proc = checked(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], 5)
+        endpoint = proc.stdout.decode().strip()
     if not endpoint.startswith("unix:///"):
         raise ValueError("offline execution requires a local Docker Unix socket")
     return endpoint
 
 
 def image_id(docker, image):
-    proc = subprocess.run([*docker, "image", "inspect", "--format", "{{json .}}", "--", image],
-                          capture_output=True, timeout=30, check=True)
+    proc = checked([*docker, "image", "inspect", "--format", "{{json .}}", "--", image], 30)
     record = json.loads(proc.stdout)
     if record["Config"].get("Volumes"):
         raise ValueError("use a local image without declared volumes")
@@ -183,7 +197,7 @@ def container(docker, image, deadline, boot):
               "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
               "--entrypoint", "python3", image, "-I", "-B", "-c", boot]
     try:
-        subprocess.run(create, capture_output=True, timeout=remaining(deadline), check=True)
+        checked(create, remaining(deadline))
         yield name
     finally:
         try:
@@ -202,9 +216,10 @@ def run_solver(docker, out, image, deadline):
         with (out / "solver.stdout").open("wb") as stdout, (out / "solver.stderr").open("wb") as stderr:
             proc = subprocess.run(start, input=payload, stdout=stdout, stderr=stderr,
                                   timeout=remaining(deadline), preexec_fn=limit_output)
+        if (out / "solver.stderr").stat().st_size > MAX_AIGER:
+            return proc.returncode or 1
         if proc.returncode and (out / "solver.stdout").stat().st_size <= MAX_AIGER:
-            state = subprocess.run([*docker, "inspect", "--format", "{{json .State}}", name],
-                                   capture_output=True, timeout=remaining(deadline), check=True)
+            state = checked([*docker, "inspect", "--format", "{{json .State}}", name], remaining(deadline))
             info = json.loads(state.stdout)
             if info["Error"] or info["Status"] != "exited" or info["ExitCode"] != proc.returncode:
                 raise RuntimeError("Docker failed to run the solver")
@@ -215,8 +230,8 @@ def preflight(out, case, report, truth):
     report["truth_sha256"] = digest(truth)
     try:
         isolated_check(out, "spec", truth, 30)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError("public function or independent truth failed preflight") from error
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("public function preflight timed out") from error
     report["input_count"] = 1 << case["inputs"]
 
 
@@ -231,6 +246,8 @@ def judge(out, case, truth, deadline, report):
     result = isolated_check(out, "candidate", truth, remaining(deadline))
     remaining(deadline)
     report["verdict"] = result
+    if "undecided" in result:
+        return "undecided"
     if "error" in result:
         return "invalid_candidate"
     if not result["equivalent"]:
@@ -314,6 +331,9 @@ def main():
                            "runner_sha256": digest(Path(__file__).read_bytes()),
                            "verifier_sha256": digest((ROOT / "bench/verify.py").read_bytes())}}
     try:
+        for path in (args.truth, args.solver, args.candidate):
+            if path is not None:
+                require_file(path)
         case = stage_task(args.case, out, report)
         if args.solver:
             save(out, "solver.py", read_file(args.solver, MAX_SOURCE), report)

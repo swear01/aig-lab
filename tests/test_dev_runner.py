@@ -151,6 +151,12 @@ class ReplayTests(RunnerFixture):
         _, report = self.run_cli("wrong-truth", "--truth", self.truth,
                                  "--candidate", candidate, exit_code=2)
         self.assertEqual(report["status"], "infrastructure_error")
+        self.assertIn("disagrees with private truth at input 0", report["error"])
+
+    def test_invalid_function_reports_preflight_reason(self):
+        (self.case / "function.py").write_text("f = None\n")
+        _, report = self.run_cli("missing-f", "--truth", self.truth, "--dry-run", exit_code=2)
+        self.assertIn("must define a callable f", report["error"])
 
 
 @unittest.skipUnless(shutil.which("docker"), "Docker CLI is unavailable")
@@ -185,7 +191,7 @@ class ContainerTests(RunnerFixture):
                                     "--format", "{{.Id}}", IMAGE],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    timeout=5, text=True)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             raise unittest.SkipTest("A local Docker endpoint is unavailable")
         if image.returncode:
             raise unittest.SkipTest(f"Docker or local image {IMAGE} is unavailable")
@@ -275,3 +281,8 @@ print(runpy.run_path(str(tool))['graph'], end='')
         _, report = self.run_solver("failed", "raise SystemExit(3)\n", exit_code=1)
         self.assertEqual(report["status"], "solver_failed")
         self.assertIsNone(report.get("verdict"))
+
+    def test_solver_diagnostics_overflow_is_a_solver_failure(self):
+        _, report = self.run_solver("noisy", "import sys\nsys.stderr.write('x' * (9 * 1024 * 1024))\n",
+                                    exit_code=1)
+        self.assertEqual(report["status"], "solver_failed")

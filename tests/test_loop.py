@@ -19,7 +19,7 @@ class LoopTests(RunnerFixture):
     def setUpClass(cls):
         try:
             image_id(["docker", "--host", docker_endpoint()], IMAGE)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             raise unittest.SkipTest(f"Local Docker or {IMAGE} is unavailable")
 
     def run_pair(self, first, second, timeout=15):
@@ -87,6 +87,12 @@ print(runpy.run_path(str(tool))['graph'], end='')
         self.assertEqual(report["stop_reason"], "timeout")
         self.assertEqual(report["best_turn"], 1)
         self.assertEqual(report["turns"][-1]["status"], "timeout")
+
+    def test_diagnostic_limit_stops_container_and_preserves_pass(self):
+        self.run_pair(f"print({CORRECT!r}, end='')", "import sys\nsys.stderr.write('x' * (9 * 1024 * 1024))")
+        report = json.loads((self.root / "run/run.json").read_text())
+        self.assertEqual(report["stop_reason"], "output_limit")
+        self.assertEqual(report["turns"][-1]["status"], "solver_failed")
 
     def test_model_mismatch_stops_before_execution(self):
         adapter = self.root / "adapter"
