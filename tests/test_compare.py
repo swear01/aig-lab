@@ -2,9 +2,10 @@ import csv
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from harness.common import dump, read
-from harness.compare import export
+from harness.compare import export, main
 
 
 class CompareTests(unittest.TestCase):
@@ -66,3 +67,23 @@ class CompareTests(unittest.TestCase):
         dump(self.usage_path, [dict(rows[0], effort="wrong")])
         with self.assertRaisesRegex(ValueError, "disagree"):
             self.pair(1)
+
+    def test_symlink_parent(self):
+        private = self.a.parent / "private"
+        private.symlink_to(self.a, target_is_directory=True)
+
+        def local_path(path):
+            return private if path == "/var/tmp/aig-lab" else Path(path)
+
+        with patch("harness.compare.Path", side_effect=local_path):
+            out = private / "paired"
+            args = ["compare", str(self.a), str(self.b), "--out", str(out)]
+            with patch("sys.argv", args):
+                self.assertEqual(main(), 0)
+            self.assertTrue((self.a / "paired" / "pairs.json").is_file())
+            escape = private / "outside"
+            escape.symlink_to(self.b, target_is_directory=True)
+            args[-1] = str(escape / "paired")
+            with patch("sys.argv", args), patch("sys.stderr"), self.assertRaises(SystemExit):
+                main()
+            self.assertFalse((self.b / "paired").exists())

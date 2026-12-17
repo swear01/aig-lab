@@ -83,7 +83,7 @@ def main():
     parser.add_argument("right", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    if Path("/var/tmp/aig-lab") not in args.out.resolve().parents:
+    if Path("/var/tmp/aig-lab").resolve() not in args.out.resolve().parents:
         parser.error("use a new private directory under /var/tmp/aig-lab/")
     return export(args.left, args.right, args.out)
 
