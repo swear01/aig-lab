@@ -138,7 +138,11 @@ def execute(root, key, case, cpuset, truth_dir):
         report["infrastructure_errors"].append(repr(error)[:500])
     collect(out, report)
     if "elapsed" in report:
-        report.update(timing.summarize(out, report, model["adapter"]))
+        try:
+            report.update(timing.summarize(out, report, model["adapter"]))
+        except Exception as error:
+            report.update(timing=None, inference=None)
+            report["infrastructure_errors"].append(f"timing: {error!r}"[:500])
     if report["infrastructure_errors"]:
         report["stop_class"] = "infrastructure_error"
     dump(out / "run.json", report)

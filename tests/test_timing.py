@@ -3,9 +3,10 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from harness import adapters, timing
-from harness.common import dump
+from harness import adapters, driver, timing
+from harness.common import dump, read
 
 
 class TimingTests(unittest.TestCase):
@@ -77,3 +78,41 @@ class TimingTests(unittest.TestCase):
         missing = timing.summarize(self.out, self.run, "claude")
         self.assertEqual(missing["timing"]["model_wait_status"], "unknown")
         self.assertIsNone(missing["inference"]["reasoning_tokens"])
+
+    def execute_with_metrics(self, data):
+        batch = dict(models={"test": self.spec}, duration=10, children=0, host="fixture",
+                     cpu_model="fixture", gpu="shared", identity={})
+        dump(self.out / "batch.json", batch)
+
+        def solve(out, batch, key, case, cpuset, truth, report):
+            report.update(start=100, elapsed=10, stop_class="timeout")
+            (out / "root").mkdir()
+            path = out / "root/metrics.json"
+            if isinstance(data, str):
+                path.write_text(data)
+            else:
+                dump(path, data)
+
+        with patch.object(driver, "solve", side_effect=solve):
+            status = driver.execute(self.out, "test", "case", "fixture", self.out)
+        record = read(self.out / "test-case-requested/run.json")
+        self.assertEqual(record["stop_class"], status)
+        return record
+
+    def test_driver_keeps_partial_stream_without_duration(self):
+        data = dict(self.root, messages=[dict(timestamp=101000, durationMs=500),
+                                         dict(timestamp=102000)])
+        record = self.execute_with_metrics(data)
+        self.assertEqual(record["stop_class"], "timeout")
+        self.assertEqual(record["timing"]["model_wait_status"], "lower_bound")
+        self.assertEqual(record["timing"]["model_wait_seconds"], 0.5)
+        self.assertEqual(record["timing"]["wall_basis"], "unknown")
+
+    def test_driver_preserves_run_on_corrupt_metrics(self):
+        record = self.execute_with_metrics('{"messages":[')
+        self.assertEqual(record["stop_class"], "infrastructure_error")
+        self.assertIn("timing: JSONDecodeError", record["infrastructure_errors"][0])
+        self.assertIsNone(record["timing"])
+        self.assertIsNone(record["inference"])
+        self.assertEqual(record["elapsed"], 10)
+        self.assertEqual(record["calls"], [])

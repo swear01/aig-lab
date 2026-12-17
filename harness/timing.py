@@ -72,7 +72,8 @@ def summarize(out, run, adapter):
     model_wall = other = None
     basis = "unknown"
     if root_status == "complete":
-        if adapter == "pi" and all(number(m.get("timestamp")) for m in root_messages):
+        if adapter == "pi" and all(number(m.get("timestamp")) and number(m.get("durationMs"))
+                                   for m in root_messages):
             requests = [(m["timestamp"] / 1000, (m["timestamp"] + m["durationMs"]) / 1000)
                         for m in root_messages]
             model_wall = union_seconds(intervals + requests, start, end) - tools
