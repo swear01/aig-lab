@@ -47,6 +47,15 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(result["inference"]["provider_efforts"], ["native"])
         self.assertEqual(result["inference"]["reasoning_tokens"], 12)
 
+    def test_pi_served_models_without_response_model(self):
+        self.save("root", dict(self.root, messages=[
+            {"model": "primary"}, {"model": "primary"}, {"model": None}, {"model": "<synthetic>"}, {}
+        ]))
+        self.save("child-0", dict(self.root, child=True, messages=[{"model": "helper"}]))
+        inference = timing.summarize(self.out, self.run, "pi")["inference"]
+        self.assertEqual(inference["served_models"], ["helper", "primary"])
+        self.assertEqual(inference["response_models"], [])
+
     def test_pi_request_inside_tool_has_nonnegative_wait(self):
         self.root["messages"] = [dict(timestamp=102000, durationMs=1000)]
         self.save("root", self.root)
