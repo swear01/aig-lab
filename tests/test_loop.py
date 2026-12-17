@@ -17,6 +17,15 @@ INVERTED = CORRECT.replace("\n6\n", "\n7\n")
 
 
 class ExecutionTests(RunnerFixture):
+    def test_cleanup_failure_keeps_original_diagnostic(self):
+        cleanup = subprocess.CompletedProcess([], 1, stderr=b"daemon unavailable")
+        with patch.object(loop.run, "checked"), patch.object(subprocess, "run", return_value=cleanup):
+            with self.assertRaises(RuntimeError) as caught:
+                with loop.run.container(["docker"], "fixture", float("inf"), "pass"):
+                    raise ValueError("original failure")
+        self.assertIn("original failure", str(caught.exception))
+        self.assertIn("daemon unavailable", str(caught.exception))
+
     def test_verifier_resource_exhaustion_is_undecided(self):
         (self.root / "task").symlink_to(self.case, target_is_directory=True)
         (self.root / "candidate.aiger").write_bytes(GRAPH)

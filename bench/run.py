@@ -200,13 +200,17 @@ def container(docker, image, deadline, boot):
         checked(create, remaining(deadline))
         yield name
     finally:
+        primary = sys.exc_info()[1]
         try:
             cleanup = subprocess.run([*docker, "rm", "-f", "-v", name], capture_output=True,
                                      timeout=10)
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError("container cleanup timed out") from error
-        if cleanup.returncode and b"No such container" not in cleanup.stderr:
-            raise RuntimeError("container cleanup failed")
+            if cleanup.returncode and b"No such container" not in cleanup.stderr:
+                raise RuntimeError(cleanup.stderr[-2000:].decode(errors="replace").strip())
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as error:
+            detail = f"container cleanup failed for {name}: {error}"
+            if primary is not None:
+                detail = f"{primary}\n{detail}"
+            raise RuntimeError(detail) from error
 
 
 def container_state(docker, name, deadline):
