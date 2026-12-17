@@ -95,7 +95,7 @@
   },
   "resources": "configs/resources/e0-gpu.json",
   "gpu": "shared",
-  "tool_info": "Available offline in the container: Python 3 standard library, ABC (abc) and Yosys (yosys) with generic Verilog support. Read /opt/eda/README.txt for usage. Run native commands via Python subprocess, keeping tool logs separate from graph output. You may copy and change tools, add your own or replace any solver tool in /work. The base image is read-only.",
+  "tool_info": "The offline image includes Python 3 with NumPy, ABC (abc), Yosys (yosys) with Verilog support, the CUDA AIG optimizer (aig) and its Python driver (aigdriver), and the CaDiCaL SAT solver (cadical). C++ headers include mockturtle, kitty, lorina, bill and percy. The lab_aig Python binding supports graph construction and AIGER output. GCC/G++, CMake, Ninja, CUDA and pybind11 are available for builds. The tool guide is /opt/eda/README.txt. The base image is read-only. You may copy tool sources from /opt/src to /work to modify and rebuild them, or write and use your own tools. Native commands can run via Python subprocess. Keep tool logs separate from graph output.",
   "sample_seconds": 5,
   "machines": [
     {
