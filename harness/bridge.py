@@ -99,16 +99,20 @@ def execute(cfg, folder, event):
             state = run.container_state(docker, name, deadline)
             if state["Error"] or not state["Running"] or state["OOMKilled"]:
                 raise RuntimeError("container failed")
-        feedback.update(stdout=(folder / "stdout").read_bytes()[:10000].decode(errors="replace"),
+        stdout = (folder / "stdout").read_bytes()
+        feedback.update(stdout=stdout[:10000].decode(errors="replace"),
                         exit_code=proc.returncode)
         event["status"] = "executed" if proc.returncode == 0 else "solver_failed"
     marker = b"solver started\n"
     if not err.startswith(marker):
         raise RuntimeError("Docker exec failed")
-    if event["status"] == "solver_failed" and any(
-        token in err for token in (b"Resource temporarily unavailable", b"Cannot allocate memory",
-                                   b"MemoryError", b"No space left on device")
-    ):
+    # A successful wrapper may echo a failed subprocess diagnostic to stdout.
+    diagnostics = [err]
+    if event["tool"] == "run_python":
+        diagnostics.append(stdout)
+    failures = (b"Resource temporarily unavailable", b"Cannot allocate memory",
+                b"MemoryError", b"No space left on device", b"Cannot fork")
+    if any(token in data for data in diagnostics for token in failures):
         raise RuntimeError("resource failure in solver")
     feedback["stderr"] = err[len(marker):][-3000:].decode(errors="replace")
     return feedback

@@ -1,7 +1,9 @@
 """Freeze reviewed inputs, then test the image without invoking a model."""
 
 import json
+from pathlib import Path
 import platform
+import subprocess
 import sys
 import time
 
@@ -56,13 +58,35 @@ subprocess.run(['yosys','-q','-p','read_verilog f.v; synth -top top; aigmap; wri
                check=True, capture_output=True)
 subprocess.run(['abc','-c','read_aiger f.aig; strash; balance; rewrite; write_aiger g.aig'],
                check=True, capture_output=True)
-sys.stdout.buffer.write(Path('g.aig').read_bytes())
 """
+
+
+GPU_CHECK = """
+import ctypes
+driver = ctypes.CDLL('libcuda.so.1')
+if driver.cuInit(0) != 0:
+    raise RuntimeError('CUDA initialization failed')
+count = ctypes.c_int()
+if driver.cuDeviceGetCount(ctypes.byref(count)) != 0 or count.value != {devices}:
+    raise RuntimeError('unexpected CUDA device count')
+Path('flow.txt').write_text('read g.aig\\nstats\\nwrite checked.aig\\n')
+subprocess.run(['aig', '-f', 'flow.txt'], check=True, capture_output=True)
+"""
+
+
+def tool_probe(profile):
+    graph = "g.aig"
+    code = TOOL_CHECK
+    if profile["gpus"]:
+        code += GPU_CHECK.format(devices=len(profile["gpus"]))
+        graph = "checked.aig"
+    return code + f"sys.stdout.buffer.write(Path({graph!r}).read_bytes())"
 
 
 def freeze_cases(root, cfg, source, truth_dir):
     cases = {c["id"]: c for c in map(json.loads, (source / "cases.jsonl").read_text().splitlines())}
     records = []
+    forbidden = [str(root), str(source.resolve()), str(truth_dir), str(ROOT), str(Path.home()), *cases]
     for case in cfg["order"]:
         record = cases[case]
         folder = root / "cases" / case
@@ -71,6 +95,10 @@ def freeze_cases(root, cfg, source, truth_dir):
         spec = run.stage_task(source / "cases" / case, folder, report)
         if spec != record["case"] or spec["depth"] != cfg["depth"] or report["artifacts"] != record["artifacts"]:
             raise ValueError(f"{case}: reviewed task or depth mismatch")
+        text = "\n".join([cfg["tool_info"], *((folder / "task" / name).read_text()
+                                               for name in run.PUBLIC_FILES)])
+        if any(marker in text for marker in forbidden):
+            raise ValueError("private marker in public task or tool description")
         truth = run.read_file(truth_dir / (case + ".truth"), run.MAX_TRUTH)
         if run.digest(truth) != record["truth_sha256"]:
             raise ValueError(f"{case}: wrong truth table")
@@ -102,7 +130,7 @@ def check_image(root, batch, records, profile):
             if probe(folder, FUNCTION_CHECK).decode().strip() != record["normalized_truth_sha256"]:
                 raise ValueError("function failed in container")
             checks["cases"][record["id"]] = record["input_count"]
-        graph = probe(folder, TOOL_CHECK)
+        graph = probe(folder, tool_probe(profile))
         if not verify(graph, b"1000")["equivalent"] or verify(graph, b"0111")["equivalent"]:
             raise ValueError("ABC/Yosys round trip failed")
     checks["binary_abc_yosys_positive_negative"] = True
@@ -117,6 +145,12 @@ def prepare(args, cfg, profile):
                  references=REFERENCES, source=fingerprint(args.config, cfg),
                  gpu_status=slots.gpu_status(), host_verifier_python=sys.version,
                  cpu=platform.machine(), argv=sys.argv)
+    batch["clients"] = {client: subprocess.check_output([client, "--version"], text=True,
+                        timeout=cfg["preflight_seconds"]).strip()
+                        for client in {model["adapter"] for model in cfg["models"].values()}}
+    batch["cpu_model"] = next((line.split(":", 1)[1].strip()
+                               for line in Path("/proc/cpuinfo").read_text().splitlines()
+                               if line.startswith("model name")), None)
     if args.smoke:
         batch["order"] = [cfg["smoke_case"]]
     records = freeze_cases(root, batch, args.inputs, args.truth_dir)

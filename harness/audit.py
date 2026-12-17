@@ -228,6 +228,14 @@ def audit_run(folder, batch, case, truth, alias):
                 **replay(folder, record, truth))
 
 
+def smoke_evidence(row):
+    """A model can time out or fail to solve, but we must observe actual tool execution."""
+    check(row["served"], "smoke lacks a confirmed model response")
+    check(row["snapshot_ok"], "smoke workspace was not archived")
+    executed = {"run_python/executed", "submit/passed", "submit/over_depth", "submit/not_equivalent"}
+    check(any(row["outcomes"].get(k) for k in executed), "smoke lacks a completed tool execution")
+
+
 def audit(out, truth_dir):
     batch = read(out / "batch.json")
     check(batch["models"] and batch["order"] and batch["source"], "empty batch")
@@ -249,6 +257,8 @@ def audit(out, truth_dir):
             row = dict(label=label, case=case_id, model=model["model"], effort=model["effort"])
             try:
                 row.update(audit_run(out / label, batch, case, truth, alias))
+                if batch.get("mode") == "smoke":
+                    smoke_evidence(row)
                 prompts.add(row["prompt_sha256"])
                 check(len(prompts) == 1, "inconsistent prompt across models")
                 row["state"] = "verified"
