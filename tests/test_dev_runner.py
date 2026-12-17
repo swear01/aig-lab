@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "python:3.12-slim"
-DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
 GRAPH = b"aag 3 2 0 1 1\n2\n4\n6\n6 2 4\n"
 TASK = "Compute AND of two bits, with x[0] first and x[1] second. Depth <= 1.\n"
 FUNCTION = "def f(x):\n    return (x & 1) & (x >> 1)\n"
@@ -42,6 +42,32 @@ class RunnerFixture(unittest.TestCase):
 
 
 class ReplayTests(RunnerFixture):
+    def test_replay_unpacks_fields_low_bits_first(self):
+        case = dict(inputs=3, outputs=3, depth=0, fields=[1, 2])
+        (self.case / "case.json").write_text(json.dumps(case))
+        (self.case / "task.txt").write_text("Move a=x[0] above the two bits of b=x[2:1].\n")
+        (self.case / "function.py").write_text("def f(a, b):\n    return (a << 2) | b\n")
+        self.truth.write_bytes(b"11001100\n11110000\n10101010\n")
+        candidate = self.root / "permutation.aag"
+        candidate.write_bytes(b"aag 3 3 0 3 0\n2\n4\n6\n4\n6\n2\n")
+        _, report = self.run_cli("fields", "--truth", self.truth, "--candidate", candidate)
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["input_count"], 8)
+
+    def test_dry_run_rejects_invalid_fields_and_unknown_keys(self):
+        invalid = [
+            dict(fields=[True, 1]), dict(fields=[0, 2]), dict(fields=[-1, 3]),
+            dict(inputs=0, fields=[]), dict(fields=[1]), dict(fields=None),
+            dict(fields=[1, 1], extra=True),
+        ]
+        for i, options in enumerate(invalid):
+            with self.subTest(options=options):
+                case = dict(inputs=2, outputs=1, depth=1)
+                case.update(options)
+                (self.case / "case.json").write_text(json.dumps(case))
+                _, report = self.run_cli(f"invalid-{i}", "--dry-run", exit_code=2)
+                self.assertEqual(report["status"], "infrastructure_error")
+
     def test_dry_run_stages_only_public_files(self):
         (self.case / "old-result.txt").write_text("private marker")
         output, report = self.run_cli("dry", "--dry-run")
@@ -123,11 +149,38 @@ class ReplayTests(RunnerFixture):
         self.assertEqual(report["status"], "infrastructure_error")
 
 
+@unittest.skipUnless(shutil.which("docker"), "Docker CLI is unavailable")
+class EndpointTests(RunnerFixture):
+    def test_docker_host_and_context_do_not_fall_back_to_default_socket(self):
+        # An unavailable endpoint must fail before execution, even on a host with Docker.
+        solver = self.root / "solver.py"
+        solver.write_text("raise SystemExit(3)\n")
+        config = self.root / "config"
+        config.mkdir()
+        env = dict(os.environ, DOCKER_CONFIG=str(config))
+        env.pop("DOCKER_CONTEXT", None)
+        env.pop("DOCKER_HOST", None)
+        endpoint = "unix://" + str(self.root / "unavailable.sock")
+        subprocess.run(["docker", "context", "create", "fixture", "--docker", f"host={endpoint}"],
+                       env=env, capture_output=True, check=True, timeout=5)
+        for name, setting in (("host", {"DOCKER_HOST": endpoint}), ("context", {"DOCKER_CONTEXT": "fixture"})):
+            with self.subTest(name=name):
+                _, report = self.run_cli(name, "--solver", solver, "--truth", self.truth,
+                                         env={**env, **setting}, exit_code=2)
+                self.assertEqual(report["status"], "infrastructure_error")
+                self.assertEqual(report["docker_endpoint"], endpoint)
+
+
 class ContainerTests(RunnerFixture):
     @classmethod
     def setUpClass(cls):
         try:
-            image = subprocess.run([*DOCKER, "image", "inspect", "--format", "{{.Id}}", IMAGE],
+            endpoint = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+                                      capture_output=True, timeout=5, text=True)
+            if endpoint.returncode or not endpoint.stdout.startswith("unix://"):
+                raise unittest.SkipTest("A local Docker endpoint is unavailable")
+            cls.endpoint = endpoint.stdout.strip()
+            image = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    timeout=5, text=True)
         except (OSError, subprocess.TimeoutExpired):
@@ -144,10 +197,12 @@ class ContainerTests(RunnerFixture):
         (config / "config.json").write_text(json.dumps({
             "proxies": {"default": {"httpProxy": "http://private-marker.invalid"}}
         }))
+        env = dict(os.environ, DOCKER_CONFIG=str(config), DOCKER_HOST=self.endpoint,
+                   AIG_TEST_PRIVATE_MARKER="synthetic-secret")
+        env.pop("DOCKER_CONTEXT", None)
         return self.run_cli(name, "--truth", self.truth, "--image", self.image_id,
                             "--timeout", timeout, "--solver", solver, exit_code=exit_code,
-                            env={**os.environ, "DOCKER_CONFIG": str(config),
-                                 "AIG_TEST_PRIVATE_MARKER": "synthetic-secret"})
+                            env=env)
 
     def test_private_data_and_previous_workspace_stay_outside(self):
         old_marker = "old-workspace-marker"
@@ -156,6 +211,7 @@ class ContainerTests(RunnerFixture):
                      f"print({GRAPH.decode()!r}, end='')\n")
         self.assertEqual(report["status"], "passed")
         self.assertEqual(report["versions"]["image_id"], self.image_id)
+        self.assertEqual(report["docker_endpoint"], self.endpoint)
         old_outer_result = first / "candidate.aiger"
         self.assertTrue(old_outer_result.is_file())
         (self.case / "history.txt").write_text("old result marker")
