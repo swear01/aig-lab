@@ -21,7 +21,7 @@ class ExecutionTests(RunnerFixture):
         cleanup = subprocess.CompletedProcess([], 1, stderr=b"daemon unavailable")
         with patch.object(loop.run, "checked"), patch.object(subprocess, "run", return_value=cleanup):
             with self.assertRaises(RuntimeError) as caught:
-                with loop.run.container(["docker"], "fixture", float("inf"), "pass"):
+                with loop.run.container(["docker"], "fixture", float("inf"), "pass", []):
                     raise ValueError("original failure")
         self.assertIn("original failure", str(caught.exception))
         self.assertIn("daemon unavailable", str(caught.exception))

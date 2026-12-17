@@ -1,8 +1,8 @@
 # 函數家族與自動出題
 
-[研究提案](./aig-optimization-proposal.md) · [題庫](./aig-benchmarks.md) · [執行與評分](./aig-protocol.md)
+[研究提案](./proposal.md) · [題庫](./benchmarks.md) · [執行與評分](./protocol.md)
 
-**研究單位是函數家族。** 用一份規格生成多道題。每題依[發題契約](./aig-protocol.md#發題契約)提供高階運算語意與已固定參數的函數原始碼，解題者自行選擇電路結構。
+**研究單位是函數家族。** 用一份規格生成多道題。每題依[發題契約](./protocol.md#發題契約)提供高階運算語意與已固定參數的函數原始碼，解題者自行選擇電路結構。
 
 ## 現有例子
 
@@ -38,7 +38,7 @@ flowchart TD
 
 ## 已完成的最小試作
 
-[出題腳本](./aig-family-pilot.py) · [40 題資料與重複對照](./aig-family-pilot.csv)
+[出題腳本](../scripts/family_pilot.py) · [40 題資料與重複對照](../data/family-pilot.csv)
 
 | 家族 | 五種變體 |
 |---|---|
@@ -49,8 +49,8 @@ flowchart TD
 從專案目錄執行。第一行只印出一題的函數，第二行重算全部資料並比對。
 
 ```sh
-python3 aig-family-pilot.py --case umul-4
-python3 aig-family-pilot.py | cmp - aig-family-pilot.csv
+python3 scripts/family_pilot.py --case umul-4
+python3 scripts/family_pilot.py | cmp - data/family-pilot.csv
 ```
 
 40 題共 672,384 組輸入，兩份運算實作逐值相符。5 題重現 ex255–259。其餘 35 題與歷屆表沒有完全相同的雜湊。兩份實作出自同一腳本，尚未經獨立出題審核、近似題檢查或參考合成。整批僅供開發。

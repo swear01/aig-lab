@@ -1,7 +1,7 @@
 """Generate single-function specs and audit them against iwls-widths.csv.
 
-python3 aig-family-pilot.py > aig-family-pilot.csv
-python3 aig-family-pilot.py --case umul-3
+python3 scripts/family_pilot.py > data/family-pilot.csv
+python3 scripts/family_pilot.py --case umul-3
 """
 import argparse
 import csv
@@ -90,7 +90,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", help="print one standalone function")
     args = parser.parse_args()
-    with Path(__file__).with_name("iwls-widths.csv").open() as f:
+    with (Path(__file__).resolve().parent.parent / "data" / "iwls-widths.csv").open() as f:
         known = {}
         for row in csv.DictReader(f):
             known.setdefault(row["sha256_lf_no_final_newline"], []).append(

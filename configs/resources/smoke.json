@@ -1,0 +1,9 @@
+{
+  "purpose": "Unit tests and format smoke checks only. Never use for experiments.",
+  "cpus": 1,
+  "memory_mib": 512,
+  "pids": 64,
+  "shm_mib": 64,
+  "tmpfs_mib": {"task": 4, "work": 64, "tmp": 16},
+  "gpus": []
+}

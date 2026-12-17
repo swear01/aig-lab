@@ -1,6 +1,6 @@
 # Related Work
 
-[研究提案](./aig-optimization-proposal.md)
+[研究提案](./proposal.md)
 
 - [Self-Evolved ABC](https://arxiv.org/abs/2604.15082) 用 LLM 改 ABC 原始碼，保留單一執行檔與指令介面。
 - [RTLScout](https://arxiv.org/abs/2606.06530) 讓 LLM 逐題選擇子電路的合成方式，也可改寫 RTL。

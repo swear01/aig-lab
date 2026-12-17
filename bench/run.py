@@ -16,6 +16,7 @@ import time
 import uuid
 import zipfile
 
+from bench import resources
 from bench.verify import truth_rows, verify
 
 PUBLIC_FILES = ("task.txt", "function.py", "case.json")
@@ -185,16 +186,13 @@ def limit_output():
 
 
 @contextmanager
-def container(docker, image, deadline, boot):
+def container(docker, image, deadline, boot, limits):
+    """limits comes from local_docker(), i.e. from a resource profile file."""
     name = "aig-lab-dev-" + uuid.uuid4().hex
     create = [*docker, "create", "-i", "--name", name, "--pull", "never",
               "--network", "none", "--read-only", "--cap-drop", "ALL",
               "--security-opt", "no-new-privileges", "--no-healthcheck", "--log-driver", "none",
-              "--cpus", "1", "--pids-limit", "32", "--memory", "512m", "--memory-swap", "512m",
-              "--user", "65534:65534", "--workdir", "/work", "--env", "HOME=/work",
-              "--tmpfs", "/task:rw,nosuid,nodev,size=4m,mode=1777",
-              "--tmpfs", "/work:rw,exec,nosuid,nodev,size=64m,mode=1777",
-              "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
+              *limits, "--user", "65534:65534", "--workdir", "/work", "--env", "HOME=/work",
               "--entrypoint", "python3", image, "-I", "-B", "-c", boot]
     try:
         checked(create, remaining(deadline))
@@ -218,9 +216,9 @@ def container_state(docker, name, deadline):
     return json.loads(state.stdout)
 
 
-def run_solver(docker, out, image, deadline):
+def run_solver(docker, limits, out, image, deadline):
     payload = solver_input(out)
-    with container(docker, image, deadline, SOLVER_BOOT) as name:
+    with container(docker, image, deadline, SOLVER_BOOT, limits) as name:
         start = [*docker, "start", "-ai", name]
         with (out / "solver.stdout").open("wb") as stdout, (out / "solver.stderr").open("wb") as stderr:
             proc = subprocess.run(start, input=payload, stdout=stdout, stderr=stderr,
@@ -243,11 +241,16 @@ def preflight(out, case, report, truth):
     report["input_count"] = 1 << case["inputs"]
 
 
-def local_docker(out, report, image):
+def local_docker(out, report, image, profile_path, cpuset=None):
+    """Resolve Docker, the image and container limits. Returns (docker, limits)."""
+    profile, raw = resources.load(profile_path)
+    limits = resources.docker_args(profile, cpuset)
+    report["resources"] = {"path": str(profile_path), "sha256": digest(raw), "profile": profile,
+                           "cpuset": cpuset, "docker_args": limits}
     report["docker_endpoint"] = docker_endpoint()
     docker = ["docker", "--config", str(out / ".docker"), "--host", report["docker_endpoint"]]
     report["versions"]["image_id"] = image_id(docker, image)
-    return docker
+    return docker, limits
 
 
 def judge(out, case, truth, deadline, report):
@@ -272,14 +275,14 @@ def evaluate(args, out, case, report):
         return "dry_run"
 
     if args.solver:
-        docker = local_docker(out, report, args.image)
+        docker, limits = local_docker(out, report, args.image, args.resources, args.cpuset)
     started = time.monotonic()
     deadline = started + args.timeout
     stdout = out / "solver.stdout"
     stderr = out / "solver.stderr"
     try:
         if args.solver:
-            rc = run_solver(docker, out, report["versions"]["image_id"], deadline)
+            rc = run_solver(docker, limits, out, report["versions"]["image_id"], deadline)
             remaining(deadline)
             if stdout.stat().st_size > MAX_AIGER:
                 return "invalid_candidate"
@@ -316,8 +319,11 @@ def main():
     parser.add_argument("case", type=Path, help="directory with task.txt, function.py, case.json")
     parser.add_argument("--output", type=Path, required=True, help="new private run directory")
     parser.add_argument("--truth", type=Path, help="independent truth table, host only")
-    parser.add_argument("--image", default="python:3.12-slim", help="local Docker image or image ID")
-    parser.add_argument("--timeout", type=float, default=30, help="seconds for execution and verification")
+    parser.add_argument("--image", help="local Docker image or image ID (solver mode)")
+    parser.add_argument("--resources", type=Path,
+                        help="container resource profile, e.g. configs/resources/e0-cpu.json (solver mode)")
+    parser.add_argument("--cpuset", help="host cores to pin the solver container to, e.g. 16-19")
+    parser.add_argument("--timeout", type=float, help="seconds for execution and verification")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="stage the task and optionally preflight --truth")
     mode.add_argument("--candidate", type=Path, help="reverify an existing AIGER file on the host")
@@ -325,7 +331,11 @@ def main():
     args = parser.parse_args()
     if not args.dry_run and args.truth is None:
         parser.error("--truth is required for execution and replay")
-    if not math.isfinite(args.timeout) or args.timeout <= 0:
+    if args.solver and (args.image is None or args.resources is None):
+        parser.error("--solver requires explicit --image and --resources")
+    if not args.dry_run and args.timeout is None:
+        parser.error("--timeout is required for execution and replay")
+    if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be positive and finite")
 
     out = args.output.resolve()
@@ -337,6 +347,7 @@ def main():
     report = {"schema": 1, "mode": run_mode, "timeout_seconds": args.timeout, "artifacts": {},
               "versions": {"python": sys.version.split()[0],
                            "runner_sha256": digest(Path(__file__).read_bytes()),
+                           "resources_sha256": digest((ROOT / "bench/resources.py").read_bytes()),
                            "verifier_sha256": digest((ROOT / "bench/verify.py").read_bytes())}}
     try:
         for path in (args.truth, args.solver, args.candidate):
