@@ -1,0 +1,7 @@
+Design a combinational AND-inverter graph for unsigned multiplication.
+Input is two unsigned 7-bit integers a and b. Output is the entire unsigned 14-bit product.
+def f(a, b):
+    return a * b
+Input order: a[0] to a[6], then b[0] to b[6], each least significant first. Output product[0] to product[13], least significant first.
+Minimize reachable two-input AND nodes subject to depth <= 64. Inversion has zero depth.
+Return only self-contained Python 3 standard library code that prints one ASCII AIGER (aag) to stdout. No files, network, input, comments after the graph, or external tools. Use consecutive variable IDs, topological ANDs, and ordinary AIGER complemented literals. No markdown.

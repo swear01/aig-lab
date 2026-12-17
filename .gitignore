@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.env*
+*.aig
+*.aag
+*.truth
+runs/
+model.json
+.venv/
+.DS_Store
