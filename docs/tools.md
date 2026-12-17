@@ -21,7 +21,7 @@ flowchart TD
 
 ## 離線工具清單
 
-[EPFL Logic Synthesis Libraries](https://github.com/lsils/lstools-showcase) 是一組分工的 C++ 函式庫。以 [LSILS](https://github.com/lsils) 組織下的五個專案為核心。下表是預定映像內容，尚未安裝。啟動只給[工具索引](./discovery.md)，範例、標頭與原始碼按需讀取。
+[EPFL Logic Synthesis Libraries](https://github.com/lsils/lstools-showcase) 是一組分工的 C++ 函式庫。以 [LSILS](https://github.com/lsils) 組織下的五個專案為核心。下表列出工具用途。實際安裝範圍與建置驗證見[原始碼映像](./images.md)。啟動只給[工具索引](./discovery.md)，範例、標頭與原始碼按需讀取。
 
 | 工具 | 在本研究的用途 |
 |---|---|

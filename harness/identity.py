@@ -17,23 +17,42 @@ def validate_definition(definition):
 
 
 def _check_archive(stream, digest, layers):
-    """Read only the config and manifest from the stream. Do not unpack the image."""
-    names = {"blobs/" + digest.replace(":", "/"), digest.split(":")[1] + ".json"}
-    found = {}
-    with tarfile.open(fileobj=stream, mode="r|") as archive:
+    """Find and hash the referenced config even when BuildKit only returns an index digest."""
+    manifest = []
+    configs = {}
+    with tarfile.open(fileobj=stream, mode="r|", bufsize=1024 * 1024) as archive:
         for entry in archive:
-            if entry.name == "manifest.json" or entry.name in names:
-                if not entry.isfile() or entry.name in found:
-                    raise ValueError("invalid Docker image metadata")
-                found[entry.name] = archive.extractfile(entry).read()
-    manifest = json.loads(found.get("manifest.json", b"[]"))
-    if len(manifest) != 1 or manifest[0]["Config"] not in names:
-        raise ValueError("expected one image with the pinned config")
-    config = found.get(manifest[0]["Config"])
-    if not config or "sha256:" + hashlib.sha256(config).hexdigest() != digest:
+            if not entry.isfile():
+                continue
+            if entry.name == "manifest.json":
+                manifest = json.load(archive.extractfile(entry))
+            elif entry.size <= 8 * 1024**2 and re.fullmatch(
+                    r"blobs/sha256/[a-f0-9]{64}|[a-f0-9]{64}\.json", entry.name):
+                data = archive.extractfile(entry).read()
+                if not data.lstrip().startswith(b"{"):
+                    continue
+                config = json.loads(data)
+                if "rootfs" in config:
+                    configs[entry.name] = ("sha256:" + hashlib.sha256(data).hexdigest(), config)
+    if len(manifest) != 1 or manifest[0]["Config"] not in configs:
+        raise ValueError("expected one image with a config")
+    name = manifest[0]["Config"]
+    actual, config = configs[name]
+    if actual.split(":")[1] not in name or (digest is not None and actual != digest):
         raise ValueError("image config digest mismatch")
-    if json.loads(config)["rootfs"]["diff_ids"] != layers:
+    if config["rootfs"]["diff_ids"] != layers:
         raise ValueError("image config and inspected RootFS layers disagree")
+    return actual
+
+
+def config_digest(docker, candidate, layers, expected=None):
+    with subprocess.Popen([*docker, "image", "save", "--", candidate], stdout=subprocess.PIPE) as process:
+        digest = _check_archive(process.stdout, expected, layers)
+        while process.stdout.read(1024 * 1024):
+            pass
+        if process.wait():
+            raise RuntimeError("Docker image export failed")
+        return digest
 
 
 def verify_image(docker, definition):
@@ -55,13 +74,6 @@ def verify_image(docker, definition):
         # Classic Docker names the image by config digest. A containerd store may
         # expose the OCI index or manifest digest instead.
         if candidate != digest:
-            with subprocess.Popen([*docker, "image", "save", "--", candidate],
-                                  stdout=subprocess.PIPE) as process:
-                _check_archive(process.stdout, digest, layers)
-                # Consume trailing tar padding before waiting for Docker to exit.
-                while process.stdout.read(65536):
-                    pass
-                if process.wait():
-                    raise RuntimeError("Docker image export failed")
+            config_digest(docker, candidate, layers, digest)
         return dict(config_digest=digest, layers=layers, daemon_id=candidate)
     raise ValueError("none of the pinned image IDs are available locally")

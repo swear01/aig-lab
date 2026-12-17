@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+root=${LSILS_ROOT:-/opt/src/lsils}
+exec g++ -std=c++17 -include algorithm -DFMT_HEADER_ONLY -DDISABLE_NAUTY \
+    -DLIN64 -DABC_NAMESPACE=pabc -DABC_NO_USE_READLINE \
+    -I"$root"/include -I"$root"/lib/{kitty,bill,lorina,percy,abcsat,abcesop,abcresub,fmt,json,parallel_hashmap,rang} "$@"

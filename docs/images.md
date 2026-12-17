@@ -1,0 +1,40 @@
+# E0 原始碼映像
+
+[多階段 Dockerfile](../harness/images/Dockerfile) 固定 Linux amd64 的 CUDA 開發映像 digest。ABC、Yosys、GPU aig 及 CaDiCaL 由原始碼建置。下載階段核對 SHA-256，編譯階段停用網路。最終映像包含乾淨的編譯來源與標頭，另從建置階段複製工具和 Python 模組。建置上下文由 [allowlist](../harness/images/.dockerignore) 限定。
+
+## 建置與分發
+
+從 repo 根目錄使用本機 Docker 和 BuildKit。下載階段需連線至 Ubuntu、GitHub 與基底映像來源。`JOBS` 指每個建置階段的平行編譯數，BuildKit 可同時建置多個階段。
+
+```sh
+python3 -m harness.images.build --jobs "$JOBS" --out "/var/tmp/aig-lab/$BUILD_ID"
+```
+
+使用新目錄。建置完成後的 `manifest.json` 可作為批次的 `--manifest`，其 `image` 物件對應 [e0-dev.json](../configs/batches/e0-dev.json) 的同名欄位。建置入口不會自行改寫批次。保留原始 `metadata.json`、`run.json`、建置日誌和映像。先在一台建置，再用 `docker image save` 和 `docker image load` 傳遞同一份映像。兩機均需通過 [config digest 與有序 RootFS 驗證](./environment.md#執行與驗收)。
+
+Ubuntu 套件以建置當下套件庫解析，版本列於映像內 `/opt/eda/packages.tsv`。不同時間重建可能得到不同 digest。更換映像後須更新設定、重新審核及試跑。正式模型預算和停止政策不由建置腳本決定。
+
+## 離線內容
+
+| 項目 | 提供範圍 |
+|---|---|
+| ABC、Yosys | Yosys 及對應的 ABC、cxxopts gitlink 版本，含建置所需原始碼。Yosys 透過 `ABC` 指定外部執行檔絕對路徑。 |
+| GPU aig、explorer | 固定 swear01/AIG commit，含 CUDA 引擎、CLI、CLI11、CaDiCaL 及 `aigdriver`、`objective`。不帶研究資料、歷史搜尋腳本與題解。使用專案的 `AIG_ALLOW_OTHER_COMPILER` 選項搭配系統 GCC 15 和 CUDA 13.5。 |
+| mockturtle、kitty、lorina、bill、percy | 固定 mockturtle v0.3 內附的一組相容標頭與支援庫。用 C++17 建圖並連結 SAT 範例。未啟用可選的 nauty 及所有替代 SAT 後端。 |
+| Python、NumPy、pybind11 | 提供 Python 開發標頭及可重編的 `lab_aig.Graph`，可建圖、查閘數和寫出 AIGER。尚未涵蓋完整 LSILS API。 |
+| GCC/G++、CMake、CUDA | 包含編譯器、開發標頭及 Ninja，保留編譯和修改工具所需相依。驅動由主機提供。 |
+| CaDiCaL | 提供命令列、AIG 所需的修補版原始碼。外圈驗收方式維持既有獨立窮舉驗證。 |
+
+通用建圖範例由 `lab_aig` 和 LSILS 提供。既有 IWLS 工作區含題目相關實作，未整包納入。來源及二進位雜湊見 `/opt/src/SHA256SUMS.sources` 和 `/opt/eda/SHA256SUMS`。
+
+## 改寫與驗證
+
+內圈讀取 [工具索引與範例](../harness/images/README.txt)，可在 `/work` 修改副本及重編。[離線整合測試](../harness/images/check_tools.py) 使用兩個單位元欄位、單位元 AND 輸出及獨立驗收表。使用外圈已審核的同規格 fixture，從本機選擇空閒槽位，執行前明確指定時限。
+
+```sh
+python3 -m bench.run "$CASE" --truth "$TRUTH" --solver harness/images/check_tools.py \
+  --image "$IMAGE_ID" --resources configs/resources/e0-gpu.json --cpuset "$CPUSET" \
+  --timeout "$SECONDS_LIMIT" --output "/var/tmp/aig-lab/$CHECK_ID"
+```
+
+測試先驗證原工具，向 ABC、Yosys 和 GPU aig 的副本加入可檢查的識別字串，重編後逐一確認實際執行檔及修改，再次執行 GPU 往返，最後由容器外驗收圖。每次測試使用新容器，不呼叫模型。

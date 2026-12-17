@@ -9,7 +9,7 @@
 - 每台主機各啟動一個相同設定的排程器。兩邊均將 `AIG_HOST_1`、`AIG_HOST_2` 依相同順序設成兩台主機的短名稱。公開設定用變數保護機器識別，解析後的完整清單寫入私有 `batch.json`。各機依清單順序輪流取題，同題三個模型留在同一台，試跑則兩機都做同一題。
 - `resources` 指向 [E0 GPU 資源檔](../configs/resources/e0-gpu.json)。每台四個 `cpusets` 各自上鎖，每槽必須恰好是共用同一個 L2 的無 SMT 核心組。槽位共用 GPU，排隊計時。檢查 `run.json` 的 `host`、`cpu_model`、`cgroup`、`cpu_interference` 與 `gpu_sampling`。整卡程序數與顯存峰值含其他使用者，兩者都只代表取樣瞬間所見。
 - `$INPUTS` 需含 `cases/<id>/{task.txt,function.py,case.json}` 及 `cases.jsonl`。每列包含 `id`、`case`（完整規格）、`input_count`、`artifacts`（以 `task/` 開頭的相對路徑及 SHA-256）、`truth_sha256` 和 `normalized_truth_sha256`（各輸出列以 LF 連接，無末尾換行）。主機會執行已審核的 `function.py`。私有 `$TRUTH_DIR/<id>.truth` 只供主機使用。
-- `$MANIFEST` 為已審核工具映像的 manifest，`id` 或 `image` 必須在允許清單內。核對 config digest 及逐層 RootFS DiffID，另存本機解析的執行 ID。可用 `python3 -m harness.images.make_cpu --help`、`python3 -m harness.images.make_gpu --help` 查閱打包參數。兩者需要本機基底映像及外圈已準備的預編譯檔，沒有從原始碼重建依賴。保留新產生的 manifest 與實際映像 ID。
+- `$MANIFEST` 為已審核工具映像的 manifest，`id` 或 `image` 必須在允許清單內。核對 config digest 及逐層 RootFS DiffID，另存本機解析的執行 ID。依[原始碼映像](../docs/images.md)建置，保存 `manifest.json` 並核對批次設定中的 `image`。
 
 ## 試跑與核對
 
