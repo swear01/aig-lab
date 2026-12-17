@@ -1,6 +1,7 @@
 """Offline single-candidate development runner. See README for the CLI."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -32,6 +33,8 @@ import zipfile
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
     for name in ('task.txt', 'function.py', 'case.json'):
         (Path('/task') / name).write_bytes(archive.read(name))
+    if Path('solver.py').is_file():
+        Path('solver.py').replace('previous.py')
     Path('solver.py').write_bytes(archive.read('solver.py'))
 sys.path[:0] = ['/work', '/task']
 runpy.run_path('solver.py', run_name='__main__')
@@ -167,7 +170,8 @@ def limit_output():
     resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
 
 
-def run_solver(docker, out, image, deadline):
+@contextmanager
+def container(docker, image, deadline, boot):
     name = "aig-lab-dev-" + uuid.uuid4().hex
     create = [*docker, "create", "-i", "--name", name, "--pull", "never",
               "--network", "none", "--read-only", "--cap-drop", "ALL",
@@ -177,21 +181,10 @@ def run_solver(docker, out, image, deadline):
               "--tmpfs", "/task:rw,nosuid,nodev,size=4m,mode=1777",
               "--tmpfs", "/work:rw,exec,nosuid,nodev,size=64m,mode=1777",
               "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
-              "--entrypoint", "python3", image, "-I", "-B", "-c", SOLVER_BOOT]
-    start = [*docker, "start", "-ai", name]
-    payload = solver_input(out)
+              "--entrypoint", "python3", image, "-I", "-B", "-c", boot]
     try:
         subprocess.run(create, capture_output=True, timeout=remaining(deadline), check=True)
-        with (out / "solver.stdout").open("wb") as stdout, (out / "solver.stderr").open("wb") as stderr:
-            proc = subprocess.run(start, input=payload, stdout=stdout, stderr=stderr,
-                                  timeout=remaining(deadline), preexec_fn=limit_output)
-        if proc.returncode and (out / "solver.stdout").stat().st_size <= MAX_AIGER:
-            state = subprocess.run([*docker, "inspect", "--format", "{{json .State}}", name],
-                                   capture_output=True, timeout=remaining(deadline), check=True)
-            info = json.loads(state.stdout)
-            if info["Error"] or info["Status"] != "exited" or info["ExitCode"] != proc.returncode:
-                raise RuntimeError("Docker failed to run the solver")
-        return proc.returncode
+        yield name
     finally:
         try:
             cleanup = subprocess.run([*docker, "rm", "-f", "-v", name], capture_output=True,
@@ -202,23 +195,59 @@ def run_solver(docker, out, image, deadline):
             raise RuntimeError("container cleanup failed")
 
 
-def evaluate(args, out, case, report):
-    if args.truth is None:
-        return "dry_run"
-    truth = read_file(args.truth, MAX_TRUTH)
+def run_solver(docker, out, image, deadline):
+    payload = solver_input(out)
+    with container(docker, image, deadline, SOLVER_BOOT) as name:
+        start = [*docker, "start", "-ai", name]
+        with (out / "solver.stdout").open("wb") as stdout, (out / "solver.stderr").open("wb") as stderr:
+            proc = subprocess.run(start, input=payload, stdout=stdout, stderr=stderr,
+                                  timeout=remaining(deadline), preexec_fn=limit_output)
+        if proc.returncode and (out / "solver.stdout").stat().st_size <= MAX_AIGER:
+            state = subprocess.run([*docker, "inspect", "--format", "{{json .State}}", name],
+                                   capture_output=True, timeout=remaining(deadline), check=True)
+            info = json.loads(state.stdout)
+            if info["Error"] or info["Status"] != "exited" or info["ExitCode"] != proc.returncode:
+                raise RuntimeError("Docker failed to run the solver")
+        return proc.returncode
+
+
+def preflight(out, case, report, truth):
     report["truth_sha256"] = digest(truth)
     try:
         isolated_check(out, "spec", truth, 30)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise RuntimeError("public function or independent truth failed preflight") from error
     report["input_count"] = 1 << case["inputs"]
+
+
+def local_docker(out, report, image):
+    report["docker_endpoint"] = docker_endpoint()
+    docker = ["docker", "--config", str(out / ".docker"), "--host", report["docker_endpoint"]]
+    report["versions"]["image_id"] = image_id(docker, image)
+    return docker
+
+
+def judge(out, case, truth, deadline, report):
+    result = isolated_check(out, "candidate", truth, remaining(deadline))
+    remaining(deadline)
+    report["verdict"] = result
+    if "error" in result:
+        return "invalid_candidate"
+    if not result["equivalent"]:
+        return "not_equivalent"
+    return "passed" if result["depth"] <= case["depth"] else "over_depth"
+
+
+def evaluate(args, out, case, report):
+    if args.truth is None:
+        return "dry_run"
+    truth = read_file(args.truth, MAX_TRUTH)
+    preflight(out, case, report, truth)
     if args.dry_run:
         return "dry_run"
 
     if args.solver:
-        report["docker_endpoint"] = docker_endpoint()
-        docker = ["docker", "--config", str(out / ".docker"), "--host", report["docker_endpoint"]]
-        report["versions"]["image_id"] = image_id(docker, args.image)
+        docker = local_docker(out, report, args.image)
     started = time.monotonic()
     deadline = started + args.timeout
     stdout = out / "solver.stdout"
@@ -237,14 +266,7 @@ def evaluate(args, out, case, report):
         except ValueError:
             return "invalid_candidate"
         save(out, "candidate.aiger", data, report)
-        result = isolated_check(out, "candidate", truth, remaining(deadline))
-        remaining(deadline)
-        report["verdict"] = result
-        if "error" in result:
-            return "invalid_candidate"
-        if not result["equivalent"]:
-            return "not_equivalent"
-        return "passed" if result["depth"] <= case["depth"] else "over_depth"
+        return judge(out, case, truth, deadline, report)
     except subprocess.TimeoutExpired:
         return "timeout"
     finally:
@@ -252,6 +274,16 @@ def evaluate(args, out, case, report):
         stdout.unlink(missing_ok=True)
         if stderr.exists():
             report["artifacts"][stderr.name] = digest(stderr.read_bytes())
+
+
+def stage_task(source, out, report):
+    (out / "task").mkdir()
+    for name in PUBLIC_FILES:
+        save(out, f"task/{name}", read_file(source / name, MAX_SOURCE), report)
+    case = json.loads((out / "task/case.json").read_bytes())
+    dimensions(case)
+    report["case"] = case
+    return case
 
 
 def main():
@@ -282,13 +314,7 @@ def main():
                            "runner_sha256": digest(Path(__file__).read_bytes()),
                            "verifier_sha256": digest((ROOT / "bench/verify.py").read_bytes())}}
     try:
-        (out / "task").mkdir()
-        for name in PUBLIC_FILES:
-            destination = f"task/{name}"
-            save(out, destination, read_file(args.case / name, MAX_SOURCE), report)
-        case = json.loads((out / "task/case.json").read_bytes())
-        dimensions(case)
-        report["case"] = case
+        case = stage_task(args.case, out, report)
         if args.solver:
             save(out, "solver.py", read_file(args.solver, MAX_SOURCE), report)
         report["status"] = evaluate(args, out, case, report)

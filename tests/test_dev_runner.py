@@ -19,6 +19,8 @@ FUNCTION = "def f(x):\n    return (x & 1) & (x >> 1)\n"
 
 
 class RunnerFixture(unittest.TestCase):
+    module = "bench.run"
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="aig-runner-test-")
         self.addCleanup(directory.cleanup)
@@ -35,7 +37,7 @@ class RunnerFixture(unittest.TestCase):
 
     def run_cli(self, name, *args, exit_code=0, env=None):
         output = self.root / name
-        command = [sys.executable, "-m", "bench.run", str(self.case),
+        command = [sys.executable, "-m", self.module, str(self.case),
                    "--output", str(output), *map(str, args)]
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                                 env=env, timeout=30)

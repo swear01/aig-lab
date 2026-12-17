@@ -39,6 +39,17 @@ python3 -m bench.run "$job/public" --truth /path/to/ex258.truth --candidate /pat
 
 求解模式需支援 Python `resource` 的主機、Docker CLI 與預載的 Linux 映像 `python:3.12-slim`。用 `DOCKER_HOST` 或目前的 Docker context 選擇本機 Unix socket，用 `--image` 指定已審核的本機映像 ID。缺少本機 Docker 或預設映像時，單元測試會跳過容器組。詳見[執行契約與 E0 缺口](./aig-protocol.md#本機開發-runner)。
 
+## 短時限多輪校準
+
+[多輪入口](./bench/loop.py) 沿用同一份題目與主機驗收。每題每模型各開一個離線容器。題內保留工作檔，下一輪收到先前程式、判定、反例、診斷與剩餘秒數。預設每題 120 秒、最多兩輪。更換模型或題目時使用新輸出目錄。
+
+```sh
+python3 -m bench.loop "$job/public" --truth /path/to/ex258.truth --output "$job/loop" \
+  --model MODEL_ID --adapter /path/to/trusted-adapter --timeout 120 --turns 2
+```
+
+轉接程式由外圈提供，會使用該模型的額度。它接收一個模型 ID 參數，從 stdin 讀純文字提示，從 stdout 回傳一個 JSON 物件，含 `model`、`code` 與選填的 `usage`。回傳的模型 ID 必須符合要求。只在容器內執行 `code`。離線測試可參考[兩輪替身](./tests/test_loop.py)。
+
 ## 單題診斷
 
 [公開規格](./pilot/task.txt) 給 7 位元無號乘法與深度上限 64。一次模型請求產生 Python，程式在無網路、無主機掛載的 Docker 容器執行。主機先核對獨立真值表，再驗收圖檔。模型請求在主機端執行，停用內建工具與對話持久化。此測試未啟用互動式解題、GPU 最佳化或正式隔離環境。
