@@ -76,7 +76,7 @@ def summarize(out, run, adapter):
                                    for m in root_messages):
             requests = [(m["timestamp"] / 1000, (m["timestamp"] + m["durationMs"]) / 1000)
                         for m in root_messages]
-            model_wall = union_seconds(intervals + requests, start, end) - tools
+            model_wall = max(0.0, union_seconds(intervals + requests, start, end) - tools)
             basis = "request_intervals"
         elif root_ms / 1000 + tools <= elapsed:
             model_wall = root_ms / 1000

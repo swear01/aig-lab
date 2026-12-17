@@ -47,6 +47,18 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(result["inference"]["provider_efforts"], ["native"])
         self.assertEqual(result["inference"]["reasoning_tokens"], 12)
 
+    def test_pi_request_inside_tool_has_nonnegative_wait(self):
+        self.root["messages"] = [dict(timestamp=102000, durationMs=1000)]
+        self.save("root", self.root)
+        self.run["calls"] = [dict(tool="delegate", start=101, end=105)]
+        wall = timing.summarize(self.out, self.run, "pi")["timing"]["wall_seconds"]
+        self.assertEqual(wall["model_wait"], 0.0)
+
+        # Simulate a slightly smaller rounded union for the same nested request.
+        with patch.object(timing, "union_seconds", side_effect=[4.0, 4.0 - 1e-15]):
+            wall = timing.summarize(self.out, self.run, "pi")["timing"]["wall_seconds"]
+        self.assertGreaterEqual(wall["model_wait"], 0.0)
+
     def test_claude_uses_final_usage_only(self):
         self.spec["adapter"] = "claude"
         final = dict(type="result", duration_api_ms=2500, modelUsage={"served": {}},
