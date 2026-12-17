@@ -46,6 +46,7 @@ def summarize(out, run, adapter):
         path = directory / "metrics.json"
         agent = read(path) if path.exists() else {}
         messages = agent.get("messages", [])
+        served.update(m["model"] for m in messages if m.get("model") not in (None, "<synthetic>"))
         unfinished = (not agent.get("end") or agent.get("returncode") != 0
                       or bool(agent.get("failure") or agent.get("is_error")))
         incomplete |= unfinished
@@ -55,7 +56,6 @@ def summarize(out, run, adapter):
             details = (agent.get("usage") or {}).get("output_tokens_details") or {}
             reasoning.append(details.get("thinking_tokens"))
             served.update(agent.get("modelUsage") or {})
-            served.update(m["model"] for m in messages if m.get("model") not in (None, "<synthetic>"))
         else:
             times = [m.get("durationMs") for m in messages] or [None]
             reasoning.extend([(m.get("usage") or {}).get("reasoning") for m in messages] or [None])
