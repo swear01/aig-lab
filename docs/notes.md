@@ -6,4 +6,4 @@
 - `--gpus` takes CSV; multiple devices need inner quotes (`"device=0,1"`). `resources.docker_args` handles it.
 
 ## Decision Log
-- 2026-12-18: The first E0 development batch (issue #5) reused the pilot's 1 CPU / 512 MiB / 32-pid container although `environment.md` specified 4 CPU / 16 GiB / GPU. 73% of Opus tool calls failed on the pid limit, so that batch is diagnostic only. Response: limits moved to `configs/resources/`, CLI defaults removed, pre-batch smoke check and harness-in-repo rules added to `AGENTS.md`.
+- The first E0 development batch (issue #5) is diagnostic only. The container's PID limit prevented tool execution. Load limits from `configs/resources/` and verify each model's cgroup and tool calls before dispatching a full batch.

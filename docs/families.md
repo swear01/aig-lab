@@ -36,9 +36,9 @@ flowchart TD
 - **切分**　同族測試保留未出現的參數。跨族測試整族保留，連同來源相同或可互相推導的變形一起切分。前者測參數遷移，後者測新運算。正式保留題由隔離流程在工具評測前封存。依開發紀錄臨時追加的題目只用於開發。
 - **擴量**　每輪先看哪類操作最缺、哪類差異最大。固定題族後抽新參數，記錄樣本數、位寬與難度分布。按家族等權彙總。
 
-## 已完成的最小試作
+## 開發題生成與核對
 
-[出題腳本](../scripts/family_pilot.py) · [40 題資料與重複對照](../data/family-pilot.csv)
+[出題腳本](../scripts/generate_cases.py) · [40 題資料與重複對照](../data/family-audit.csv)
 
 | 家族 | 五種變體 |
 |---|---|
@@ -49,8 +49,8 @@ flowchart TD
 從專案目錄執行。第一行只印出一題的函數，第二行重算全部資料並比對。
 
 ```sh
-python3 scripts/family_pilot.py --case umul-4
-python3 scripts/family_pilot.py | cmp - data/family-pilot.csv
+python3 scripts/generate_cases.py --case umul-4
+python3 scripts/generate_cases.py | cmp - data/family-audit.csv
 ```
 
 40 題共 672,384 組輸入，兩份運算實作逐值相符。5 題重現 ex255–259。其餘 35 題與歷屆表沒有完全相同的雜湊。兩份實作出自同一腳本，尚未經獨立出題審核、近似題檢查或參考合成。整批僅供開發。
