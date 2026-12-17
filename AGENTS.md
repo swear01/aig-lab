@@ -38,7 +38,7 @@
 - `configs/resources/smoke.json` is for unit tests only. Experiments use `e0-cpu.json` / `e0-gpu.json` or a reviewed successor.
 - All experiment code (batch drivers, adapters, image builds, audits) lives in this repo under `bench/` or `harness/`. Never run a batch from code that exists only in `/var/tmp`. Private data (truth tables, transcripts, candidates, run outputs) stays out of git, under `/var/tmp/aig-lab/<batch>/`.
 - Before a full batch, run one case per model and check for infrastructure failures (resource limits, Docker exec errors, OOM) and that the container's cgroup limits match the profile. Any such failure stops the batch. Infrastructure errors are reported separately from model results.
-- The host GPU is shared with other projects. Check `nvidia-smi` before GPU runs and do not take the GPU while another compute process holds it.
+- The host GPU is shared with other projects. Follow the batch GPU sharing policy. For shared runs record GPU contention and stop on missing devices or failed `nvidia-smi` queries.
 
 ## Project Docs
 - Overview: docs/overview.md

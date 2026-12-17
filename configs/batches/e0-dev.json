@@ -1,0 +1,98 @@
+{
+  "models": {
+    "luna": {
+      "adapter": "pi",
+      "provider": "openai-codex",
+      "model": "gpt-6-luna",
+      "effort": "high",
+      "allowed_responses": [
+        "gpt-6-luna"
+      ]
+    },
+    "opus": {
+      "adapter": "claude",
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "allowed_responses": [
+        "claude-opus-5-5"
+      ]
+    },
+    "flash": {
+      "adapter": "pi",
+      "provider": "opencode-go",
+      "model": "deepseek-flash",
+      "effort": "high",
+      "allowed_responses": [
+        "deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash"
+      ]
+    }
+  },
+  "duration": 1200,
+  "preflight_seconds": 60,
+  "archive_seconds": 30,
+  "children": 2,
+  "depth": 64,
+  "stop": "autonomous",
+  "token_policy": "native",
+  "order": [
+    "ex258",
+    "ex245",
+    "ex202",
+    "ex269",
+    "ex279",
+    "ex213",
+    "ex226",
+    "ex241",
+    "ex250",
+    "ex254",
+    "ex289",
+    "ex294",
+    "ex284",
+    "ex295",
+    "ex299"
+  ],
+  "smoke_case": "ex258",
+  "image": {
+    "config_digest": "sha256:cbd805cb89fb21325d1238a19cffa41fd4006cb8a5f1af260065845a25f1592c",
+    "layers": [
+      "sha256:54ae9782e24f4abba5eebc5cc388f983b590abb011b69f20e0e592240bb7a698",
+      "sha256:dc8af65e94dc68431087c659ec8fe872bd0554ddbfd8c82fdab7ce035d778857",
+      "sha256:e1beed03d15a898c7106b87ab2c37ddd392bd1f69b08600b6c886b5b80bc1ae6",
+      "sha256:7283aa26293991a17d79b1cdb1da7786e3242b5caa67439cec6964ee545ff2b8",
+      "sha256:1f2388c0c7a3898dee357ad1e9008a76634e88913aee7af9c3c414a0a36b11f3",
+      "sha256:d0cfad061a8582b386c8627d9bf5c0b82f4687303857c2c5d93970458847ae46"
+    ],
+    "daemon_ids": [
+      "sha256:c75807ad84a511529a166f2bb5015aab7cba3d21782b6a151d605aa632920b8b",
+      "sha256:cbd805cb89fb21325d1238a19cffa41fd4006cb8a5f1af260065845a25f1592c"
+    ]
+  },
+  "resources": "configs/resources/e0-gpu.json",
+  "gpu": "shared",
+  "tool_info": "Available offline in the container: Python 3 standard library, ABC (abc) and Yosys (yosys) with generic Verilog support. Read /opt/eda/README.txt for usage. Run native commands via Python subprocess, keeping tool logs separate from graph output. You may copy and change tools, add your own or replace any solver tool in /work. The base image is read-only.",
+  "sample_seconds": 5,
+  "machines": [
+    {
+      "host": "${AIG_HOST_1}",
+      "cpusets": [
+        "16-19",
+        "20-23",
+        "24-27",
+        "28-31"
+      ],
+      "root": "/var/tmp/aig-lab/<batch>/"
+    },
+    {
+      "host": "${AIG_HOST_2}",
+      "cpusets": [
+        "16-19",
+        "20-23",
+        "24-27",
+        "28-31"
+      ],
+      "root": "/var/tmp/aig-lab/<batch>/"
+    }
+  ]
+}

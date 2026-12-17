@@ -1,5 +1,5 @@
 {
-  "purpose": "E0/E1 GPU solver container, per docs/environment.md resource draft (4 CPU, 16 GiB, one exclusive GPU).",
+  "purpose": "E0/E1 GPU solver container, per docs/environment.md resource draft (4 CPU, 16 GiB, shared GPU).",
   "cpus": 4,
   "memory_mib": 16384,
   "pids": 4096,
