@@ -83,16 +83,6 @@
         "28-31"
       ],
       "root": "/var/tmp/aig-lab/<batch>/"
-    },
-    {
-      "host": "${AIG_HOST_2}",
-      "cpusets": [
-        "16-19",
-        "20-23",
-        "24-27",
-        "28-31"
-      ],
-      "root": "/var/tmp/aig-lab/<batch>/"
     }
   ]
 }

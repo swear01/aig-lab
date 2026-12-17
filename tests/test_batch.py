@@ -59,28 +59,36 @@ class BatchTest(unittest.TestCase):
             self.assertEqual([c.args[-2] for c in pool.submit.call_args_list], self.cfg["cpusets"])
             self.assertTrue(read(self.root / "progress.json")["halted"])
 
-    def test_machine_assignment_and_shared_slots(self):
+    def test_single_host_dispatches_all_cases(self):
         with patch.dict("os.environ", AIG_HOST_1="first", AIG_HOST_2="second"):
-            first, second = (host_config(self.cfg, h) for h in ("first", "second"))
-            self.assertEqual(first["order"], self.cfg["order"][::2])
-            self.assertEqual(second["order"], self.cfg["order"][1::2])
-            self.assertFalse(set(first["order"]) & set(second["order"]))
-            with self.assertRaises(ValueError):
-                host_config(self.cfg, "unknown")
-        first["order"] = [first["smoke_case"]]
-        with patch("harness.batch.ProcessPoolExecutor") as factory:
+            local = host_config(self.cfg, "first")
+            with self.assertRaisesRegex(ValueError, "not in the batch"):
+                host_config(self.cfg, "second")
+        self.assertEqual(local["order"], self.cfg["order"])
+        self.assertEqual(local["cpusets"], self.cfg["machines"][0]["cpusets"])
+
+        def completed(*args):
+            result = Future()
+            result.set_result("auto")
+            return result
+
+        with patch("harness.batch.ProcessPoolExecutor") as factory, patch("builtins.print"):
             pool = factory.return_value.__enter__.return_value
-
-            def completed(*args):
-                result = Future()
-                result.set_result("auto")
-                return result
-
             pool.submit.side_effect = completed
-            batch.dispatch(self.root, first, self.root)
-            factory.assert_called_once_with(max_workers=len(first["cpusets"]))
-            self.assertEqual(pool.submit.call_count, len(first["models"]))
-            self.assertEqual(len({c.args[-2] for c in pool.submit.call_args_list}), len(first["models"]))
+            batch.dispatch(self.root, local, self.root)
+        factory.assert_called_once_with(max_workers=len(local["cpusets"]))
+        jobs = [c.args for c in pool.submit.call_args_list]
+        self.assertEqual([(job[3], job[2]) for job in jobs],
+                         [(case, key) for case in self.cfg["order"] for key in self.cfg["models"]])
+        self.assertEqual([job[4] for job in jobs[:len(local["cpusets"])]], local["cpusets"])
+
+    def test_multi_host_assignment_follows_machine_order(self):
+        slot = self.cfg["machines"][0]
+        self.cfg["machines"] = [dict(slot, host=name) for name in ("second", "first")]
+        second, first = (host_config(self.cfg, h) for h in ("second", "first"))
+        self.assertEqual(second["order"], self.cfg["order"][::2])
+        self.assertEqual(first["order"], self.cfg["order"][1::2])
+        self.assertFalse(set(first["order"]) & set(second["order"]))
 
     def test_unfinished_call_is_reported_separately(self):
         folder = self.root / "call-example"
