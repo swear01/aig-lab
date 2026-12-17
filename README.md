@@ -33,9 +33,11 @@ python3 -m bench.run "$job/public" --dry-run --output "$job/dry"
 python3 -m bench.run "$job/public" --truth /path/to/ex258.truth --candidate /path/to/out.aag --output "$job/replay"
 ```
 
+上例的 `function.py` 接收打包的 `f(x)`。若直接提供 `def f(a, b): return a * b`，將 `case.json` 設為 `{"inputs":14,"outputs":14,"depth":64,"fields":[7,7]}`。第一欄取最低 7 位，第二欄取接下來的 7 位。
+
 加上 `--truth` 的 dry run 會逐輸入核對函數。執行求解程式時，將重驗指令的 `--candidate …` 換成 `--solver /path/to/solver.py --timeout 30`，每次指定新輸出目錄。主機會執行出題端的 `function.py`，只使用外圈已審核的規格。
 
-求解模式需 Linux、`prlimit`、本機 Docker 與預載的 `python:3.12-slim`。可用 `--image` 指定已審核的本機映像 ID。缺少 Docker 或預設映像時，單元測試會跳過容器組。詳見[執行契約與 E0 缺口](./aig-protocol.md#本機開發-runner)。
+求解模式需支援 Python `resource` 的主機、Docker CLI 與預載的 Linux 映像 `python:3.12-slim`。用 `DOCKER_HOST` 或目前的 Docker context 選擇本機 Unix socket，用 `--image` 指定已審核的本機映像 ID。缺少本機 Docker 或預設映像時，單元測試會跳過容器組。詳見[執行契約與 E0 缺口](./aig-protocol.md#本機開發-runner)。
 
 ## 單題診斷
 

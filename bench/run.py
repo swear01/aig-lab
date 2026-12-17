@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import resource
 import stat
@@ -58,19 +59,34 @@ def save(out, name, data, report):
 
 def dimensions(case):
     limits = {"inputs": range(17), "outputs": range(1, 257), "depth": range(100001)}
-    if (not isinstance(case, dict) or case.keys() != limits.keys()
+    if (not isinstance(case, dict) or case.keys() - {"fields"} != limits.keys()
             or any(type(case[k]) is not int or case[k] not in limits[k] for k in limits)):
         raise ValueError("case.json requires inputs (0–16), outputs (1–256), depth (0–100000)")
+    if "fields" in case:
+        fields = case["fields"]
+        if (not isinstance(fields, list) or not fields
+                or any(type(width) is not int or width <= 0 for width in fields)
+                or sum(fields) != case["inputs"]):
+            raise ValueError("fields must be positive integer widths summing to inputs")
     return case["inputs"], case["outputs"]
 
 
-def check_spec(source, truth, n, m):
+def check_spec(source, truth, n, m, fields=None):
     # Only reviewed, outer-loop specifications may run on the host.
     rows = [row[::-1] for row in truth_rows(truth, n, m)]
     env = {}
     exec(compile(source, "function.py", "exec"), env)
+    function = env["f"]
     for x in range(1 << n):
-        value = env["f"](x)
+        if fields is None:
+            value = function(x)
+        else:
+            packed = x
+            args = []
+            for width in fields:
+                packed, field = divmod(packed, 1 << width)
+                args.append(field)
+            value = function(*args)
         if type(value) is not int or not 0 <= value < (1 << m):
             raise ValueError(f"public function returned an out-of-range value at input {x}")
         if any(row[x] != 48 + ((value >> i) & 1) for i, row in enumerate(rows)):
@@ -83,7 +99,7 @@ def check_worker(out, stage):
     n, m = dimensions(case)
     truth = sys.stdin.buffer.read(MAX_TRUTH + 1)
     if stage == "spec":
-        check_spec((out / "task/function.py").read_bytes(), truth, n, m)
+        check_spec((out / "task/function.py").read_bytes(), truth, n, m, case.get("fields"))
         print("{}")
         return
     try:
@@ -114,6 +130,18 @@ def remaining(deadline):
     return seconds
 
 
+def docker_endpoint():
+    # Resolve the user's selection before switching to a proxy-free CLI config.
+    endpoint = os.environ.get("DOCKER_HOST")
+    if not endpoint or os.environ.get("DOCKER_CONTEXT"):
+        proc = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+                              capture_output=True, text=True, timeout=5, check=True)
+        endpoint = proc.stdout.strip()
+    if not endpoint.startswith("unix:///"):
+        raise ValueError("offline execution requires a local Docker Unix socket")
+    return endpoint
+
+
 def image_id(docker, image):
     proc = subprocess.run([*docker, "image", "inspect", "--format", "{{json .}}", "--", image],
                           capture_output=True, timeout=30, check=True)
@@ -133,6 +161,12 @@ def solver_input(out):
     return payload.getvalue()
 
 
+def limit_output():
+    # Limit only the attached CLI's stdout/stderr files, including one overflow byte.
+    limit = MAX_AIGER + 1
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+
 def run_solver(docker, out, image, deadline):
     name = "aig-lab-dev-" + uuid.uuid4().hex
     create = [*docker, "create", "-i", "--name", name, "--pull", "never",
@@ -144,13 +178,13 @@ def run_solver(docker, out, image, deadline):
               "--tmpfs", "/work:rw,exec,nosuid,nodev,size=64m,mode=1777",
               "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
               "--entrypoint", "python3", image, "-I", "-B", "-c", SOLVER_BOOT]
-    start = ["prlimit", f"--fsize={MAX_AIGER + 1}", "--", *docker, "start", "-ai", name]
+    start = [*docker, "start", "-ai", name]
     payload = solver_input(out)
     try:
         subprocess.run(create, capture_output=True, timeout=remaining(deadline), check=True)
         with (out / "solver.stdout").open("wb") as stdout, (out / "solver.stderr").open("wb") as stderr:
             proc = subprocess.run(start, input=payload, stdout=stdout, stderr=stderr,
-                                  timeout=remaining(deadline))
+                                  timeout=remaining(deadline), preexec_fn=limit_output)
         if proc.returncode and (out / "solver.stdout").stat().st_size <= MAX_AIGER:
             state = subprocess.run([*docker, "inspect", "--format", "{{json .State}}", name],
                                    capture_output=True, timeout=remaining(deadline), check=True)
@@ -182,8 +216,8 @@ def evaluate(args, out, case, report):
         return "dry_run"
 
     if args.solver:
-        # A fresh Docker CLI configuration avoids inheriting host proxy settings.
-        docker = ["docker", "--config", str(out / ".docker"), "--host", "unix:///var/run/docker.sock"]
+        report["docker_endpoint"] = docker_endpoint()
+        docker = ["docker", "--config", str(out / ".docker"), "--host", report["docker_endpoint"]]
         report["versions"]["image_id"] = image_id(docker, args.image)
     started = time.monotonic()
     deadline = started + args.timeout

@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from bench.run import docker_endpoint
+
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "python:3.12-slim"
@@ -163,7 +165,8 @@ class EndpointTests(RunnerFixture):
         endpoint = "unix://" + str(self.root / "unavailable.sock")
         subprocess.run(["docker", "context", "create", "fixture", "--docker", f"host={endpoint}"],
                        env=env, capture_output=True, check=True, timeout=5)
-        for name, setting in (("host", {"DOCKER_HOST": endpoint}), ("context", {"DOCKER_CONTEXT": "fixture"})):
+        settings = {"host": {"DOCKER_HOST": endpoint}, "context": {"DOCKER_CONTEXT": "fixture"}}
+        for name, setting in settings.items():
             with self.subTest(name=name):
                 _, report = self.run_cli(name, "--solver", solver, "--truth", self.truth,
                                          env={**env, **setting}, exit_code=2)
@@ -175,16 +178,13 @@ class ContainerTests(RunnerFixture):
     @classmethod
     def setUpClass(cls):
         try:
-            endpoint = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-                                      capture_output=True, timeout=5, text=True)
-            if endpoint.returncode or not endpoint.stdout.startswith("unix://"):
-                raise unittest.SkipTest("A local Docker endpoint is unavailable")
-            cls.endpoint = endpoint.stdout.strip()
-            image = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE],
+            cls.endpoint = docker_endpoint()
+            image = subprocess.run(["docker", "--host", cls.endpoint, "image", "inspect",
+                                    "--format", "{{.Id}}", IMAGE],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    timeout=5, text=True)
-        except (OSError, subprocess.TimeoutExpired):
-            raise unittest.SkipTest("Docker is unavailable")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise unittest.SkipTest("A local Docker endpoint is unavailable")
         if image.returncode:
             raise unittest.SkipTest(f"Docker or local image {IMAGE} is unavailable")
         cls.image_id = image.stdout.strip()
@@ -259,7 +259,13 @@ print(runpy.run_path(str(tool))['graph'], end='')
         self.assertFalse((output / "candidate.aiger").exists())
 
     def test_solver_output_size_is_bounded(self):
-        output, report = self.run_solver("too-large", "print('x' * (9 * 1024 * 1024))\n", exit_code=1)
+        # The attached Docker CLI should be the only external executable needed.
+        (self.root / "docker").symlink_to(shutil.which("docker"))
+        solver = self.root / "too-large.py"
+        solver.write_text("print('x' * (9 * 1024 * 1024))\n")
+        output, report = self.run_cli("too-large", "--truth", self.truth, "--image", self.image_id,
+                                      "--solver", solver, exit_code=1,
+                                      env={**os.environ, "PATH": str(self.root)})
         self.assertEqual(report["status"], "invalid_candidate")
         self.assertFalse((output / "candidate.aiger").exists())
 
