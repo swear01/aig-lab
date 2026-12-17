@@ -17,7 +17,25 @@ python3 aig-family-pilot.py | cmp - aig-family-pilot.csv
 python3 aig-family-pilot.py --case umul-4
 ```
 
-[驗收原型](./bench/verify.py) 接收 AAG 或 binary AIGER 與獨立真值表，完整模擬組合電路，輸出反例、可達 AND 及深度。原型格式與容量限制見檔頭。暫無完整 E0/E1 實驗 runner。
+[驗收原型](./bench/verify.py) 接收 AAG 或 binary AIGER 與獨立真值表，完整模擬組合電路，輸出反例、可達 AND 及深度。原型格式與容量限制見檔頭。
+
+## 本機離線開發
+
+[開發 runner](./bench/run.py) 每次處理一題、一個深度上限和一份候選。以下用出題器重建 7×7 無號乘法規格。只做 dry run 需要 Python，重驗另需本機真值表與既有圖檔。
+
+```sh
+job=$(mktemp -d /var/tmp/aig-lab.XXXXXX)
+mkdir "$job/public"
+python3 aig-family-pilot.py --case umul-4 > "$job/public/function.py"
+echo '{"inputs":14,"outputs":14,"depth":64}' > "$job/public/case.json"
+echo 'Multiply unsigned a=x[0..6] and b=x[7..13]. Full 14-bit product. All fields LSB first. Minimize reachable ANDs within the depth limit.' > "$job/public/task.txt"
+python3 -m bench.run "$job/public" --dry-run --output "$job/dry"
+python3 -m bench.run "$job/public" --truth /path/to/ex258.truth --candidate /path/to/out.aag --output "$job/replay"
+```
+
+加上 `--truth` 的 dry run 會逐輸入核對函數。執行求解程式時，將重驗指令的 `--candidate …` 換成 `--solver /path/to/solver.py --timeout 30`，每次指定新輸出目錄。主機會執行出題端的 `function.py`，只使用外圈已審核的規格。
+
+求解模式需 Linux、`prlimit`、本機 Docker 與預載的 `python:3.12-slim`。可用 `--image` 指定已審核的本機映像 ID。缺少 Docker 或預設映像時，單元測試會跳過容器組。詳見[執行契約與 E0 缺口](./aig-protocol.md#本機開發-runner)。
 
 ## 單題診斷
 
@@ -33,4 +51,4 @@ bash pilot/request.sh "$job"
 bash pilot/execute.sh "$job" /path/to/ex258.truth
 ```
 
-輸出保存在私有工作目錄。請勿提交模型對話、答案、登入資料或主機日誌。正式評測需另行完成隔離測試、基準凍結與跨模型配對。
+輸出保存在私有工作目錄。請勿提交模型對話、答案、登入資料或主機日誌。正式評測需完成隔離測試與基準凍結，並在同一模型內配對 E0 和 E1。
