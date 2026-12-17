@@ -10,7 +10,7 @@
 python3 -m harness.images.build --jobs "$JOBS" --out "/var/tmp/aig-lab/$BUILD_ID"
 ```
 
-使用新目錄。建置完成後的 `manifest.json` 可作為批次的 `--manifest`，其 `image` 物件對應 [e0-dev.json](../configs/batches/e0-dev.json) 的同名欄位。建置入口不會自行改寫批次。保留原始 `metadata.json`、`run.json`、建置日誌和映像。先在一台建置，再用 `docker image save` 和 `docker image load` 傳遞同一份映像。兩機均需通過 [config digest 與有序 RootFS 驗證](./environment.md#執行與驗收)。
+使用新目錄。解析本機 Docker 端點後，建置、映像檢查與匯出都使用輸出目錄下獨立的 `.docker` 設定，不沿用操作者的 Docker CLI 登入或代理設定。建置完成後的 `manifest.json` 可作為批次的 `--manifest`，其 `image` 物件對應 [e0-dev.json](../configs/batches/e0-dev.json) 的同名欄位。建置入口不會自行改寫批次。保留原始 `metadata.json`、`run.json`、建置日誌和映像。先在一台建置，再用 `docker image save` 和 `docker image load` 傳遞同一份映像。兩機均需通過 [config digest 與有序 RootFS 驗證](./environment.md#執行與驗收)。
 
 Ubuntu 套件以建置當下套件庫解析，版本列於映像內 `/opt/eda/packages.tsv`。不同時間重建可能得到不同 digest。更換映像後須更新設定、重新審核及試跑。正式模型預算和停止政策不由建置腳本決定。
 

@@ -34,8 +34,12 @@ class ImageTest(unittest.TestCase):
         layer = "sha256:" + "c" * 64
         local = config if use_config else manifest
 
+        prefix = ["docker", "--config", str(out / ".docker"), "--host", self.endpoint]
+
         def docker(args, **kwargs):
-            if args[3] == "build":
+            self.assertEqual(args[:len(prefix)], prefix)
+            command = args[len(prefix):]
+            if command[0] == "build":
                 self.assertTrue(kwargs["check"])
                 self.assertEqual(args[-1], str(build.HERE))
                 self.assertIn("JOBS=3", args)
@@ -45,7 +49,7 @@ class ImageTest(unittest.TestCase):
                     metadata["containerimage.config.digest"] = config
                 path.write_text(json.dumps(metadata))
                 return
-            self.assertEqual(args[3:5], ["image", "inspect"])
+            self.assertIn(command, (["image", "inspect", manifest], ["image", "inspect", config]))
             image = {"Id": local, "RootFS": {"Layers": [layer]}}
             return subprocess.CompletedProcess(args, int(args[-1] != local), json.dumps([image]))
 
@@ -54,7 +58,10 @@ class ImageTest(unittest.TestCase):
                 patch.object(build, "Path", return_value=self.base):
             with patch.object(build, "config_digest", return_value=config) as discover:
                 build.build(out, 3)
-                self.assertEqual(discover.call_count, int(not provides_config))
+                if provides_config:
+                    discover.assert_not_called()
+                else:
+                    discover.assert_called_once_with(prefix, local, [layer])
         record = build.read(out / "manifest.json")
         self.assertEqual(record["id"], local)
         self.assertEqual(record["image"], dict(config_digest=config, layers=[layer],

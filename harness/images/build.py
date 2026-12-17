@@ -18,7 +18,7 @@ def build(out, jobs):
         raise ValueError("use a positive job count and a new output under /var/tmp/aig-lab/")
     out.mkdir(mode=0o700, parents=True)
     endpoint = run.docker_endpoint()
-    docker = ["docker", "--host", endpoint]
+    docker = ["docker", "--config", str(out / ".docker"), "--host", endpoint]
     metadata = out / "metadata.json"
     command = [*docker, "build", "--target", "solver", "--build-arg", f"JOBS={jobs}",
                "--metadata-file", str(metadata), "--progress=plain", str(HERE)]
