@@ -125,20 +125,26 @@ def _order(inputs, outputs, gates):
     return reachable, max(levels[lit >> 1] for lit in outputs)
 
 
-def verify(data: bytes, truth: bytes) -> dict:
+def truth_rows(truth: bytes, inputs: int, outputs: int):
+    if len(truth) > 17 * 1024 * 1024:
+        raise ValueError("truth data too large")
+    rows = truth.replace(b"\r\n", b"\n").removesuffix(b"\n").split(b"\n", outputs)
+    if len(rows) != outputs or any(len(r) != 1 << inputs or r.strip(b"01") for r in rows):
+        raise ValueError("truth shape or alphabet mismatch")
+    return rows
+
+
+def verify(data: bytes, truth: bytes, *, dimensions=None) -> dict:
     """Compare each PO against one binary row, rightmost bit for input zero.
 
     PI index zero is the low bit. Return the smallest failing packed input
     (None on success). Malformed or unsupported submissions raise ValueError.
     """
     inputs, outputs, gates = _parse(data)
+    if dimensions is not None and dimensions != (len(inputs), len(outputs)):
+        raise ValueError("candidate I/O dimensions do not match the specification")
     width = 1 << len(inputs)
-    if len(truth) > 17 * 1024 * 1024:
-        raise ValueError("truth data too large")
-    rows = truth.replace(b"\r\n", b"\n").removesuffix(b"\n").split(b"\n", len(outputs))
-    if len(rows) != len(outputs) or any(len(r) != width or r.strip(b"01") for r in rows):
-        raise ValueError("truth shape or alphabet mismatch")
-    expected = [int(r, 2) for r in rows]
+    expected = [int(r, 2) for r in truth_rows(truth, len(inputs), len(outputs))]
     order, depth = _order(inputs, outputs, gates)
     block = min(width, _BLOCK)
     mask = (1 << block) - 1
