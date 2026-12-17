@@ -40,6 +40,6 @@ flowchart LR
 - [工具探索、子群組與文件](./discovery.md)
 - [函式庫、引擎與程式介面](./tools.md)
 - [實驗環境與延伸對照](./environment.md)
-- [自動出題試作](../scripts/family_pilot.py)
-- [40 題驗證紀錄](../data/family-pilot.csv)
+- [自動出題腳本](../scripts/generate_cases.py)
+- [40 題驗證紀錄](../data/family-audit.csv)
 - [Related Work](./related-work.md)

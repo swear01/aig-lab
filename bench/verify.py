@@ -1,6 +1,6 @@
 """Independent exhaustive verifier for small combinational AIGER submissions.
 
-Pilot limits: 16 inputs, 256 outputs, 100,000 ANDs, max variable ID
+Format limits: 16 inputs, 256 outputs, 100,000 ANDs, max variable ID
 1,000,000, 8 MiB AIGER, 17 MiB truth data. No latches or properties.
 Simulation uses 4096-bit blocks. The runner still enforces host time/RAM.
 """
@@ -47,7 +47,7 @@ def _parse(data):
     if latches or any(props):
         raise ValueError("expected combinational graph without properties")
     if not (n <= 16 and 1 <= m <= 256 and count <= 100000 and n+count <= maximum <= 1000000):
-        raise ValueError("invalid dimensions or pilot limit exceeded")
+        raise ValueError("invalid dimensions or format limit exceeded")
     binary = header[0] == b"aig"
     if binary and maximum != n + count:
         raise ValueError("binary IDs must be dense")

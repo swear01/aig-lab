@@ -1,7 +1,7 @@
 """Generate single-function specs and audit them against iwls-widths.csv.
 
-python3 scripts/family_pilot.py > data/family-pilot.csv
-python3 scripts/family_pilot.py --case umul-3
+python3 scripts/generate_cases.py > data/family-audit.csv
+python3 scripts/generate_cases.py --case umul-3
 """
 import argparse
 import csv
@@ -36,7 +36,7 @@ def make_spec(widths, expr):
 
 
 def oracle(family, widths, m, x):
-    # Separate arithmetic implementation for the pilot's exhaustive self-check.
+    # Separate arithmetic implementation for exhaustive self-checks.
     w = widths[0]
     parts = []
     for width in widths:
