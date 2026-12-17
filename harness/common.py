@@ -31,6 +31,8 @@ def load_config(path):
     required = {"models", "order", "smoke_case", "duration", "archive_seconds", "children",
                 "depth", "preflight_seconds", "stop", "token_policy", "image", "resources",
                 "cpusets", "gpu", "tool_info"}
+    if not isinstance(cfg, dict):
+        raise ValueError("expected a batch object")
     if cfg.keys() != required:
         raise ValueError(f"missing or unexpected config keys: {required ^ cfg.keys()}")
     for field in ("children", "duration", "archive_seconds", "preflight_seconds", "depth"):
@@ -39,27 +41,27 @@ def load_config(path):
             raise ValueError(f"invalid {field}")
     if cfg["stop"] != "autonomous" or cfg["token_policy"] != "native":
         raise ValueError("unsupported stop or token policy")
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", cfg["image"]):
+    if not isinstance(cfg["image"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", cfg["image"]):
         raise ValueError("pin the local Docker image ID")
     if not isinstance(cfg["models"], dict) or not cfg["models"]:
         raise ValueError("expected named models")
     for key, model in cfg["models"].items():
-        if model.keys() != {"adapter", "provider", "model", "effort", "allowed_responses"}:
+        if not isinstance(model, dict) or model.keys() != {"adapter", "provider", "model", "effort", "allowed_responses"}:
             raise ValueError("incomplete model configuration")
         if model["adapter"] not in ("pi", "claude") or "fable" in json.dumps(model).lower():
             raise ValueError("disallowed model or adapter")
         ids = model["allowed_responses"]
         if not isinstance(ids, list) or not ids or not all(
-            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", item)
+            isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", item)
             for item in [model["model"], model["provider"], *ids]
         ):
             raise ValueError("invalid provider or model IDs")
         for part in (key, model["effort"]):
-            if not re.fullmatch(r"[a-zA-Z0-9_]+", part):
+            if not isinstance(part, str) or not re.fullmatch(r"[a-zA-Z0-9_]+", part):
                 raise ValueError("invalid run label")
     order = cfg["order"]
-    if (not isinstance(order, list) or len(set(order)) != len(order)
-            or cfg["smoke_case"] not in order or any(not re.fullmatch(r"\w+", c) for c in order)):
+    if (not isinstance(order, list) or not all(isinstance(c, str) and re.fullmatch(r"\w+", c) for c in order)
+            or len(set(order)) != len(order) or cfg["smoke_case"] not in order):
         raise ValueError("invalid case order or smoke case")
     name = cfg["resources"]
     if name not in ("configs/resources/e0-cpu.json", "configs/resources/e0-gpu.json"):
@@ -74,5 +76,5 @@ def load_config(path):
 def fingerprint(config, cfg):
     paths = [config.resolve(), ROOT / cfg["resources"]]
     for folder in ("bench", "harness"):
-        paths.extend(p for p in (ROOT / folder).rglob("*") if p.suffix in (".py", ".ts"))
+        paths.extend(p for p in (ROOT / folder).rglob("*") if p.suffix in (".py", ".ts") and p.is_file())
     return {str(p.relative_to(ROOT)): run.digest(p.read_bytes()) for p in sorted(paths)}

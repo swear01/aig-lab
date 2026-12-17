@@ -3,6 +3,8 @@
 import fcntl
 import json
 import os
+import select
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -123,3 +125,30 @@ class AdapterTests(unittest.TestCase):
                     self.assertNotIn("OCI", json.dumps(answer))
                     event = read(sorted(self.out.glob("call-*/result.json"))[-1])
                     self.assertEqual(event["status"], status)
+
+    def test_live_mcp_pipe(self):
+        env = adapters.tools_env(self.cfg, self.out, False)
+        with subprocess.Popen([sys.executable, str(adapters.HERE / "mcp.py")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=dict(os.environ, **env)) as server:
+            try:
+                for request in (1, 2):
+                    data = dict(jsonrpc="2.0", method="ping", id=request)
+                    server.stdin.write(json.dumps(data).encode() + b"\n")
+                    server.stdin.flush()
+                    self.assertTrue(select.select([server.stdout], [], [], 5)[0])
+                    self.assertEqual(json.loads(server.stdout.readline())["id"], request)
+            finally:
+                server.terminate()
+
+    def test_failed_helper_reaps_sibling(self):
+        def fake_helper(out, cfg, folder, task, index):
+            if task == "fail":
+                raise SystemExit(1)
+            signal.pause()
+
+        ctx = bridge.multiprocessing.get_context("fork")
+        before = set(ctx.active_children())
+        with patch.object(bridge, "helper", fake_helper), self.assertRaisesRegex(RuntimeError, "helper failed"):
+            bridge.delegate(self.out, self.cfg, self.out, {"task": "wait", "task2": "fail"}, {"child": False})
+        self.assertEqual(set(ctx.active_children()), before)

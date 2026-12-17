@@ -4,7 +4,9 @@ from contextlib import ExitStack
 import fcntl
 import json
 import multiprocessing
+from multiprocessing.connection import wait
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +22,11 @@ from harness.common import dump, read
 
 
 def helper(out, cfg, folder, task, index):
+    # Unwind the adapter's finally block so its model client also exits.
+    def cancelled(*_):
+        raise SystemExit(1)
+
+    signal.signal(signal.SIGTERM, cancelled)
     deadline = cfg["deadline"]
     prompt = (
         "You are a same-model helper. Complete only the subtask below and stop when "
@@ -63,13 +70,30 @@ def delegate(out, cfg, folder, args, event):
         context = multiprocessing.get_context("fork")
         workers = [context.Process(target=helper, args=(out, cfg, folder, args[k], i))
                    for k, i in zip(keys, reserved)]
-        for proc in workers:
-            proc.start()
-        for proc in workers:
-            proc.join(run.remaining(cfg["deadline"]))
-            run.remaining(cfg["deadline"])
-            if proc.exitcode != 0:
-                raise RuntimeError("helper failed")
+        started = []
+        try:
+            for proc in workers:
+                proc.start()
+                started.append(proc)
+            pending = {proc.sentinel: proc for proc in started}
+            while pending:
+                ready = wait(pending, timeout=run.remaining(cfg["deadline"]))
+                if not ready:
+                    raise TimeoutError()
+                for handle in ready:
+                    proc = pending.pop(handle)
+                    proc.join()
+                    if proc.exitcode != 0:
+                        raise RuntimeError("helper failed")
+        finally:
+            for proc in started:
+                if proc.is_alive():
+                    proc.terminate()
+            for proc in started:
+                proc.join(max(0, cfg["deadline"] - time.monotonic()))
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join()
         answers = {}
         for n, i in enumerate(reserved, 1):
             key = "answer" if n == 1 else f"answer{n}"

@@ -26,6 +26,13 @@ class BatchTest(unittest.TestCase):
         with patch("harness.common.read", return_value=self.cfg), self.assertRaises(ValueError):
             load_config(self.config)
 
+    def test_model_id_types(self):
+        model = next(iter(self.cfg["models"].values()))
+        for field, value in (("model", None), ("provider", 1), ("allowed_responses", [None])):
+            with self.subTest(field=field), patch.dict(model, {field: value}), \
+                    patch("harness.common.read", return_value=self.cfg), self.assertRaises(ValueError):
+                load_config(self.config)
+
     def test_smoke_required(self):
         with self.assertRaises(FileNotFoundError):
             batch.require_smoke(self.root, self.root, self.config, self.cfg)
