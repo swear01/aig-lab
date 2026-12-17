@@ -4,6 +4,14 @@
 
 ## 開題時模型看到什麼？
 
+E0 的主模型與助手都會收到[批次設定](../configs/batches/e0-dev.json)中的 `tool_info`。模型自行選擇工具。容器內的離線指南位於 `/opt/eda/README.txt`。
+
+- Python 3 與 NumPy 可用於撰寫程式。`lab_aig` 是建圖與輸出 AIGER 的 Python 綁定。
+- 映像提供 ABC、Yosys、CUDA AIG 最佳化工具 `aig`、它的 Python 介面 `aigdriver`，以及 SAT 求解器 CaDiCaL。
+- C++ 標頭包含 mockturtle、kitty、lorina、bill 和 percy。建置環境提供 GCC/G++、CMake、Ninja、CUDA 和 pybind11。
+
+基底映像唯讀。模型可把 `/opt/src` 的工具原始碼複製到 `/work` 修改、重編，也可以自行建立或替換工具。
+
 以下為擬議介面。每題發放[高階運算語意與函數原始碼](./protocol.md#發題契約)、位寬、輸出順序、深度目標、剩餘預算和驗收規則。保留 agent 原生的讀寫、執行程式和檔案搜尋能力。額外常駐四個入口，提供完整參數、回傳格式及錯誤語意。
 
 | 常駐入口 | 可直接做的事 |
