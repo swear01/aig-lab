@@ -17,16 +17,6 @@
       "allowed_responses": [
         "claude-opus-5-5"
       ]
-    },
-    "flash": {
-      "adapter": "pi",
-      "provider": "opencode-go",
-      "model": "deepseek-flash",
-      "effort": "high",
-      "allowed_responses": [
-        "deepseek-v4.1-flash",
-        "deepseek/deepseek-v4.1-flash"
-      ]
     }
   },
   "duration": 1200,
