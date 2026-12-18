@@ -1,5 +1,6 @@
 """Offline integration fixture for bench.run with a two-input AND specification."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -70,6 +71,14 @@ for name in ("aigtools.aag", "aigtools.aig"):
     if aigtools.Aig.read(name).check()["equivalent"] is not True:
         raise RuntimeError(f"aigtools round trip failed for {name}")
 command("python3", "-m", "aigtools", "base.aig")
+start = subprocess.run(["python3", "-m", "taskaig", "/work/start.aig"], capture_output=True, check=True)
+if json.loads(start.stdout)["ands"] != 1:
+    raise RuntimeError("taskaig built an unexpected graph for the AND fixture")
+equivalence = subprocess.run(["abc", "-c", "cec /work/base.aig /work/start.aig"], capture_output=True, text=True)
+if "Networks are equivalent" not in equivalence.stdout:
+    raise RuntimeError("taskaig graph differs from the Yosys graph")
+if aigtools.Aig.read("/work/start.aig").check() != dict(equivalent=True, ands=1, depth=1, counterexample=None):
+    raise RuntimeError("aigtools rejects the taskaig graph")
 command("cp", "-r", "/opt/src", "/work/src")
 jobs = str(len(os.sched_getaffinity(0)))
 os.environ["PATH"] = "/work/install/bin:" + os.environ["PATH"]

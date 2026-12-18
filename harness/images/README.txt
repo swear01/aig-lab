@@ -54,6 +54,16 @@ search; submit decides.
 From a shell, python3 -m aigtools /work/a.aig /work/b.aag prints one JSON
 line per file with ands, depth, equivalent and the smallest counterexample.
 
+To get an equivalent starting graph without translating the function by
+hand, run python3 -m taskaig /work/start.aig. It evaluates
+/task/function.py on every input, builds the graph from the truth tables
+with ABC and prints ANDs, depth and the depth limit as JSON. The graph is
+correct by construction but usually far from small, and for complex
+functions it can exceed the 100,000-AND limit; the exit status is then 1.
+Check it with python3 -m aigtools, then optimize it further or build a
+structural circuit. --flow replaces the
+ABC commands that follow read_truth, for example --flow "strash; dc2".
+
 To compile the C++ header and SAT example
 
     lsils-cxx /opt/src/lsils/example.cpp /opt/src/lsils/lib/abcsat/*.cpp -o /work/check
