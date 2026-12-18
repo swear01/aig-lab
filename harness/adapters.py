@@ -139,7 +139,8 @@ def harness(out, prompt, deadline, child=False):
     cfg = json.loads((out / "config.json").read_bytes())
     path = Path(tempfile.mkdtemp(dir=out, prefix="child-")) if child else out / "root"
     path.mkdir(exist_ok=True)
-    env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", **tools_env(cfg, out, child))
+    env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
+               **tools_env(cfg, out, child))
     env.pop("ANTHROPIC_API_KEY", None)
     (path / "prompt.txt").write_text(prompt)
     report = dict(start=time.time(), key=cfg["key"], messages=[], child=child,

@@ -79,6 +79,14 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("unexpected served model", result["failure"])
         self.assertTrue((self.out / "infra_error").exists())
 
+    def test_claude_background_title_request_disabled(self):
+        dump(self.out / "config.json", self.cfg)
+        seen = self.out / "env.txt"
+        script = "import os, sys; open(sys.argv[1], 'w').write(os.environ['CLAUDE_CODE_DISABLE_TERMINAL_TITLE'])"
+        with patch.object(adapters, "command", return_value=[sys.executable, "-c", script, str(seen)]):
+            adapters.harness(self.out, "public", self.cfg["deadline"])
+        self.assertEqual(seen.read_text(), "1")
+
     def test_adapter_timeout_is_not_infrastructure_failure(self):
         dump(self.out / "config.json", self.cfg)
         cli = [sys.executable, "-c", "import signal; signal.pause()"]
