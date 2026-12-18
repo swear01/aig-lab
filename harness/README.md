@@ -32,7 +32,7 @@ python3 -m harness.batch --smoke --config configs/batches/e0-dev.json \
   --references "/var/tmp/aig-lab/refs/$REFS_ID.json" --out "/var/tmp/aig-lab/$SMOKE_ID"
 ```
 
-預檢核對題目及工具，逐模型只派 `smoke_case` 一題。每題用全新容器。查看 `batch.json`、`checks.json`、`progress.json`、每組 `run.json` 的 `cgroup_start`、`cgroup` 和 `infrastructure_errors`，以及 `summary.md` 與 `usage.csv`。工具程序失敗、環境故障及模型逾時分列。環境故障停止後續派題，保留已啟動各組的紀錄。
+預檢核對題目及工具，逐模型只派 `smoke_case` 一題。每題用全新容器。查看 `batch.json`、`checks.json`、`progress.json`、每組 `run.json` 的 `cgroup_start`、`cgroup`、`memory_events` 和 `infrastructure_errors`，以及 `summary.md` 與 `usage.csv`。工具程序失敗、環境故障及模型逾時分列。環境故障停止後續派題，保留已啟動各組的紀錄。
 
 用同一版程式及設定，在主機離線重驗。只讀取候選圖與工具紀錄，無須執行解題程式或解開工作區快照。
 

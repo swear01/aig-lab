@@ -121,8 +121,12 @@ def execute(cfg, folder, event):
         err = (folder / "stderr").read_bytes()
         if proc.returncode:
             state = run.container_state(docker, name, deadline)
-            if state["Error"] or not state["Running"] or state["OOMKilled"]:
+            # A solver killed for memory is a model result outside the smoke; a dead container is not.
+            if state["Error"] or not state["Running"] or (state["OOMKilled"] and cfg["smoke"]):
                 raise RuntimeError("container failed")
+            # Docker keeps OOMKilled set after the first kill, so require this call to have died by SIGKILL.
+            if state["OOMKilled"] and proc.returncode in (137, -9):
+                event["memory_exhausted"] = True
         stdout = (folder / "stdout").read_bytes()
         feedback.update(stdout=stdout[:10000].decode(errors="replace"),
                         exit_code=proc.returncode)
@@ -134,10 +138,14 @@ def execute(cfg, folder, event):
     diagnostics = [err]
     if event["tool"] == "run_python":
         diagnostics.append(stdout)
-    failures = (b"Resource temporarily unavailable", b"Cannot allocate memory",
-                b"MemoryError", b"No space left on device", b"Cannot fork")
+    failures = (b"Resource temporarily unavailable", b"No space left on device", b"Cannot fork")
     if any(token in data for data in diagnostics for token in failures):
         raise RuntimeError("resource failure in solver")
+    # Memory exhaustion is a model result (protocol); only the smoke treats it as an undersized profile.
+    if any(token in data for data in diagnostics for token in (b"Cannot allocate memory", b"MemoryError")):
+        if cfg["smoke"]:
+            raise RuntimeError("memory exhausted in smoke")
+        event["memory_exhausted"] = True
     feedback["stderr"] = err[len(marker):][-3000:].decode(errors="replace")
     return feedback
 

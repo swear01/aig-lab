@@ -121,11 +121,18 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(checked.call_args.args[0][:3], ["docker", "exec", "box"])
         for key, changed in (("cpu.max", "50000 50000"), ("memory.max", "max"), ("memory.swap.max", "1"),
                              ("pids.max", "1"), ("cpuset.cpus.effective", "2-3"),
-                             ("memory.events", dict(values["memory.events"], oom_kill=1)),
+                             ("memory.events", dict(values["memory.events"], oom_kill=-1)),
                              ("affinity", [2, 3]), ("affinity", [True, 2]), ("usage_usec", -1),
                              ("pids.events", {"max": 1})):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 slots.validate_cgroup({**values, key: changed}, self.pair, "1,2")
+        # Reaching the memory limit is a model result: the limits still validate and the events are counted.
+        reached = {**values, "memory.events": {"oom": 3, "oom_kill": 1, "max": 7}}
+        checked.return_value.stdout = json.dumps(reached).encode()
+        self.assertEqual(slots.measure(["docker"], "box", time.monotonic() + 1, self.pair, "1,2"), reached)
+        self.assertEqual(slots.memory_events(values, reached), {"oom": 3, "oom_kill": 1, "max": 7})
+        with self.assertRaisesRegex(ValueError, "decreased"):
+            slots.memory_events(reached, values)
 
 
 if __name__ == "__main__":
