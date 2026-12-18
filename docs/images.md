@@ -18,7 +18,7 @@ Ubuntu 套件以建置當下套件庫解析，版本列於映像內 `/opt/eda/pa
 
 | 項目 | 提供範圍 |
 |---|---|
-| ABC、Yosys | Yosys 及對應的 ABC、cxxopts gitlink 版本，含建置所需原始碼。Yosys 透過 `ABC` 指定外部執行檔絕對路徑。ABC 套用 [`abc-rc.patch`](../harness/images/abc-rc.patch)（E1）：家目錄和目前目錄都沒有啟動檔時，改讀 `ABC_RC` 指定的檔案。映像把 `ABC_RC` 設為 `/opt/src/abc/abc.rc`，所以 `resyn2`、`compress2rs` 等別名可以直接使用；`abc -s` 仍會略過所有啟動檔。修補檔另存於 `/opt/src/patches/`。 |
+| ABC、Yosys | Yosys 及對應的 ABC、cxxopts gitlink 版本，含建置所需原始碼。Yosys 透過 `ABC` 指定外部執行檔絕對路徑。ABC 套用 [`abc-rc.patch`](../harness/images/abc-rc.patch)（E1）：家目錄和目前目錄都沒有啟動檔時，改讀 `ABC_RC` 指定的檔案。映像把 `ABC_RC` 設為 `/opt/src/abc/abc.rc`，所以 `resyn2`、`compress2rs` 等別名可以直接使用；`abc -s` 仍會略過所有啟動檔，所以加 `-s` 時別名不可用，要寫全名。修補檔另存於 `/opt/src/patches/`。 |
 | GPU aig、explorer | 固定 swear01/AIG commit，含 CUDA 引擎、CLI、CLI11、CaDiCaL 及 `aigdriver`、`objective`。不帶研究資料、歷史搜尋腳本與題解。使用專案的 `AIG_ALLOW_OTHER_COMPILER` 選項搭配系統 GCC 15 和 CUDA 13.5。CLI 套用 [`aig-cli.patch`](../harness/images/aig-cli.patch)（E1）：新增 `help`，列出全部指令與具名流程，`help NAME` 顯示單一指令的選項；移除未實作的 `rewrite_pair`。修補檔另存於 `/opt/src/patches/`。 |
 | mockturtle、kitty、lorina、bill、percy | 固定 mockturtle v0.3 內附的一組相容標頭與支援庫。用 C++17 建圖並連結 SAT 範例。未啟用可選的 nauty 及所有替代 SAT 後端。 |
 | Python、NumPy、pybind11 | 提供 Python 開發標頭及可重編的 `lab_aig.Graph`，可建圖、查閘數和寫出 AIGER。尚未涵蓋完整 LSILS API。E1 加入純 Python 的 [`aigtools`](../harness/images/aigtools.py)：讀入 ASCII 或二進位 AIGER，依驗收器規則計算可達 AND 與深度，逐輸入比對 `/task/function.py`，並寫出只含可達 AND 的圖。結果只供探索，判定仍由主機。E1 另加入 [`taskaig`](../harness/images/taskaig.py)：在全部輸入上執行 `/task/function.py`，把每個輸出的真值表交給 ABC 建出保證等價的起始圖（預設流程 `collapse; muxes; strash; dc2`），回報 AND、深度與深度上限，超過 100,000 AND 時以狀態 1 結束。，產生的圖可用 `aigtools` 核對。 |
@@ -37,4 +37,4 @@ python3 -m bench.run "$CASE" --truth "$TRUTH" --solver harness/images/check_tool
   --timeout "$SECONDS_LIMIT" --output "/var/tmp/aig-lab/$CHECK_ID"
 ```
 
-測試先驗證原工具與 ABC 預設別名，用 `aigtools` 核對 AND fixture、反相輸出與讀寫往返，用 `taskaig` 為 AND fixture 建圖並以 ABC `cec` 對照 Yosys 建的圖、以 `aigtools` 核對，用 `help` 列出 GPU aig 的指令，在測試圖上逐一執行並確認 `rewrite_pair` 已移除，再把 README 的 ABC 流程與背景搜尋範例原樣取出，在小圖上逐條執行（發現 ABC 錯誤字串即失敗，並以 `cec` 確認輸出與輸入等價），向 ABC、Yosys 和 GPU aig 的副本加入可檢查的識別字串，重編後逐一確認實際執行檔及修改，再次執行 GPU 往返，最後由容器外驗收圖。每次測試使用新容器，不呼叫模型。
+測試先驗證原工具與 ABC 預設別名（含 `abc -s` 略過別名），用 `aigtools` 核對 AND fixture、反相輸出與讀寫往返，用 `taskaig` 為 AND fixture 建圖並以 ABC `cec` 對照 Yosys 建的圖、以 `aigtools` 核對，用 `help` 列出 GPU aig 的指令，在測試圖上逐一執行並確認 `rewrite_pair` 已移除，再把 README 的 ABC 流程與背景搜尋範例原樣取出，在小圖上逐條執行（發現 ABC 錯誤字串即失敗，並以 `cec` 確認輸出與輸入等價），向 ABC、Yosys 和 GPU aig 的副本加入可檢查的識別字串，重編後逐一確認實際執行檔及修改，再次執行 GPU 往返，最後由容器外驗收圖。每次測試使用新容器，不呼叫模型。

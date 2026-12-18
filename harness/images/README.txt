@@ -7,8 +7,11 @@ an ASCII graph, run yosys -q -p 'read_aiger in.aag; write_aiger out.aig'.
 ABC loads the standard aliases in /opt/src/abc/abc.rc at startup, so
 resyn2, compress2rs, resyn2rs and the other aliases work directly. A .abc.rc in
 the home or current directory, or an abc.rc in the current directory,
-replaces it, and abc -s skips all startup files. ABC9 commands keep their
-& prefix, for example &deepsyn. Keep temporary files and outputs in /work.
+replaces it. abc -s skips all startup files, so the aliases are gone:
+with -s, resyn2 fails with "unknown command". To use the aliases, leave
+out -s, or with -s write the full commands that /opt/src/abc/abc.rc
+defines for them. ABC9 commands keep their & prefix, for example
+&deepsyn. Keep temporary files and outputs in /work.
 
 ABC flows
 
