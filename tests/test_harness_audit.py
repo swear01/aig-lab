@@ -9,7 +9,7 @@ from unittest.mock import patch
 from bench import resources, run
 from bench.verify import verify
 from harness import audit, timing
-from harness.common import dump, read
+from harness.common import ROOT, dump, public_text, read, render_prompt, task_statement
 
 
 class AuditTests(unittest.TestCase):
@@ -27,9 +27,13 @@ class AuditTests(unittest.TestCase):
         (folder / "task/function.py").write_text("def f(x): return x")
         (folder / "task/task.txt").write_text("Identity")
         public = {"task/" + n: run.digest((folder / "task" / n).read_bytes()) for n in run.PUBLIC_FILES}
-        prompt = "\n".join((folder / n).read_text() for n in public)
+        environment = read(ROOT / "configs/versions/e0/environment.json")
+        task_text = read(ROOT / "configs/task.json")
+        image = read(ROOT / "configs/versions/e0/image.json")
+        prompt = render_prompt(environment, task_text, 5, 0, public_text(folder / "task"))
         (folder / "public.txt").write_text(prompt)
         (folder / "root/prompt.txt").write_text(prompt)
+        dump(folder / "config.json", dict(environment=environment))
         (folder / "root/stderr").write_text('AIG_TOOLS=["run_python","submit"]\n')
         case = dict(id="taskID", case=task, artifacts=public, truth_sha256=run.digest(truth))
         (out / "cases.jsonl").write_text(json.dumps(case) + "\n")
@@ -39,8 +43,10 @@ class AuditTests(unittest.TestCase):
         slot = "0"
         batch = dict(models={"fixture": model}, children=0, order=["taskID"], depth=task["depth"],
                      provider_retry=dict(max_retries=3, base_delay_ms=2000),
-                     duration=5, resources=config, image=dict(daemon_ids=["fixture"], layers=[], config_digest="fixture"),
-                     identity=dict(daemon_id="fixture", layers=[], config_digest="fixture"),
+                     duration=5, resources=config, image=image,
+                     identity=dict(daemon_id=image["daemon_ids"][0], layers=image["layers"],
+                                   config_digest=image["config_digest"]),
+                     version="e0", environment=environment, task_text=task_text,
                      host="test", cpu_model="test", gpu="shared", cpusets=[slot],
                      source={config: run.digest(raw)}, cases_sha256=run.digest((out / "cases.jsonl").read_bytes()))
         dump(out / "batch.json", batch)
@@ -60,7 +66,11 @@ class AuditTests(unittest.TestCase):
         dump(folder / "root/metrics.json", dict(key="fixture", child=False, requested_effort="test",
                                                 finish="stop", returncode=0, end=4, model="dummy",
                                                 messages=[dict(model="dummy", usage=usage)]))
-        self.record = dict(identity=batch["identity"], host="test", cpu_model="test", mode="gpu",
+        self.record = dict(version="e0", identity=batch["identity"],
+                           environment_sha256=run.digest(json.dumps(batch["environment"], sort_keys=True,
+                                                                    ensure_ascii=False).encode()),
+                           task_sha256=run.digest(task_statement(batch["task_text"], batch["duration"],
+                                                                 public_text(folder / "task")).encode()), host="test", cpu_model="test", mode="gpu",
                            gpu="shared", gpu_sampling=dict(count=1, samples=[{}]),
                            cpu_interference=dict(capacity_seconds=1), model="dummy", case_name="taskID", case=task, stop_class="auto",
                            infrastructure_errors=[], cgroup=cgroup, cgroup_start=cgroup.copy(),
@@ -99,6 +109,27 @@ class AuditTests(unittest.TestCase):
         event["verdict"]["ands"] += 1
         dump(self.folder / "call-one/result.json", event)
         self.assertIn("replay differs", self.replay()["error"])
+
+    def test_rejects_prompt_or_tools_off_the_version(self):
+        (self.folder / "config.json").write_text('{"environment": {}}')
+        self.assertIn("tool environment differs", self.replay()["error"])
+        for name in ("public.txt", "root/prompt.txt"):
+            (self.folder / name).write_text("altered")
+        self.assertIn("prompt differs from the version files", self.replay()["error"])
+        batch = read(self.out / "batch.json")
+        dump(self.out / "batch.json", dict(batch, environment=dict(batch["environment"], tool_info="x")))
+        with self.assertRaisesRegex(ValueError, "batch copy differs"):
+            audit.audit(self.out, self.out)
+
+    def test_rejects_wrong_version_or_task_hash(self):
+        self.record["task_sha256"] = "0" * 64
+        self.assertIn("task statement differs", self.replay()["error"])
+        self.record["task_sha256"] = audit.run.digest(task_statement(
+            read(ROOT / "configs/task.json"), 5, public_text(self.folder / "task")).encode())
+        self.record["environment_sha256"] = "0" * 64
+        self.assertIn("environment differs", self.replay()["error"])
+        self.record["version"] = "e1"
+        self.assertIn("wrong research version", self.replay()["error"])
 
     def test_infrastructure(self):
         self.record["cgroup"]["pids.events"]["max"] = 1

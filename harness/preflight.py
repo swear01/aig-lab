@@ -95,7 +95,7 @@ def freeze_cases(root, cfg, source, truth_dir, refs):
         spec = run.stage_task(source / "cases" / case, folder, report)
         if spec != record["case"] or spec["depth"] != cfg["depth"] or report["artifacts"] != record["artifacts"]:
             raise ValueError(f"{case}: reviewed task or depth mismatch")
-        text = "\n".join([cfg["tool_info"], *((folder / "task" / name).read_text()
+        text = "\n".join([json.dumps(cfg["environment"], ensure_ascii=False), json.dumps(cfg["task_text"]), *((folder / "task" / name).read_text()
                                                for name in run.PUBLIC_FILES)])
         if any(marker in text for marker in forbidden):
             raise ValueError("private marker in public task or tool description")
@@ -145,11 +145,16 @@ def check_image(root, batch, records, profile):
 
 def prepare(args, cfg, profile):
     root = args.out
+    if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--", "bench", "harness", "configs"],
+                               text=True):
+        raise ValueError("uncommitted changes in bench, harness or configs")
     batch = dict(cfg, mode="smoke" if args.smoke else "development",
                  id=root.name, config=str(args.config.resolve().relative_to(ROOT)),
                  references=REFERENCES, source=fingerprint(args.config, cfg),
                  gpu_status=slots.gpu_status(), host_verifier_python=sys.version,
                  cpu=platform.machine(), argv=sys.argv)
+    batch["harness_commit"] = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                                      text=True).strip()
     batch["clients"] = {client: subprocess.check_output([client, "--version"], text=True,
                         timeout=cfg["preflight_seconds"]).strip()
                         for client in {model["adapter"] for model in cfg["models"].values()}}

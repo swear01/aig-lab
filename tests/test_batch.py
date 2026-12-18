@@ -13,9 +13,13 @@ class BatchTest(unittest.TestCase):
     def setUp(self):
         self.config = ROOT / "configs/batches/e0-dev.json"
         self.cfg, self.profile = load_config(self.config)
+        self.raw = read(self.config)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def raw_config(self, raw):
+        return patch("harness.common.read", side_effect=lambda path: raw if path == self.config else read(path))
 
     def test_config_fails_closed(self):
         for key, value in [("resources", "configs/resources/smoke.json"), ("gpu", True),
@@ -23,26 +27,26 @@ class BatchTest(unittest.TestCase):
                            ("provider_retry", None), ("provider_retry", dict(max_retries=3)),
                            ("provider_retry", dict(max_retries=-1, base_delay_ms=2000)),
                            ("provider_retry", dict(max_retries=3, base_delay_ms=2.5))]:
-            with self.subTest(key=key), patch("harness.common.read", return_value={**self.cfg, key: value}):
+            with self.subTest(key=key), self.raw_config({**self.raw, key: value}):
                 with self.assertRaises(ValueError):
                     load_config(self.config)
-        self.cfg["models"][next(iter(self.cfg["models"]))]["model"] = "FABLE"
-        with patch("harness.common.read", return_value=self.cfg), self.assertRaises(ValueError):
+        self.raw["models"][next(iter(self.raw["models"]))]["model"] = "FABLE"
+        with self.raw_config(self.raw), self.assertRaises(ValueError):
             load_config(self.config)
 
     def test_provider_retry_required(self):
-        cfg = {k: v for k, v in self.cfg.items() if k != "provider_retry"}
-        with patch("harness.common.read", return_value=cfg), self.assertRaises(ValueError):
+        cfg = {k: v for k, v in self.raw.items() if k != "provider_retry"}
+        with self.raw_config(cfg), self.assertRaises(ValueError):
             load_config(self.config)
         retries = {json.dumps(read(path)["provider_retry"], sort_keys=True)
                    for path in (ROOT / "configs/batches").glob("*.json")}
         self.assertEqual(len(retries), 1)
 
     def test_model_id_types(self):
-        model = next(iter(self.cfg["models"].values()))
+        model = next(iter(self.raw["models"].values()))
         for field, value in (("model", None), ("provider", 1), ("allowed_responses", [None])):
             with self.subTest(field=field), patch.dict(model, {field: value}), \
-                    patch("harness.common.read", return_value=self.cfg), self.assertRaises(ValueError):
+                    self.raw_config(self.raw), self.assertRaises(ValueError):
                 load_config(self.config)
 
     def test_smoke_required(self):

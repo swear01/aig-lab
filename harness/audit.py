@@ -11,7 +11,7 @@ import tempfile
 from bench import resources, run
 from bench.verify import truth_rows, verify
 from harness import adapters, slots, timing
-from harness.common import label as run_label, read
+from harness.common import ROOT, VERSIONS, TASK, label as run_label, public_text, read, render_prompt, task_statement
 
 
 def check(condition, message):
@@ -225,8 +225,19 @@ def audit_run(folder, batch, case, truth, alias):
         verify_hash(folder, name, digest)
     if record["snapshot_ok"]:
         check("workspace.tar.gz" in record["artifacts"], "missing workspace snapshot hash")
+    check(record["version"] == batch["version"], "wrong research version")
+    check(record["environment_sha256"] == run.digest(json.dumps(batch["environment"], sort_keys=True,
+                                                                ensure_ascii=False).encode()),
+          "environment differs from batch")
+    check(record["task_sha256"] == run.digest(task_statement(batch["task_text"], batch["duration"],
+                                                             public_text(folder / "task")).encode()),
+          "task statement differs from batch")
     prompt = (folder / "public.txt").read_bytes()
     check(prompt == (folder / "root/prompt.txt").read_bytes(), "prompt mismatch")
+    # The model saw exactly the frozen version: prompt, tool texts and helper prompt.
+    check(prompt == render_prompt(batch["environment"], batch["task_text"], batch["duration"], batch["children"],
+                                  public_text(folder / "task")).encode(), "prompt differs from the version files")
+    check(read(folder / "config.json")["environment"] == batch["environment"], "tool environment differs from batch")
     for name in run.PUBLIC_FILES:
         key = "task/" + name
         check(case["artifacts"][key] == record["artifacts"][key], "public task hash mismatch")
@@ -241,6 +252,7 @@ def audit_run(folder, batch, case, truth, alias):
                 cpu_interference=record["cpu_interference"],
                 gpu_sampling={k: v for k, v in gpu.items() if k != "samples"},
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
+                task_sha256=record["task_sha256"], version=record["version"],
                 **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),
                 **replayed, **measured)
 
@@ -287,6 +299,9 @@ def audit(out, truth_dir):
     check(batch["models"] and batch["order"] and batch["source"], "empty batch")
     for name, digest in batch["source"].items():
         verify_hash(run.ROOT, name, digest)
+    version = ROOT / VERSIONS / batch["version"]
+    check(batch["environment"] == read(version / "environment.json") and batch["image"] == read(version / "image.json")
+          and batch["task_text"] == read(ROOT / TASK), "batch copy differs from the version files")
     verify_hash(out, "cases.jsonl", batch["cases_sha256"])
     cases = [json.loads(line) for line in (out / "cases.jsonl").read_text().splitlines()]
     check([entry["id"] for entry in cases] == batch["order"], "case list mismatch")

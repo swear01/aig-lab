@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from bench import run
-from harness.common import dump
+from harness.common import delegation_text, dump
 
 
 HERE = Path(__file__).resolve().parent
@@ -32,18 +32,14 @@ def tool_names(cfg, child):
 
 
 def tools_env(cfg, out, child):
+    env = cfg["environment"]
     slots = 0 if child else cfg["children"]
     fields = ["task" if i == 1 else f"task{i}" for i in range(1, slots + 1)]
-    description = "Delegate task to one same-model helper. "
-    if slots == 2:
-        description += "Supply task2 to run two helpers in parallel. "
-    elif slots > 2:
-        description += f"Supply task2 through task{slots} to run helpers in parallel. "
-    description += "Shared time and work directory, no nested delegation."
     return {
         "AIG_PYTHON": sys.executable, "AIG_BRIDGE": str(HERE / "bridge.py"),
         "AIG_OUT": str(out), "AIG_CHILD": str(int(child)),
-        "AIG_FIELDS": json.dumps(fields), "AIG_DELEGATE": description,
+        "AIG_FIELDS": json.dumps(fields), "AIG_DELEGATE": delegation_text(env, "delegate_tool", slots),
+        "AIG_TOOLS": json.dumps(env["tools"][cfg["model"]["adapter"]]),
     }
 
 

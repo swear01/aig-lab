@@ -9,11 +9,11 @@
 - 將 `AIG_HOST_1` 匯出為指定主機的短名稱，只在該機啟動排程器。現行設定由這台主機的四個槽位處理完整題序。解析後的主機清單寫入私有 `batch.json`。
 - `resources` 指向 [E0 GPU 資源檔](../configs/resources/e0-gpu.json)。每台四個 `cpusets` 各自上鎖，每槽必須恰好是共用同一個 L2 的無 SMT 核心組。槽位共用 GPU，排隊計時。檢查 `run.json` 的 `host`、`cpu_model`、`cgroup`、`cpu_interference` 與 `gpu_sampling`。整卡程序數與顯存峰值含其他使用者，兩者都只代表取樣瞬間所見。
 - `$INPUTS` 需含 `cases/<id>/{task.txt,function.py,case.json}` 及 `cases.jsonl`。每列包含 `id`、`case`（完整規格）、`input_count`、`artifacts`（以 `task/` 開頭的相對路徑及 SHA-256）、`truth_sha256` 和 `normalized_truth_sha256`（各輸出列以 LF 連接，無末尾換行）。主機會執行已審核的 `function.py`。私有 `$TRUTH_DIR/<id>.truth` 只供主機使用。
-- `$MANIFEST` 為已審核工具映像的 manifest，`id` 或 `image` 必須在允許清單內。核對 config digest 及逐層 RootFS DiffID，另存本機解析的執行 ID。依[原始碼映像](../docs/images.md)建置，保存 `manifest.json` 並核對批次設定中的 `image`。
+- `$MANIFEST` 為已審核工具映像的 manifest，`id` 或 `image` 必須在允許清單內。核對 config digest 及逐層 RootFS DiffID，另存本機解析的執行 ID。依[原始碼映像](../docs/images.md)建置，保存 `manifest.json` 並核對 `configs/versions/<版本>/image.json`。
 
 ## 探索批次
 
-[e1-explore.json](../configs/batches/e1-explore.json) 與 e0-dev.json 只差主機（`AIG_HOST_1` 指第二台）與映像 digest。目的是在最新合併的 E1 環境上找下一批改進，不做正式量測。其他專案或建置佔用同機時，外部 CPU 干擾會讓耗時偏高，結果僅供開發。每次 main 合併新的 E1 項目，重建映像並更新 `image` 欄位。
+[e2-explore.json](../configs/batches/e2-explore.json) 與 e0-dev.json 只差主機（`AIG_HOST_1` 指第二台）與 `version`。目的是在最新未凍結的版本上找下一批改進，不做正式量測。其他專案或建置佔用同機時，外部 CPU 干擾會讓耗時偏高，結果僅供開發。版本的環境文字（`environment.json`）與映像（`image.json`）在 `configs/versions/<版本>/`，題目陳述在 `configs/task.json`；批次設定以 `version`、`task` 指向它們。[e1-dev.json](../configs/batches/e1-dev.json) 與 e0-dev.json 只差 `version`，用於凍結的 E1 與 E0 配對。
 
 [e0-dev-flash.json](../configs/batches/e0-dev-flash.json) 與 e0-dev.json 只差模型：只含 DeepSeek Flash（pi 串流，`opencode-go` provider）。Flash 自成一條進度線，在槽位空檔插入，可以落後；opus 與 luna 不等它。Flash 的某一輪跑完後照常 audit，並和 opus、luna 同版本的結果配對。Flash 的 E0 與 E1 兩臂須在同一台主機上跑。
 
@@ -44,9 +44,9 @@ python3 -m harness.audit --out "/var/tmp/aig-lab/$SMOKE_ID" --truth-dir "$TRUTH_
 
 試跑完成即結束。另行核准開發批次後才可將 `--smoke` 換為 `--after-smoke "/var/tmp/aig-lab/$SMOKE_ID"` 並指定新的輸出目錄。會重新核對試跑，版本、設定或 R 檔改變需重新試跑。
 
-## E0 對 E1 比較
+## 版本比較
 
-兩批都稽核完成後，指定各自的批次設定與新的私有輸出目錄：
+兩批都稽核完成後，指定各自的批次設定與新的私有輸出目錄。`--e0-config` 是較早的一臂，例如 E0 或前一版；報告列出兩臂的 harness commit：
 
 ```sh
 python3 -m harness.versions "/var/tmp/aig-lab/$E0_ID" "/var/tmp/aig-lab/$E1_ID" \

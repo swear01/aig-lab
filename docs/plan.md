@@ -1,18 +1,15 @@
 # Plan
 
 ## In Progress
-- E1 development: phases A and B (see [docs/e1-proposal.md](./e1-proposal.md)) and the fixes from exploration (#29, #30, #33, #34) are merged.
-- Provider request retry (#32) is merged: each batch config sets `provider_retry`, and retries are recorded apart from model results and infrastructure errors.
-- Exploration round 4 (images of main 49f35b9) is done: 30/30 verified, no infrastructure errors, both request retries recovered. It found no new tool defect. Luna often stops early or stays with truth-table graphs and local optimizers instead of structural designs. On ex294 both models beat the contest reference by about 12x (checked equivalent).
-- Container memory exhaustion is recorded as a model result (#38); only the smoke stops on it.
-- ABC and GPU aig are built from the `aig-lab` branches of swear01/abc and swear01/AIG instead of patch files.
+- Version cycle: research runs as E0, E1, E2, … Each version owns its image and all environment text in `configs/versions/<version>/`; batch configs hold only the fixed yardstick. Comparisons pair runs on the same task statement. E1 is frozen at the merge of this change: the round-4 environment on the image built from the `aig-lab` tool branches.
+- E0 development batch 4 runs on main 1f0b585 with the e0-dev config (batch 3 stopped on a memory event and is not used). It is the E0 baseline; its records predate `task_sha256` and pair through the reproducible-prompt exception in the protocol.
+- DeepSeek Flash runs on its own track with [e0-dev-flash.json](../configs/batches/e0-dev-flash.json), scheduled into free slots. Flash may fall behind; opus and luna never wait for it. [Issue #10](https://github.com/swear01/aig-lab/issues/10) is closed: the stalled root-directory glob was the model's own call and used its own time budget, so there is no per-call tool time limit.
+- Findings so far: Luna stays with truth-table graphs and local optimizers, stops at the first valid graph or on marginal gains, and leaves depth slack unused, while Opus writes word-level designs 5–30x smaller. This is a research result about the environment's gaps (see the wiki batch log). On ex294 both models beat the contest reference by about 12x (checked equivalent). No model rebuilt a supplied tool in E0 development batch 2 or exploration round 4.
 
 ## Next Up
-1. Development comparison of E1 against E0:
-   - The E0-versus-E1 comparison tool is merged (#37).
-   - E0 development batch 4 reruns E0 with the current e0-dev config, which sets `provider_retry`, on main 1f0b585 (batch 3 stopped on a memory event and is not used). Then run the full E1 development batch on the same machine with its own config: the same 15 cases under the same conditions.
-   - E0 development batch 2 cannot be the baseline. Its records have no `provider_retry`, because it ran with the host's unrecorded pi retries.
-   - The machine has four slots, so both batches can be scheduled together.
-   - The formal comparison still runs on the held-out cases.
-2. DeepSeek Flash rerun on its own track with [e0-dev-flash.json](../configs/batches/e0-dev-flash.json): a smoke, then the E0 development batch, then E1, scheduled into free slots. Flash may fall behind; opus and luna never wait for it. Each finished Flash round is audited and paired with the opus and luna results of the same version. [Issue #10](https://github.com/swear01/aig-lab/issues/10) is closed: the stalled root-directory glob was the model's own call and used its own time budget, a model result under the protocol, so there is no per-call tool time limit.
+1. E1 development batch on athena with [e1-dev.json](../configs/batches/e1-dev.json), paired with E0 development batch 4 through `harness.versions`.
+2. E2, developed by the exploration session on the newest version ([e2-explore.json](../configs/batches/e2-explore.json)):
+   - First priority: keep the build trees of ABC, Yosys and aig in the image so that a one-file change rebuilds in seconds, and document the sources, the copy step, the rebuild time and a worked example. Exploration rounds count rebuild attempts per model.
+   - A depth-budgeted area search tool, then generic word-level component generators (no case-specific examples).
+   - Strategy text in the E2 environment, for example that depth is an upper bound and area is the score.
 3. E1 phase C (E1-6): waits on a user decision.

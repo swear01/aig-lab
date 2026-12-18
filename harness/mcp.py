@@ -5,10 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-TOOLS = {
-    "run_python": ("code", "Run Python in the offline /work directory. Files persist. Returns stdout and stderr."),
-    "submit": ("code", "Run Python in /work. Print one ASCII AIGER on stdout for independent checking. Returns equivalence, AND count, depth or counterexample."),
-}
+DESCRIPTIONS = json.loads(os.environ["AIG_TOOLS"])
+TOOLS = {name: ("code", DESCRIPTIONS[name]) for name in ("run_python", "submit")}
 FIELDS = json.loads(os.environ["AIG_FIELDS"])
 if FIELDS and os.environ["AIG_CHILD"] == "0":
     TOOLS["delegate"] = ("task", os.environ["AIG_DELEGATE"])
