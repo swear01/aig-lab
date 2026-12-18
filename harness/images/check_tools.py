@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 
+import aigtools
 import lab_aig
 from aigdriver import Session
 
@@ -55,6 +56,20 @@ graph = lab_aig.Graph()
 graph.output(graph.and_(graph.input(), graph.input()))
 assert graph.ands == 1 and graph.aiger().startswith(b"aig ")
 check("base")
+graph = aigtools.Aig.read("base.aig")
+if graph.check() != dict(equivalent=True, ands=1, depth=1, counterexample=None):
+    raise RuntimeError("aigtools disagrees on the AND fixture")
+graph.outputs[0] ^= 1
+wrong = graph.check()
+if wrong["equivalent"] or wrong["counterexample"] is None:
+    raise RuntimeError("aigtools missed an inverted output")
+for name in ("aigtools.aag", "aigtools.aig"):
+    graph.outputs[0] ^= 1
+    graph.write(name)
+    graph.outputs[0] ^= 1
+    if aigtools.Aig.read(name).check()["equivalent"] is not True:
+        raise RuntimeError(f"aigtools round trip failed for {name}")
+command("python3", "-m", "aigtools", "base.aig")
 command("cp", "-r", "/opt/src", "/work/src")
 jobs = str(len(os.sched_getaffinity(0)))
 os.environ["PATH"] = "/work/install/bin:" + os.environ["PATH"]

@@ -40,6 +40,20 @@ To build a tiny graph in Python with the included mockturtle binding
     print(g.ands)
     open("out.aig", "wb").write(g.aiger())
 
+To read, measure and check a graph against the task, use aigtools. It
+reads ASCII or binary AIGER with symbols and comments, counts the ANDs
+reachable from the outputs and the depth the way the verifier does, and
+compares every input with /task/function.py. Its result only guides the
+search; submit decides.
+
+    from aigtools import Aig
+    g = Aig.read("/work/best.aig")
+    print(g.ands, g.depth, g.check())
+    g.write("/work/clean.aag")  # reachable ANDs only, .aig for binary
+
+From a shell, python3 -m aigtools /work/a.aig /work/b.aag prints one JSON
+line per file with ands, depth, equivalent and the smallest counterexample.
+
 To compile the C++ header and SAT example
 
     lsils-cxx /opt/src/lsils/example.cpp /opt/src/lsils/lib/abcsat/*.cpp -o /work/check
