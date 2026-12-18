@@ -1,0 +1,215 @@
+"""Search for the smallest equivalent AIG within a depth limit.
+
+Several workers apply randomly chosen ABC flows (and, with --aig, GPU aig
+flows) to the best graph they hold. A result is kept only when its depth is
+at most the limit, and a new best is accepted only after ABC cec proves it
+equivalent to the input. The output file is rewritten at every improvement,
+so stopping the search early still leaves the best graph found.
+
+    python3 -m aigsearch in.aig out.aig --max-depth 24 --time 60
+    python3 -m aigsearch in.aig out.aig --max-depth 24 --time 60 --seed 3 --jobs 4 --aig
+
+Run it detached for long searches (see the background-search section of
+README.txt) and read the log. It prints one JSON line when it ends. The exit
+status is 1 when no graph within the depth limit was found; out.aig then holds
+the shallowest graph seen. The input must be a binary AIGER file (.aig).
+"""
+
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+AREA_FLOWS = (
+    "resyn2; compress2rs",
+    "compress2rs; compress2rs",
+    "resyn2rs; dc2",
+    "dc2; dch -f; if -K 6 -a; mfs2 -W 20; strash; dc2",
+    "dch -f; if -K 4 -a; mfs2; strash; compress2rs",
+    "&get; &dch -f; &if -a -K 6; &mfs -e; &st; &put; compress2rs",
+    "&get; &dch -f; &if -a -K 4; &mfs -e; &st; &put; compress2rs; balance",
+    "refactor -z; rewrite -z; resub -K 8 -N 2; rewrite -z; balance",
+    "&get; &deepsyn -T {t}; &put",
+)
+DEPTH_FLOWS = (
+    "dch -f; if -g -K 6; strash; balance",
+    "&get; &sopb; &dsdb; &st; &b -d; &put",
+    "&get; &dch -f; &if -g -K 6; &st; &put",
+    "dch -f; if -K 4 -a; strash; balance; compress2rs",
+    "balance; rewrite -l; refactor -l; balance",
+)
+AIG_FLOWS = ("kick3 --max-depth {L}", "polish --max-depth {L}", "qualrs --max-depth {L}")
+CEC_SECONDS = 120
+
+
+def abc(commands, timeout=None):
+    result = subprocess.run(["abc", "-c", commands], capture_output=True, text=True, timeout=timeout)
+    return result.stdout + result.stderr
+
+
+def measure(path):
+    """Return (ANDs, levels) as ABC reports them, or None when the file cannot be read."""
+    found = re.search(r"and =\s*(\d+)\s+lev =\s*(\d+)", abc(f"read_aiger {path}; print_stats"))
+    return (int(found[1]), int(found[2])) if found else None
+
+
+def equivalent(first, second):
+    try:
+        return "are equivalent" in abc(f"cec {first} {second}", CEC_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False
+
+
+class Search:
+    def __init__(self, source, out, limit, seconds, seed, jobs, use_aig, work):
+        self.source, self.out, self.limit = source, out, limit
+        self.deadline = time.monotonic() + seconds
+        self.seed, self.jobs, self.use_aig, self.work = seed, jobs, use_aig, work
+        self.lock = threading.Lock()
+        self.best = measure(source)
+        if self.best is None:
+            raise ValueError(f"ABC cannot read {source}: it must be a binary AIGER file")
+        self.start = self.best
+        self.best_path = work / "best.aig"
+        shutil.copy(source, self.best_path)
+        self.counts = Counter()
+        self.wins = Counter()
+        self.runs = 0
+        self.aig_failed = False
+
+    def score(self, size):
+        ands, depth = size
+        return (max(0, depth - self.limit), ands)
+
+    def left(self):
+        return self.deadline - time.monotonic()
+
+    def flow(self, rng, current):
+        """Return the ABC commands or aig script for one random step."""
+        if self.score(current)[0]:
+            return rng.choice(DEPTH_FLOWS)
+        if self.use_aig and not self.aig_failed and rng.random() < 0.15:
+            return "aig:" + rng.choice(AIG_FLOWS).format(L=self.limit)
+        pool = DEPTH_FLOWS if rng.random() < 0.15 else AREA_FLOWS
+        return rng.choice(pool).format(t=max(1, min(5, int(self.left()))))
+
+    def apply(self, flow, source, target):
+        """Run one flow from source into target. Return True when target was written."""
+        budget = max(1.0, self.left())
+        target.unlink(missing_ok=True)
+        try:
+            if flow.startswith("aig:"):
+                script = target.with_suffix(".txt")
+                script.write_text(f"read {source}\n{flow[4:]}\nwrite {target}\n")
+                result = subprocess.run(["aig", "-f", str(script)], capture_output=True, timeout=budget)
+                if result.returncode and not target.exists():
+                    self.aig_failed = self.aig_failed or b"unknown command" in result.stdout + result.stderr
+            else:
+                abc(f"read_aiger {source}; {flow}; write_aiger {target}", budget)
+        except subprocess.TimeoutExpired:
+            return False
+        return target.exists()
+
+    def offer(self, path, size):
+        """Make path the global best if it is better and ABC proves it equivalent to the input."""
+        with self.lock:
+            if self.score(size) >= self.score(self.best):
+                return False
+        if not equivalent(self.source, path):
+            return False
+        with self.lock:
+            if self.score(size) >= self.score(self.best):
+                return False
+            self.best = size
+            shutil.copy(path, self.best_path)
+            shutil.copy(path, self.out.with_name(self.out.name + ".tmp"))
+            os.replace(self.out.with_name(self.out.name + ".tmp"), self.out)
+        print(f"best ands={size[0]} depth={size[1]} t={time.monotonic() - self.t0:.0f}s", file=sys.stderr, flush=True)
+        return True
+
+    def worker(self, index):
+        rng = random.Random(self.seed * 1000 + index)
+        folder = self.work / f"w{index}"
+        folder.mkdir()
+        current_path, trial = folder / "cur.aig", folder / "trial.aig"
+        with self.lock:
+            shutil.copy(self.best_path, current_path)
+            current = self.best
+        while self.left() > 1:
+            flow = self.flow(rng, current)
+            if not self.apply(flow, current_path, trial):
+                continue
+            size = measure(trial)
+            with self.lock:
+                self.runs += 1
+                self.counts[flow.split(";")[0][:40]] += 1
+            if size is None:
+                continue
+            if size[1] > self.limit and not flow.startswith("aig:"):
+                repaired = folder / "repair.aig"
+                if self.apply(rng.choice(DEPTH_FLOWS), trial, repaired):
+                    other = measure(repaired)
+                    if other is not None and self.score(other) < self.score(size):
+                        shutil.copy(repaired, trial)
+                        size = other
+            if self.offer(trial, size):
+                with self.lock:
+                    self.wins[flow.split(";")[0][:40]] += 1
+            slack = max(2, current[0] // 100)
+            if self.score(size)[0] < self.score(current)[0] or (
+                    self.score(size)[0] == self.score(current)[0] and size[0] <= current[0] + slack):
+                shutil.copy(trial, current_path)
+                current = size
+            if rng.random() < 0.1:
+                with self.lock:
+                    shutil.copy(self.best_path, current_path)
+                    current = self.best
+
+    def run(self):
+        self.t0 = time.monotonic()
+        self.out.parent.mkdir(parents=True, exist_ok=True)
+        if self.score(self.start)[0] == 0:
+            shutil.copy(self.source, self.out)
+        threads = [threading.Thread(target=self.worker, args=(i,)) for i in range(self.jobs)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if not self.out.exists():
+            shutil.copy(self.best_path, self.out)
+        ok = self.best[1] <= self.limit
+        summary = dict(start_ands=self.start[0], start_depth=self.start[1], ands=self.best[0],
+                       depth=self.best[1], max_depth=self.limit, within_limit=ok, runs=self.runs,
+                       seconds=round(time.monotonic() - self.t0, 1), improvements=dict(self.wins))
+        print(json.dumps(summary), flush=True)
+        return 0 if ok else 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("source", type=Path, help="binary AIGER input")
+    parser.add_argument("out", type=Path, help="where to write the best graph")
+    parser.add_argument("--max-depth", type=int, required=True, help="depth limit L of the result")
+    parser.add_argument("--time", type=float, required=True, help="seconds of search")
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, help="parallel workers (default: usable cores)")
+    parser.add_argument("--aig", action="store_true", help="also use the GPU aig flows")
+    args = parser.parse_args(argv)
+    jobs = args.jobs or len(os.sched_getaffinity(0))
+    with tempfile.TemporaryDirectory(prefix="aigsearch-") as work:
+        search = Search(args.source.resolve(), args.out.resolve(), args.max_depth, args.time,
+                        args.seed, jobs, args.aig, Path(work))
+        return search.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

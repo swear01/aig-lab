@@ -168,6 +168,21 @@ def check_tool_recipe():
     shutil.rmtree("/work/install")
 
 
+def check_search():
+    """Run aigsearch on the ripple adder under a depth limit and let cec judge the result."""
+    ands, depth = abc_stats("in.aig")
+    result = subprocess.run(["python3", "-m", "aigsearch", "in.aig", "found.aig", "--max-depth", str(depth),
+                             "--time", "6", "--jobs", "2", "--aig"], capture_output=True, text=True)
+    if result.returncode:
+        sys.stderr.write(result.stdout[-2000:] + result.stderr[-2000:])
+        raise RuntimeError("aigsearch found nothing within the depth of its input")
+    found = json.loads(result.stdout.splitlines()[-1])
+    if found["ands"] > ands or found["depth"] > depth or abc_stats("found.aig") != (found["ands"], found["depth"]):
+        raise RuntimeError(f"aigsearch result is inconsistent: {found}")
+    equivalent("in.aig", "found.aig")
+    print("AIGSEARCH", ands, "->", found["ands"], file=sys.stderr, flush=True)
+
+
 def abc_stats(path):
     """Return the ANDs and levels ABC reports; the fixture has too many inputs for aigtools."""
     out = subprocess.run(["abc", "-c", f"read_aiger {path}; print_stats"], capture_output=True, text=True).stdout
@@ -220,6 +235,7 @@ if aigtools.Aig.read("/work/start.aig").check() != dict(equivalent=True, ands=1,
     raise RuntimeError("aigtools rejects the taskaig graph")
 check_recipes()
 check_tool_recipe()
+check_search()
 command("cp", "-a", "/opt/src", "/work/src")
 jobs = str(len(os.sched_getaffinity(0)))
 os.environ["PATH"] = "/work/install/bin:" + os.environ["PATH"]
