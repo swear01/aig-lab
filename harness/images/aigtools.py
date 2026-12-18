@@ -174,14 +174,20 @@ class Aig:
 
     def simulate(self, start, block):
         """Return one int per output; bit k is the output on packed input start + k."""
+        if start < 0 or block < 1:
+            raise ValueError("start must be non-negative and block positive")
         mask = (1 << block) - 1
         values = {0: 0}
         for i, var in enumerate(self.inputs):
+            # Input i is 1 on the upper half of every period of 2 * stride inputs. Lay out
+            # whole periods from the period that holds start, then drop the inputs before it.
             stride = 1 << i
-            if stride >= block:
-                values[var] = mask if start & stride else 0
-            else:
-                values[var] = (mask // ((1 << stride) + 1)) << stride
+            period = 2 * stride
+            offset = start % period
+            count = -(-(offset + block) // period)
+            ones = ((1 << stride) - 1) << stride
+            pattern = ones * (((1 << (period * count)) - 1) // ((1 << period) - 1))
+            values[var] = (pattern >> offset) & mask
 
         def read(lit):
             return values[lit >> 1] ^ (mask if lit & 1 else 0)

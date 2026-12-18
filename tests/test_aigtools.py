@@ -32,6 +32,20 @@ def random_graph(rng, n, m, count):
     return text.encode()
 
 
+def evaluate(graph, x):
+    """Packed output word on input x, gate by gate, independent of Aig.simulate."""
+    values = {0: 0, **{var: (x >> i) & 1 for i, var in enumerate(graph.inputs)}}
+
+    def lit(value):
+        var = value >> 1
+        if var not in values:
+            a, b = graph.gates[var]
+            values[var] = lit(a) & lit(b)
+        return values[var] ^ (value & 1)
+
+    return sum(lit(o) << i for i, o in enumerate(graph.outputs))
+
+
 def truth_of(graph, n, m):
     """Truth rows the host expects: rightmost bit for input zero."""
     words = [graph.value(x) for x in range(1 << n)]
@@ -67,6 +81,29 @@ class AigtoolsTest(unittest.TestCase):
                 self.assertEqual(verify(again, truth),
                                  dict(equivalent=True, ands=host["ands"], depth=host["depth"],
                                       counterexample=None))
+
+    def test_simulate_any_range(self):
+        identity = aigtools.Aig.parse(b"aag 1 1 0 1 0\n2\n2\n")
+        self.assertEqual(identity.simulate(1, 2), [1])
+        self.assertEqual(identity.simulate(0, 3), [2])
+        rng = random.Random(11)
+        for _ in range(30):
+            n, m = rng.randrange(1, 9), rng.randrange(1, 4)
+            graph = aigtools.Aig.parse(random_graph(rng, n, m, rng.randrange(0, 30)))
+            width = 1 << n
+            start, block = rng.randrange(0, 2 * width), rng.randrange(1, 2 * width)
+            words = [evaluate(graph, x % width) for x in range(start, start + block)]
+            expected = [sum(((w >> i) & 1) << k for k, w in enumerate(words)) for i in range(m)]
+            self.assertEqual(graph.simulate(start, block), expected)
+
+    def test_value_matches_host_truth(self):
+        rng = random.Random(5)
+        data = random_graph(rng, 5, 2, 20)
+        graph = aigtools.Aig.parse(data)
+        truth = verify(data, truth_of(graph, 5, 2))
+        self.assertTrue(truth["equivalent"])
+        for x in range(32):
+            self.assertEqual(graph.value(x), evaluate(graph, x))
 
     def test_check_against_function(self):
         and_graph = b"aag 3 2 0 1 1\n2\n4\n6\n6 2 4\n"
