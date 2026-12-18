@@ -115,6 +115,16 @@ class AigtoolsTest(unittest.TestCase):
         self.assertEqual((wrong["equivalent"], wrong["counterexample"]), (False, 0))
         self.assertEqual((wrong["expected"], wrong["got"]), (0, 1))
 
+    def test_depth_hint(self):
+        task = self.task("def f(a, b): return a & b\n", {"inputs": 2, "outputs": 1, "depth": 1,
+                                                          "fields": [1, 1]})
+        deeper = aigtools.Aig.parse(b"aag 4 2 0 1 2\n2\n4\n8\n6 2 4\n8 6 4\n").check(task)
+        self.assertEqual((deeper["equivalent"], deeper["depth"], deeper["depth_limit"]), (True, 2, 1))
+        self.assertIn("rewrite -d --rounds 0, then kick3 --max-depth 1", deeper["hint"])
+        within = self.task("def f(a, b): return a & b\n", {"inputs": 2, "outputs": 1, "depth": 2,
+                                                            "fields": [1, 1]})
+        self.assertNotIn("hint", aigtools.Aig.parse(b"aag 4 2 0 1 2\n2\n4\n8\n6 2 4\n8 6 4\n").check(within))
+
     def test_full_width_packed_input(self):
         data = b"aig 17 16 0 1 1\n34\n" + bytes([2, 30])
         task = self.task("def f(x): return (x >> 15) & x & 1\n",

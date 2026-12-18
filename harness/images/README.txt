@@ -109,6 +109,23 @@ Most commands accept --max-depth. A minimal flow is one command per line
     stats
     write out.aig
 
+--max-depth cannot pull a graph that is already too deep back under the
+limit: a command given a limit below the current depth fails with
+"--max-depth L is below the current depth D". Lower the depth first, then
+recover ANDs within the limit. For a depth limit of 24 (tested):
+
+    # begin-recipe depth
+    read /work/deep.aig
+    rewrite -d --rounds 0
+    kick3 --max-depth 24
+    stats
+    write /work/fixed.aig
+    # end-recipe depth
+
+rewrite -d --rounds 0 trades ANDs for depth until the depth stops falling;
+kick3 --max-depth L then removes ANDs without going above L. Rerun
+polish --max-depth L until the ANDs stop falling.
+
 For an interactive GPU session in Python
 
     from aigdriver import Session
@@ -137,6 +154,8 @@ search; submit decides.
 
 From a shell, python3 -m aigtools /work/a.aig /work/b.aag prints one JSON
 line per file with ands, depth, equivalent and the smallest counterexample.
+When the depth is over the task's limit, check() and the JSON line add
+depth_limit and a hint with the flow above.
 python3 -m aigtools --convert in.aag out.aig converts between ASCII and
 binary by the output suffix.
 
