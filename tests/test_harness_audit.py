@@ -37,6 +37,7 @@ class AuditTests(unittest.TestCase):
         profile, raw = resources.load(run.ROOT / config)
         slot = "0"
         batch = dict(models={"fixture": model}, children=0, order=["taskID"], depth=task["depth"],
+                     provider_retry=dict(max_retries=3, base_delay_ms=2000),
                      duration=5, resources=config, image=dict(daemon_ids=["fixture"], layers=[], config_digest="fixture"),
                      identity=dict(daemon_id="fixture", layers=[], config_digest="fixture"),
                      host="test", cpu_model="test", gpu="shared", cpusets=[slot],
@@ -62,7 +63,8 @@ class AuditTests(unittest.TestCase):
                            gpu="shared", gpu_sampling=dict(count=1, samples=[{}]),
                            cpu_interference=dict(capacity_seconds=1), model="dummy", case_name="taskID", case=task, stop_class="auto",
                            infrastructure_errors=[], cgroup=cgroup, cgroup_start=cgroup.copy(),
-                           requested_effort="test",
+                           requested_effort="test", provider_retry=batch["provider_retry"],
+                           provider_retries=[],
                            versions={"image_id": batch["identity"]["daemon_id"]}, timeout=batch["duration"],
                            start=1, elapsed=3, truth_sha256=run.digest(truth), snapshot_ok=False,
                            batch_sha256=run.digest((out / "batch.json").read_bytes()),

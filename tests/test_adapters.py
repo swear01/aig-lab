@@ -25,7 +25,18 @@ class AdapterTests(unittest.TestCase):
         self.out.mkdir()
         self.spec = dict(adapter="pi", provider="provider", model="test", effort="requested",
                          allowed_responses=["vendor/served"])
-        self.cfg = dict(key="alias", model=self.spec, children=3, deadline=time.monotonic() + 10)
+        self.cfg = dict(key="alias", model=self.spec, children=3, deadline=time.monotonic() + 10,
+                        provider_retry=dict(max_retries=3, base_delay_ms=2000))
+        # A stand-in for the operator's pi agent directory.
+        self.agent = Path(temp.name) / "agent"
+        self.agent.mkdir()
+        (self.agent / "auth.json").write_text("{}")
+        (self.agent / "settings.json").write_text(json.dumps(dict(
+            transport="sse", theme="dark", packages=["npm:x"],
+            retry=dict(maxRetries=6, provider=dict(maxRetries=6, timeoutMs=5)))))
+        patcher = patch.dict(os.environ, PI_CODING_AGENT_DIR=str(self.agent))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_commands(self):
         cmd = adapters.command(self.cfg, self.out)
@@ -69,6 +80,83 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             adapters.capture(dict(type="system", subtype="init", model="test", tools=["shell"]),
                              self.cfg, report)
+
+    def retry_events(self, *steps):
+        """Feed pi events: "blocked"/"other" end a request with that error, "ok" succeeds,
+        "retry" starts a retry, "retried"/"gave_up" end one."""
+        report = dict(messages=[], child=True, provider_retries=[])
+        ok = dict(role="assistant", model="test", responseModel="vendor/served",
+                  thinkingLevel="requested", stopReason="stop")
+        errors = dict(blocked="Codex error: Request blocked." + adapters.PI_RETRY_MARK,
+                      other="Codex error: something else.")
+        attempt = 0
+        for step in steps:
+            if step in errors:
+                event = dict(type="message_end", message=dict(ok, stopReason="error", errorMessage=errors[step]))
+            elif step == "ok":
+                event = dict(type="message_end", message=ok)
+            elif step == "retry":
+                attempt += 1
+                event = dict(type="auto_retry_start", attempt=attempt, maxAttempts=3,
+                             delayMs=2000 * 2 ** (attempt - 1), errorMessage=errors["blocked"])
+            else:
+                event = dict(type="auto_retry_end", success=step == "retried", attempt=attempt,
+                             **({} if step == "retried" else dict(finalError=errors["blocked"])))
+            adapters.capture(event, self.cfg, report)
+        return report
+
+    def test_retry_success_clears_only_its_error(self):
+        report = self.retry_events("blocked", "retry", "blocked", "retry", "ok", "retried")
+        self.assertNotIn("error", report)
+        self.assertEqual([(r["event"], r["attempt"]) for r in report["provider_retries"]],
+                         [("start", 1), ("start", 2), ("end", 2)])
+        self.assertEqual(report["provider_retries"][0]["error"], "Codex error: Request blocked.")
+        self.assertEqual([r.get("delay_ms") for r in report["provider_retries"]], [2000, 4000, None])
+
+    def test_retry_exhausted_keeps_error(self):
+        report = self.retry_events("blocked", "retry", "blocked", "retry", "blocked", "retry",
+                                   "blocked", "gave_up")
+        self.assertEqual(report["error"], "Codex error: Request blocked.")
+        self.assertFalse(report["provider_retries"][-1]["success"])
+
+    def test_error_after_successful_retry_is_kept(self):
+        report = self.retry_events("blocked", "retry", "ok", "retried", "other")
+        self.assertEqual(report["error"], "Codex error: something else.")
+        report = self.retry_events("blocked", "retry", "other", "gave_up")
+        self.assertEqual(report["error"], "Codex error: something else.")
+        self.assertEqual(self.retry_events("other")["error"], "Codex error: something else.")
+
+    def test_claude_retry_events(self):
+        self.spec["adapter"] = "claude"
+        report = dict(messages=[], child=True, provider_retries=[])
+        adapters.capture(dict(type="system", subtype="api_retry", attempt=1, max_retries=3,
+                              retry_delay_ms=540, error_status=529, error="overloaded"), self.cfg, report)
+        self.assertEqual(report["provider_retries"][0]["max_attempts"], 3)
+        self.assertEqual(report["provider_retries"][0]["error"], "529 overloaded")
+
+    def test_pi_agent_dir(self):
+        dest = Path(tempfile.mkdtemp(dir=self.out.parent))
+        settings = adapters.pi_agent_dir(self.cfg, dest)
+        self.assertEqual(settings, dict(transport="sse", retry=dict(
+            enabled=True, maxRetries=3, baseDelayMs=2000, provider=dict(timeoutMs=5, maxRetries=0))))
+        self.assertEqual(read(dest / "settings.json"), settings)
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), ["auth.json", "settings.json"])
+        self.assertEqual((dest / "auth.json").readlink(), self.agent / "auth.json")
+
+    def test_pi_run_uses_private_agent_dir(self):
+        dump(self.out / "config.json", self.cfg)
+        script = ("import json, os, pathlib, sys; d = pathlib.Path(os.environ['PI_CODING_AGENT_DIR']);"
+                  "pathlib.Path(sys.argv[1]).write_text(json.dumps([str(d), sorted(p.name for p in d.iterdir()),"
+                  " json.loads((d / 'settings.json').read_text())]))")
+        seen = self.out.parent / "seen.json"
+        with patch.object(adapters, "command", return_value=[sys.executable, "-c", script, str(seen)]):
+            result = adapters.harness(self.out, "public", self.cfg["deadline"])
+        agent, names, settings = json.loads(seen.read_text())
+        self.assertEqual(names, ["auth.json", "settings.json"])
+        self.assertEqual(settings, result["pi_settings"])
+        self.assertFalse(Path(agent).exists())
+        self.assertFalse(Path(agent).is_relative_to(self.out))
+        self.assertFalse(any(p.name == "auth.json" for p in self.out.rglob("*")))
 
     def test_wrong_response_halts(self):
         dump(self.out / "config.json", self.cfg)

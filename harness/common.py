@@ -57,7 +57,7 @@ def load_config(path):
     cfg = read(path)
     required = {"models", "order", "smoke_case", "duration", "archive_seconds", "children",
                 "depth", "preflight_seconds", "stop", "token_policy", "image", "resources",
-                "machines", "sample_seconds", "gpu", "tool_info"}
+                "machines", "sample_seconds", "gpu", "tool_info", "provider_retry"}
     if not isinstance(cfg, dict):
         raise ValueError("expected a batch object")
     if cfg.keys() != required:
@@ -66,6 +66,11 @@ def load_config(path):
         minimum = 0 if field in ("depth", "children") else 1
         if type(cfg[field]) is not int or cfg[field] < minimum:
             raise ValueError(f"invalid {field}")
+    retry = cfg["provider_retry"]
+    if (not isinstance(retry, dict) or retry.keys() != {"max_retries", "base_delay_ms"}
+            or type(retry["max_retries"]) is not int or retry["max_retries"] < 0
+            or type(retry["base_delay_ms"]) is not int or retry["base_delay_ms"] < 1):
+        raise ValueError("invalid provider_retry")
     if cfg["stop"] != "autonomous" or cfg["token_policy"] != "native":
         raise ValueError("unsupported stop or token policy")
     if not isinstance(cfg["image"], dict):

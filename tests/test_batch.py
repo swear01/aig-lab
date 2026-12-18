@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import Future
 from pathlib import Path
 import tempfile
@@ -18,13 +19,24 @@ class BatchTest(unittest.TestCase):
 
     def test_config_fails_closed(self):
         for key, value in [("resources", "configs/resources/smoke.json"), ("gpu", True),
-                           ("order", []), ("duration", 0), ("children", -1)]:
+                           ("order", []), ("duration", 0), ("children", -1),
+                           ("provider_retry", None), ("provider_retry", dict(max_retries=3)),
+                           ("provider_retry", dict(max_retries=-1, base_delay_ms=2000)),
+                           ("provider_retry", dict(max_retries=3, base_delay_ms=2.5))]:
             with self.subTest(key=key), patch("harness.common.read", return_value={**self.cfg, key: value}):
                 with self.assertRaises(ValueError):
                     load_config(self.config)
         self.cfg["models"][next(iter(self.cfg["models"]))]["model"] = "FABLE"
         with patch("harness.common.read", return_value=self.cfg), self.assertRaises(ValueError):
             load_config(self.config)
+
+    def test_provider_retry_required(self):
+        cfg = {k: v for k, v in self.cfg.items() if k != "provider_retry"}
+        with patch("harness.common.read", return_value=cfg), self.assertRaises(ValueError):
+            load_config(self.config)
+        retries = {json.dumps(read(path)["provider_retry"], sort_keys=True)
+                   for path in (ROOT / "configs/batches").glob("*.json")}
+        self.assertEqual(len(retries), 1)
 
     def test_model_id_types(self):
         model = next(iter(self.cfg["models"].values()))

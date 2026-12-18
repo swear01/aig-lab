@@ -15,6 +15,13 @@ from harness.common import dump
 
 
 HERE = Path(__file__).resolve().parent
+# pi reads these from its agent directory. They are linked, never copied, so credentials stay
+# where they are and token refreshes write through to the original file.
+PI_AGENT_FILES = ("auth.json", "models.json")
+# Transport settings carried over from the operator's pi settings; everything else is replaced.
+PI_CARRIED_SETTINGS = ("transport", "httpIdleTimeoutMs")
+# pi treats a Codex "Request blocked." as final; harness/pi.ts marks it retryable with this suffix.
+PI_RETRY_MARK = " [aig-lab: provider temporarily unavailable]"
 
 
 def tool_names(cfg, child):
@@ -67,6 +74,27 @@ def command(cfg, out, child=False):
     ]
 
 
+def pi_agent_dir(cfg, dest, source=None):
+    """Fill dest with run-specific pi settings and links to the files pi needs; return the settings."""
+    source = Path(source or os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
+    policy = cfg["provider_retry"]
+    base = read_json(source / "settings.json")
+    provider = {k: v for k, v in base.get("retry", {}).get("provider", {}).items() if k == "timeoutMs"}
+    settings = {k: base[k] for k in PI_CARRIED_SETTINGS if k in base}
+    # Provider-level retries are invisible in the event stream, so every retry is an agent retry.
+    settings["retry"] = dict(enabled=True, maxRetries=policy["max_retries"],
+                             baseDelayMs=policy["base_delay_ms"], provider=dict(provider, maxRetries=0))
+    for name in PI_AGENT_FILES:
+        if (source / name).exists():
+            (dest / name).symlink_to(source / name)
+    (dest / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    return settings
+
+
+def read_json(path):
+    return json.loads(path.read_bytes()) if path.exists() else {}
+
+
 def capture(obj, cfg, report):
     spec = cfg["model"]
     allowed = spec["allowed_responses"]
@@ -94,6 +122,12 @@ def capture(obj, cfg, report):
                           is_error=obj.get("is_error"), denials=len(obj.get("permission_denials", [])))
             if set(report["modelUsage"]) - set(allowed):
                 raise RuntimeError("unexpected model usage")
+        elif kind == "system" and obj.get("subtype") == "api_retry":
+            # The CLI retries the request itself; a retry that runs out ends in an error result.
+            report["provider_retries"].append(dict(
+                time=time.time(), event="start", attempt=obj.get("attempt"),
+                max_attempts=obj.get("max_retries"), delay_ms=obj.get("retry_delay_ms"),
+                error=f"{obj.get('error_status')} {obj.get('error')}"[:350]))
         elif kind == "rate_limit_event":
             limit = obj.get("rate_limit_info", {})
             keys = ("status", "rateLimitType", "utilization", "isUsingOverage")
@@ -111,7 +145,21 @@ def capture(obj, cfg, report):
                                        thinkingLevel=msg.get("thinkingLevel")))
         report["text"] = "".join(c["text"] for c in msg.get("content", []) if c["type"] == "text")
         if msg.get("errorMessage"):
-            report["error"] = msg["errorMessage"][:350]
+            report["error"] = msg["errorMessage"].removesuffix(PI_RETRY_MARK)[:350]
+    elif kind == "auto_retry_start":
+        # pi retries the failed request in the same session; the error it retries is the last one.
+        report["retrying"] = report.get("error")
+        report["provider_retries"].append(dict(
+            time=time.time(), event="start", attempt=obj["attempt"], max_attempts=obj["maxAttempts"],
+            delay_ms=obj["delayMs"], error=obj["errorMessage"].removesuffix(PI_RETRY_MARK)[:350]))
+    elif kind == "auto_retry_end":
+        report["provider_retries"].append(dict(
+            time=time.time(), event="end", attempt=obj["attempt"], success=obj["success"],
+            error=(obj.get("finalError") or "").removesuffix(PI_RETRY_MARK)[:350] or None))
+        retried = report.pop("retrying", None)
+        # Only the error that started this retry is cleared, and only once the request succeeded.
+        if obj["success"] and retried is not None and report.get("error") == retried:
+            del report["error"]
     elif kind == "tool_execution_start" and obj["toolName"] not in names:
         raise RuntimeError("unexpected tool")
     elif kind == "message_update" and obj.get("usage"):
@@ -140,11 +188,13 @@ def harness(out, prompt, deadline, child=False):
     path = Path(tempfile.mkdtemp(dir=out, prefix="child-")) if child else out / "root"
     path.mkdir(exist_ok=True)
     env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
+               CLAUDE_CODE_MAX_RETRIES=str(cfg["provider_retry"]["max_retries"]),
                **tools_env(cfg, out, child))
     env.pop("ANTHROPIC_API_KEY", None)
     (path / "prompt.txt").write_text(prompt)
     report = dict(start=time.time(), key=cfg["key"], messages=[], child=child,
-                  requested_effort=cfg["model"]["effort"])
+                  requested_effort=cfg["model"]["effort"], provider_retry=cfg["provider_retry"],
+                  provider_retries=[])
     state = path / "metrics.json"
     dump(state, report)
 
@@ -154,7 +204,14 @@ def harness(out, prompt, deadline, child=False):
     previous = signal.signal(signal.SIGALRM, alarm)
     try:
         run.remaining(deadline)
-        with tempfile.TemporaryDirectory(dir=out.parent.parent) as cwd, (path / "stderr").open("wb") as log:
+        with tempfile.TemporaryDirectory(dir=out.parent.parent) as cwd, \
+                tempfile.TemporaryDirectory(dir=out.parent.parent, prefix="pi-agent-") as agent, \
+                (path / "stderr").open("wb") as log:
+            if cfg["model"]["adapter"] == "pi":
+                report["pi_settings"] = pi_agent_dir(cfg, Path(agent))
+                env["PI_CODING_AGENT_DIR"] = agent
+            else:
+                report["client_env"] = dict(CLAUDE_CODE_MAX_RETRIES=env["CLAUDE_CODE_MAX_RETRIES"])
             with subprocess.Popen(command(cfg, out, child), cwd=cwd, env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=log, start_new_session=not child) as proc:
                 try:

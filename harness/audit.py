@@ -198,6 +198,8 @@ def audit_run(folder, batch, case, truth, alias):
           "model or effort mismatch")
     check(record["timeout"] == batch["duration"] and record["max_parallel_children"] == batch["children"],
           "run limits differ from batch")
+    check(record["provider_retry"] == batch["provider_retry"], "provider retry policy differs from batch")
+    retries = record["provider_retries"]
     identity = batch["identity"]
     check(record["versions"]["image_id"] == identity["daemon_id"] in batch["image"]["daemon_ids"]
           and record["identity"] == identity and all(identity[k] == batch["image"][k]
@@ -238,6 +240,8 @@ def audit_run(folder, batch, case, truth, alias):
                 cpu_interference=record["cpu_interference"],
                 gpu_sampling={k: v for k, v in gpu.items() if k != "samples"},
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
+                provider_retries=sum(r["event"] == "start" for r in retries),
+                provider_retries_failed=sum(r["event"] == "end" and not r["success"] for r in retries),
                 **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),
                 **replayed, **measured)
 
@@ -293,11 +297,15 @@ def csv_value(value):
 def export(out, rows):
     summary = dict(planned=len(rows), verified=sum(r["state"] == "verified" for r in rows),
                    passed=sum(r["state"] == "verified" and r["passed"] for r in rows),
-                   problems={r["label"]: r["error"] for r in rows if r["state"] != "verified"})
+                   problems={r["label"]: r["error"] for r in rows if r["state"] != "verified"},
+                   provider_retries={m: sum(r.get("provider_retries", 0) for r in rows if r["model"] == m)
+                                     for m in dict.fromkeys(r["model"] for r in rows)})
     lines = [
         "# E0 開發紀錄",
         "",
         f"已核對 {summary['verified']} / {summary['planned']} 組，達標 {summary['passed']} 組。",
+        "供應端請求重試（不計入模型結果，也不算基礎設施錯誤）："
+        + "，".join(f"{m} {n} 次" for m, n in summary["provider_retries"].items()) + "。",
         "",
         "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 |",
         "|---|---|---|---:|---:|---:|---:|---:|---|",

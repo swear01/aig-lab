@@ -103,7 +103,8 @@ def solve(out, batch, key, case, cpuset, truth, report):
             run.checked([*docker, "start", name], run.remaining(deadline))
             report["cgroup_start"] = slots.measure(docker, name, deadline, profile, cpuset)
             dump(out / "config.json", dict(deadline=deadline, key=key, model=batch["models"][key],
-                 children=batch["children"], tool_info=batch["tool_info"], case=spec,
+                 children=batch["children"], tool_info=batch["tool_info"],
+                 provider_retry=batch["provider_retry"], case=spec,
                  truth=str(truth), docker=docker, name=name))
             with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"]):
                 metrics = adapters.harness(out, prompt, deadline)
@@ -128,6 +129,7 @@ def execute(root, key, case, cpuset, truth_dir):
     out.mkdir(mode=0o700)
     report = dict(model=model["model"], requested_effort=model["effort"], case_name=case,
                   timeout=batch["duration"], max_parallel_children=batch["children"],
+                  provider_retry=batch["provider_retry"],
                   host=batch["host"], cpu_model=batch["cpu_model"], cpuset=cpuset,
                   mode="gpu", gpu=batch["gpu"], identity=batch["identity"],
                   versions={}, artifacts={}, snapshot_ok=False, infrastructure_errors=[],
@@ -143,6 +145,14 @@ def execute(root, key, case, cpuset, truth_dir):
         except Exception as error:
             report.update(timing=None, inference=None)
             report["infrastructure_errors"].append(f"timing: {error!r}"[:500])
+    # Client retries of single provider requests: neither model results nor infrastructure errors.
+    try:
+        report["provider_retries"] = [
+            dict(retry, client=path.parent.name)
+            for path in sorted(out.glob("*/metrics.json")) for retry in read(path).get("provider_retries", [])]
+    except Exception as error:
+        report["provider_retries"] = None
+        report["infrastructure_errors"].append(f"provider_retries: {error!r}"[:500])
     if report["infrastructure_errors"]:
         report["stop_class"] = "infrastructure_error"
     dump(out / "run.json", report)

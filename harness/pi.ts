@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+const RETRY_MARK = " [aig-lab: provider temporarily unavailable]";
+
 function invoke(name: string, args: unknown, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const python = process.env.AIG_PYTHON;
@@ -48,6 +50,15 @@ export default function (pi: ExtensionAPI) {
   if (process.env.AIG_CHILD === "0" && fields.length) {
     add("delegate", process.env.AIG_DELEGATE!, "task");
   }
+  // pi does not retry Codex's "Request blocked.", an intermittent provider refusal. Mark exactly
+  // that error retryable; the harness strips the mark again. Every other error is left alone.
+  pi.on("message_end", (event) => {
+    const message = event.message;
+    if (message.role === "assistant" && message.stopReason === "error"
+        && message.errorMessage === "Codex error: Request blocked.") {
+      return { message: { ...message, errorMessage: message.errorMessage + RETRY_MARK } };
+    }
+  });
   pi.on("session_start", () => {
     pi.setActiveTools(names);
     process.stderr.write("AIG_TOOLS=" + JSON.stringify(pi.getActiveTools()) + "\n");
