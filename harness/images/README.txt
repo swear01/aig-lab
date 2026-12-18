@@ -94,8 +94,9 @@ The log shows the best And and Lev so far. The output file appears when the
 search ends. Measure it with abc -c "read_aiger /work/best1.aig; print_stats".
 
 For shared CUDA, write commands to a file and run aig -f flow.txt.
-The help command lists every command and named flow, and help NAME
-shows the options of one command or the steps of one flow. Commands are
+aig help lists every command and named flow, and aig help NAME shows
+the options of one command or the steps of one flow; help and help NAME
+do the same inside a script. Commands are
 read, write, stats, balance (b), rewrite, refactor, dcrefactor, resub,
 resyn2rs, cover, fraig, rewire, run, and checkpoint, restore, discard,
 checkpoints. Named flows are kick3, qualrs, depthrs, cleanrs and polish.

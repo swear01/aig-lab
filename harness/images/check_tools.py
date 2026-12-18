@@ -38,6 +38,20 @@ def gpu_commands(prefix):
     script = Path(f"{prefix}-commands.txt")
     script.write_text("\n".join(lines) + "\n")
     command("aig", "-f", str(script))
+    direct = subprocess.run(["aig", "help"], capture_output=True, check=True)
+    if direct.stdout != listing.stdout:
+        raise RuntimeError("aig help should print the same listing as help in a script")
+    for name in ("kick3", "rewrite"):
+        script_help = subprocess.run(["aig", "-f", "/dev/stdin"], input=f"help {name}\n".encode(),
+                                     capture_output=True, check=True)
+        if subprocess.run(["aig", "help", name], capture_output=True, check=True).stdout != script_help.stdout:
+            raise RuntimeError(f"aig help {name} should match help {name} in a script")
+    bad = subprocess.run(["aig", "help", "rewrite_pair"], capture_output=True)
+    if bad.returncode == 0 or b"unknown command 'rewrite_pair'" not in bad.stdout + bad.stderr:
+        raise RuntimeError("aig help rewrite_pair should fail as an unknown command")
+    if b"aig help" not in subprocess.run(["aig", "--help"], capture_output=True, check=True).stdout:
+        raise RuntimeError("aig --help should point to aig help")
+    print("OK aig help [NAME]", file=sys.stderr, flush=True)
     unknown = subprocess.run(["aig", "-f", "/dev/stdin"], input=b"rewrite_pair\n", capture_output=True)
     if unknown.returncode == 0 or b"unknown command 'rewrite_pair'" not in unknown.stdout:
         raise RuntimeError("rewrite_pair should be an unknown command")
