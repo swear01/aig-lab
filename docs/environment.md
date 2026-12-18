@@ -109,6 +109,16 @@ flowchart LR
 - `tool_seconds` 分列 `run_python`、`submit`、`delegate`，`tool_total_seconds` 為三者總和。中斷呼叫算至本組結束。委派可涵蓋助手的 API 和工具時間，累計秒數可能超過實際經過時間。
 - `wall_seconds` 將經過時間拆成互不重疊的工具、模型等待與其餘開銷。工具區間取聯集，委派內的工作歸入工具。Pi 按主模型請求區間扣除重疊，只有總數時標為估算。無法拆分的部分保留空值。依據見 `wall_basis`。
 - `served_models` 彙整主模型與助手訊息中的 `model`，排除缺值與 `<synthetic>`，再合併 Pi 的 `responseModel` 和 Claude 的 `modelUsage` 中的模型名稱並去重。Pi 即使沒有回傳 `responseModel`，仍可從訊息取得模型名稱。
+- **供應端重試**　依[協定](./protocol.md#獨立判定)，重試政策取自批次設定的 `provider_retry`（`max_retries`、`base_delay_ms`），寫入 `batch.json` 與每組 `run.json`。
+  - Pi 每次執行使用專用的暫存 agent 目錄（`PI_CODING_AGENT_DIR`），位置在輸出目錄之外，結束後刪除。目錄內的 `settings.json` 由 harness 產生：重試取自批次設定，provider 層重試設為 0，讓每次重試都出現在事件串流。`transport`、`httpIdleTimeoutMs` 與 provider 逾時沿用操作者的 Pi 設定。產生的設定存入各 client 的 `metrics.json`（`pi_settings`）。
+  - `auth.json`、`models.json` 以符號連結指向原檔，不複製，所以憑證不會進入輸出目錄，權杖更新也會寫回原檔。
+  - Pi 不會重試 Codex 的 `Request blocked.`。`harness/pi.ts` 只在錯誤字串完全相同時加上可重試標記，harness 記錄時會去掉這個標記。
+  - `capture()` 收 `auto_retry_start`/`auto_retry_end`。只有同一請求在 `auto_retry_end` 成功後，才清除觸發這次重試的錯誤。
+  - Claude Code 以 `CLAUDE_CODE_MAX_RETRIES` 設定上限，重試間隔由 CLI 自行決定，不受 `base_delay_ms` 控制。harness 記錄它的 `system`/`api_retry` 事件。
+  - `run.json` 的 `provider_retries` 彙整主模型與助手的重試事件。Claude 的重試在下一則回應時記為成功，在錯誤結果時記為用盡。
+  - 稽核摘要按模型列出重試成功、重試用盡的請求數與重試次數。未通過稽核的組（例如重試用盡而判為基礎設施錯誤）也計入。
+  - `harness.compare` 只配對 `provider_retry` 相同的兩組，不同或缺值時判為 `environment_mismatch`。
+- **E0 開發批次的重試**　加入 `provider_retry` 前的 E0 開發批次，Pi 讀的是主機上的全域 Pi 設定，實際啟用 agent 層與 provider 層各 6 次重試，但沒有記錄在批次或 `run.json`。provider 層重試不會出現在事件串流。Pi 的 agent 層不會重試 Codex 的 `Request blocked.`，所以這類錯誤照常判為基礎設施錯誤。之後的批次改用上述設定。
 - Claude Code 以 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` 執行，關閉在背景以小模型產生 session 標題的請求（見 [Claude Code 環境變數](https://code.claude.com/docs/en/env-vars)）。這個請求會讓 Haiku 出現在 `modelUsage`，被 `allowed_responses` 檢查判為基礎設施錯誤；請求是否在結果事件前完成並不固定，所以只會偶發。`modelUsage` 的檢查維持不變。
 - `response_models` 保存回應提供的 `responseModel`，`provider_efforts` 僅列上游明報的強度。模型字串未必能識別實際路由，請求的強度也無法證明上游已採用。推理 token 數見 `reasoning_tokens`，完整性見 `reasoning_status`。
 

@@ -102,6 +102,7 @@ class TimingTests(unittest.TestCase):
 
     def execute_with_metrics(self, data):
         batch = dict(models={"test": self.spec}, duration=10, children=0, host="fixture",
+                     provider_retry=dict(max_retries=3, base_delay_ms=2000),
                      cpu_model="fixture", gpu="shared", identity={})
         dump(self.out / "batch.json", batch)
 

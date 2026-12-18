@@ -26,6 +26,10 @@
   "depth": 64,
   "stop": "autonomous",
   "token_policy": "native",
+  "provider_retry": {
+    "max_retries": 3,
+    "base_delay_ms": 2000
+  },
   "order": [
     "ex258",
     "ex245",

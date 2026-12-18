@@ -198,6 +198,7 @@ def audit_run(folder, batch, case, truth, alias):
           "model or effort mismatch")
     check(record["timeout"] == batch["duration"] and record["max_parallel_children"] == batch["children"],
           "run limits differ from batch")
+    check(record["provider_retry"] == batch["provider_retry"], "provider retry policy differs from batch")
     identity = batch["identity"]
     check(record["versions"]["image_id"] == identity["daemon_id"] in batch["image"]["daemon_ids"]
           and record["identity"] == identity and all(identity[k] == batch["image"][k]
@@ -242,6 +243,24 @@ def audit_run(folder, batch, case, truth, alias):
                 **replayed, **measured)
 
 
+def retry_counts(folder):
+    """Count provider retries for any run with a record, including rejected ones."""
+    try:
+        retries = read(folder / "run.json")["provider_retries"] or []
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    ends = [r for r in retries if r["event"] == "end"]
+    # A request whose retries never ended (the run stopped mid-retry) did not succeed. Each client
+    # retries on its own and driver.collect concatenates them, so track the pending one per client.
+    pending = {}
+    for r in retries:
+        pending[r.get("client")] = r["event"] == "start"
+    open_requests = sum(pending.values())
+    return dict(provider_retry_attempts=sum(r["event"] == "start" for r in retries),
+                provider_retry_recovered=sum(bool(r["success"]) for r in ends),
+                provider_retry_exhausted=sum(not r["success"] for r in ends) + open_requests)
+
+
 def smoke_evidence(row):
     """A model can time out or fail to solve, but we must observe actual tool execution."""
     check(row["served"], "smoke lacks a confirmed model response")
@@ -268,7 +287,8 @@ def audit(out, truth_dir):
         for alias, model in batch["models"].items():
             label = run_label(batch, alias, case_id)
             check(Path(label).name == label, "invalid run label")
-            row = dict(label=label, case=case_id, model=model["model"], effort=model["effort"])
+            row = dict(label=label, case=case_id, model=model["model"], effort=model["effort"],
+                       **retry_counts(out / label))
             try:
                 row.update(audit_run(out / label, batch, case, truth, alias))
                 if batch.get("mode") == "smoke":
@@ -293,11 +313,21 @@ def csv_value(value):
 def export(out, rows):
     summary = dict(planned=len(rows), verified=sum(r["state"] == "verified" for r in rows),
                    passed=sum(r["state"] == "verified" and r["passed"] for r in rows),
-                   problems={r["label"]: r["error"] for r in rows if r["state"] != "verified"})
+                   problems={r["label"]: r["error"] for r in rows if r["state"] != "verified"},
+                   provider_retries={m: {k: sum(r.get("provider_retry_" + k, 0) for r in rows if r["model"] == m)
+                                         for k in ("recovered", "exhausted", "attempts")}
+                                     for m in dict.fromkeys(r["model"] for r in rows)})
     lines = [
         "# E0 開發紀錄",
         "",
         f"已核對 {summary['verified']} / {summary['planned']} 組，達標 {summary['passed']} 組。",
+        "",
+        "供應端請求重試（含未通過稽核的組；不計入模型結果，用盡者已列為基礎設施錯誤）：",
+        "",
+        "| 模型 | 重試成功的請求 | 重試用盡的請求 | 重試次數 |",
+        "|---|---:|---:|---:|",
+        *(f"| {m} | {n['recovered']} | {n['exhausted']} | {n['attempts']} |"
+          for m, n in summary["provider_retries"].items()),
         "",
         "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 |",
         "|---|---|---|---:|---:|---:|---:|---:|---|",

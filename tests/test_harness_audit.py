@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from bench import resources, run
 from bench.verify import verify
@@ -37,6 +38,7 @@ class AuditTests(unittest.TestCase):
         profile, raw = resources.load(run.ROOT / config)
         slot = "0"
         batch = dict(models={"fixture": model}, children=0, order=["taskID"], depth=task["depth"],
+                     provider_retry=dict(max_retries=3, base_delay_ms=2000),
                      duration=5, resources=config, image=dict(daemon_ids=["fixture"], layers=[], config_digest="fixture"),
                      identity=dict(daemon_id="fixture", layers=[], config_digest="fixture"),
                      host="test", cpu_model="test", gpu="shared", cpusets=[slot],
@@ -62,7 +64,8 @@ class AuditTests(unittest.TestCase):
                            gpu="shared", gpu_sampling=dict(count=1, samples=[{}]),
                            cpu_interference=dict(capacity_seconds=1), model="dummy", case_name="taskID", case=task, stop_class="auto",
                            infrastructure_errors=[], cgroup=cgroup, cgroup_start=cgroup.copy(),
-                           requested_effort="test",
+                           requested_effort="test", provider_retry=batch["provider_retry"],
+                           provider_retries=[],
                            versions={"image_id": batch["identity"]["daemon_id"]}, timeout=batch["duration"],
                            start=1, elapsed=3, truth_sha256=run.digest(truth), snapshot_ok=False,
                            batch_sha256=run.digest((out / "batch.json").read_bytes()),
@@ -102,6 +105,30 @@ class AuditTests(unittest.TestCase):
         self.assertIn("pids.events", self.replay()["error"])
         self.record["infrastructure_errors"] = ["exec failed"]
         self.assertIn("exec failed", self.replay()["error"])
+
+    def test_retries_counted_for_rejected_runs(self):
+        start = dict(event="start", attempt=1)
+        self.record["provider_retries"] = [start, dict(event="end", success=True),
+                                           start, dict(start, attempt=2), dict(event="end", success=False)]
+        self.record["infrastructure_errors"] = ["model client failed"]
+        row = self.replay()
+        self.assertEqual(row["state"], "invalid")
+        self.assertEqual((row["provider_retry_recovered"], row["provider_retry_exhausted"],
+                          row["provider_retry_attempts"]), (1, 1, 3))
+        with patch("builtins.print"):
+            audit.export(self.out, [row])
+        self.assertEqual(read(self.out / "summary.json")["provider_retries"],
+                         {"dummy": dict(recovered=1, exhausted=1, attempts=3)})
+        self.assertIn("| dummy | 1 | 1 | 3 |", (self.out / "summary.md").read_text())
+        # A run that stopped while a retry was pending did not recover, whatever other clients did.
+        self.record["provider_retries"] = [start]
+        self.assertEqual(self.replay()["provider_retry_exhausted"], 1)
+        helper, root = dict(start, client="child-1"), dict(start, client="root")
+        self.record["provider_retries"] = [helper, root, dict(event="end", success=True, client="root")]
+        row = self.replay()
+        self.assertEqual((row["provider_retry_recovered"], row["provider_retry_exhausted"]), (1, 1))
+        self.record["provider_retries"] = [helper, root]
+        self.assertEqual(self.replay()["provider_retry_exhausted"], 2)
 
     def test_usage(self):
         agent = read(self.folder / "root/metrics.json")

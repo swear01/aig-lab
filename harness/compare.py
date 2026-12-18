@@ -29,7 +29,8 @@ def index(root):
             raise ValueError(f"usage and run disagree: {label}")
         row.update(host=run.get("host"), mode=run.get("mode"), profile=run["resources"]["sha256"],
                    image=run["versions"]["image_id"], truth=run["truth_sha256"],
-                   timeout=run["timeout"], children=run["max_parallel_children"])
+                   timeout=run["timeout"], children=run["max_parallel_children"],
+                   provider_retry=run.get("provider_retry"))
     return rows
 
 
@@ -44,7 +45,8 @@ def compare(case, model, a, b):
     if a["effort"] == b["effort"]:
         pair["state"] = "same_effort"
         return pair
-    required = ("host", "mode", "profile", "image", "prompt_sha256", "truth", "timeout", "served")
+    required = ("host", "mode", "profile", "image", "prompt_sha256", "truth", "timeout", "served",
+                "provider_retry")
     if (any(not a.get(k) or a[k] != b.get(k) for k in required) or a["children"] != b["children"]
             or a["mode"] not in ("cpu", "gpu")):
         pair["state"] = "environment_mismatch"
