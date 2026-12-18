@@ -48,6 +48,8 @@ fetch cadical arminbiere/cadical refs/tags/rel-3.1.0 \
     --exclude='*/test' --exclude='*/.github'
 (cd cadical && cmake -P ../aig/cmake/PatchCitten.cmake)
 SOURCES
+COPY abc-rc.patch /opt/src/patches/
+RUN --network=none patch -d abc -p1 < patches/abc-rc.patch
 COPY --chmod=755 rebuild /usr/local/bin/rebuild
 
 FROM sources AS build-abc
@@ -99,7 +101,7 @@ ARG JOBS
 RUN --network=none cd cadical && ./configure && make -j"$JOBS" && install -Dm755 build/cadical /opt/eda/bin/cadical
 
 FROM compile AS solver
-ENV ABC=/opt/eda/bin/abc
+ENV ABC=/opt/eda/bin/abc ABC_RC=/opt/src/abc/abc.rc
 COPY --from=build-cadical /opt/eda/bin/cadical /opt/eda/bin/cadical
 COPY --from=headers /opt/src/lsils /opt/src/lsils
 COPY --from=headers /usr/local/bin/lsils-cxx /usr/local/bin/
