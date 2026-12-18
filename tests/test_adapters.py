@@ -250,9 +250,20 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual(marker.exists(), smoke)
                 event = read(sorted(self.out.glob("call-*/result.json"))[-1])
                 self.assertEqual(event.get("memory_exhausted"), None if smoke else True)
-        # A container that is gone is still an infrastructure failure.
         self.cfg["smoke"] = False
         (self.out / "infra_error").unlink()
+        # Killed without a diagnostic: marked only when this call died by SIGKILL.
+        quiet = "import sys; print('solver started', file=sys.stderr); sys.exit({})"
+        for code, marked in [(137, True), (1, None)]:
+            with self.subTest(code=code):
+                self.cfg["docker"] = [sys.executable, "-c", quiet.format(code)]
+                state = dict(Running=True, Error="", OOMKilled=True)
+                with patch.object(bridge.run, "container_state", return_value=state):
+                    self.assertEqual(bridge.dispatch(self.out, self.cfg, payload, child=False)["status"],
+                                     "solver_failed")
+                event = read(sorted(self.out.glob("call-*/result.json"))[-1])
+                self.assertEqual(event.get("memory_exhausted"), marked)
+        # A container that is gone is still an infrastructure failure.
         with patch.object(bridge.run, "container_state", return_value=dict(Running=False, Error="", OOMKilled=True)):
             self.assertEqual(bridge.dispatch(self.out, self.cfg, payload, child=False)["status"], "infrastructure_error")
 

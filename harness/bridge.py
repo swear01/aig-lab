@@ -124,6 +124,9 @@ def execute(cfg, folder, event):
             # A solver killed for memory is a model result outside the smoke; a dead container is not.
             if state["Error"] or not state["Running"] or (state["OOMKilled"] and cfg["smoke"]):
                 raise RuntimeError("container failed")
+            # Docker keeps OOMKilled set after the first kill, so require this call to have died by SIGKILL.
+            if state["OOMKilled"] and proc.returncode in (137, -9):
+                event["memory_exhausted"] = True
         stdout = (folder / "stdout").read_bytes()
         feedback.update(stdout=stdout[:10000].decode(errors="replace"),
                         exit_code=proc.returncode)
