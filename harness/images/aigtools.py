@@ -225,6 +225,12 @@ class Aig:
                       counterexample=failure)
         if failure is not None:
             result.update(expected=function(failure), got=self.value(failure))
+        limit = json.loads((Path(task) / "case.json").read_text()).get("depth")
+        if limit is not None and self.depth > limit:
+            result.update(depth_limit=limit, hint=(
+                f"depth {self.depth} is over the limit {limit}; --max-depth below the current "
+                f"depth is an error, so in aig first run rewrite -d --rounds 0, then "
+                f"kick3 --max-depth {limit} (see /opt/eda/README.txt)"))
         return result
 
     def write(self, path):

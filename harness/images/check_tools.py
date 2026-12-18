@@ -106,7 +106,7 @@ def check_recipes():
         equivalent("in.aig", "out.aig")
         print("RECIPE", line, file=sys.stderr, flush=True)
     blocks = recipe_blocks(text)
-    if set(blocks) != {"start", "check"}:
+    if set(blocks) != {"start", "check", "depth"}:
         raise RuntimeError("README background recipes not found")
     Path("start.py").write_text(blocks["start"])
     Path("check.py").write_text(blocks["check"])
@@ -124,7 +124,41 @@ def check_recipes():
         if any(word in log for word in ABC_ERRORS) or "and =" not in log:
             raise RuntimeError("background recipe log:\n" + log[-2000:])
         equivalent("in.aig", f"best{seed}.aig")
+    check_depth_recipe(blocks["depth"])
     print("RECIPES OK", file=sys.stderr, flush=True)
+
+
+def check_depth_recipe(flow):
+    """Bring a 48-level ripple-carry adder under the depth limit of 24 with the README flow."""
+    Path("deep.v").write_text(
+        "module top(input [23:0] a, input [23:0] b, output [24:0] y); wire [24:0] c;"
+        " assign c[0] = 1'b0; genvar i; for (i = 0; i < 24; i = i + 1) begin : fa"
+        " assign y[i] = a[i] ^ b[i] ^ c[i];"
+        " assign c[i+1] = (a[i] & b[i]) | (c[i] & (a[i] ^ b[i])); end"
+        " assign y[24] = c[24]; endmodule")
+    command("yosys", "-q", "-p", "read_verilog deep.v; synth -top top; aigmap; write_aiger /work/deep.aig")
+    if abc_stats("/work/deep.aig")[1] <= 24:
+        raise RuntimeError("the depth recipe fixture is not over the limit")
+    rejected = subprocess.run(["aig", "-f", "/dev/stdin"], capture_output=True, text=True,
+                              input="read /work/deep.aig\nkick3 --max-depth 24\n")
+    if rejected.returncode == 0 or "is below the current depth" not in rejected.stdout + rejected.stderr:
+        raise RuntimeError("README.txt says --max-depth below the current depth fails")
+    Path("depth.txt").write_text(flow)
+    command("aig", "-f", "depth.txt")
+    ands, depth = abc_stats("/work/fixed.aig")
+    if depth > 24:
+        raise RuntimeError(f"the depth recipe left depth {depth}")
+    equivalent("/work/deep.aig", "/work/fixed.aig")
+    print("DEPTH RECIPE", ands, depth, file=sys.stderr, flush=True)
+
+
+def abc_stats(path):
+    """Return the ANDs and levels ABC reports; the fixture has too many inputs for aigtools."""
+    out = subprocess.run(["abc", "-c", f"read_aiger {path}; print_stats"], capture_output=True, text=True).stdout
+    found = re.search(r"and =\s*(\d+)\s+lev =\s*(\d+)", out)
+    if not found:
+        raise RuntimeError("ABC could not measure " + path + "\n" + out[-1000:])
+    return int(found[1]), int(found[2])
 
 
 Path("test.v").write_text("module top(input a, input b, output y); assign y = a & b; endmodule")
@@ -141,6 +175,10 @@ graph.outputs[0] ^= 1
 wrong = graph.check()
 if wrong["equivalent"] or wrong["counterexample"] is None:
     raise RuntimeError("aigtools missed an inverted output")
+deeper = aigtools.Aig([1, 2], [8], {3: (2, 4), 4: (6, 4)})
+over = deeper.check()
+if not over["equivalent"] or over.get("depth_limit") != 1 or "kick3 --max-depth 1" not in over["hint"]:
+    raise RuntimeError("aigtools should hint at the depth recipe over the limit")
 for name in ("aigtools.aag", "aigtools.aig"):
     graph.outputs[0] ^= 1
     graph.write(name)
