@@ -15,6 +15,8 @@
 
 [e1-explore.json](../configs/batches/e1-explore.json) 與 e0-dev.json 只差主機（`AIG_HOST_1` 指第二台）與映像 digest。目的是在最新合併的 E1 環境上找下一批改進，不做正式量測。其他專案或建置佔用同機時，外部 CPU 干擾會讓耗時偏高，結果僅供開發。每次 main 合併新的 E1 項目，重建映像並更新 `image` 欄位。
 
+[e0-dev-flash.json](../configs/batches/e0-dev-flash.json) 與 e0-dev.json 只差模型：只含 DeepSeek Flash（pi 串流，`opencode-go` provider）。Flash 自成一條進度線，在槽位空檔插入，可以落後；opus 與 luna 不等它。Flash 的某一輪跑完後照常 audit，並和 opus、luna 同版本的結果配對。Flash 的 E0 與 E1 兩臂須在同一台主機上跑。
+
 ## 試跑與核對
 
 指定新的私有目錄。以下命令會使用模型額度，僅在獲准後執行。

@@ -1,6 +1,6 @@
 # E0 原始碼映像
 
-[多階段 Dockerfile](../harness/images/Dockerfile) 固定 Linux amd64 的 CUDA 開發映像 digest。ABC、Yosys、GPU aig 及 CaDiCaL 由原始碼建置。下載階段核對 SHA-256，編譯階段停用網路。最終映像包含編譯來源與標頭，另從建置階段複製工具和 Python 模組。來源除了下表列出的修補之外，與上游相同。建置上下文由 [allowlist](../harness/images/.dockerignore) 限定。
+[多階段 Dockerfile](../harness/images/Dockerfile) 固定 Linux amd64 的 CUDA 開發映像 digest。ABC、Yosys、GPU aig 及 CaDiCaL 由原始碼建置。下載階段核對 SHA-256，編譯階段停用網路。最終映像包含編譯來源與標頭，另從建置階段複製工具和 Python 模組。ABC 與 GPU aig 取自 swear01 對應 repo 的 `aig-lab` 分支，其餘來源與上游相同。工具原始碼的修改一律提交到該工具的 `aig-lab` 分支，本 repo 不放修補檔；其他上游工具只在確實需要修改時才建立分支。建置上下文由 [allowlist](../harness/images/.dockerignore) 限定。
 
 ## 建置與分發
 
@@ -18,8 +18,8 @@ Ubuntu 套件以建置當下套件庫解析，版本列於映像內 `/opt/eda/pa
 
 | 項目 | 提供範圍 |
 |---|---|
-| ABC、Yosys | Yosys 及對應的 ABC、cxxopts gitlink 版本，含建置所需原始碼。Yosys 透過 `ABC` 指定外部執行檔絕對路徑。ABC 套用 [`abc-rc.patch`](../harness/images/abc-rc.patch)（E1）：家目錄和目前目錄都沒有啟動檔時，改讀 `ABC_RC` 指定的檔案。映像把 `ABC_RC` 設為 `/opt/src/abc/abc.rc`，所以 `resyn2`、`compress2rs` 等別名可以直接使用；`abc -s` 仍會略過所有啟動檔，所以加 `-s` 時別名不可用，要寫全名。修補檔另存於 `/opt/src/patches/`。 |
-| GPU aig、explorer | 固定 swear01/AIG commit，含 CUDA 引擎、CLI、CLI11、CaDiCaL 及 `aigdriver`、`objective`。不帶研究資料、歷史搜尋腳本與題解。使用專案的 `AIG_ALLOW_OTHER_COMPILER` 選項搭配系統 GCC 15 和 CUDA 13.5。CLI 套用 [`aig-cli.patch`](../harness/images/aig-cli.patch)（E1）：新增 `help`，列出全部指令與具名流程，`help NAME` 顯示單一指令的選項，命令列 `aig help [NAME]` 行為相同；移除未實作的 `rewrite_pair`。修補檔另存於 `/opt/src/patches/`。 |
+| ABC、Yosys | Yosys 及對應的 ABC、cxxopts gitlink 版本，含建置所需原始碼。Yosys 透過 `ABC` 指定外部執行檔絕對路徑。ABC 取自 [swear01/abc](https://github.com/swear01/abc) 的 `aig-lab` 分支（以 YosysHQ/abc 固定 commit 為底，E1）：家目錄和目前目錄都沒有啟動檔時，改讀 `ABC_RC` 指定的檔案。映像把 `ABC_RC` 設為 `/opt/src/abc/abc.rc`，所以 `resyn2`、`compress2rs` 等別名可以直接使用；`abc -s` 仍會略過所有啟動檔，所以加 `-s` 時別名不可用，要寫全名。 |
+| GPU aig、explorer | 固定 swear01/AIG `aig-lab` 分支的 commit，含 CUDA 引擎、CLI、CLI11、CaDiCaL 及 `aigdriver`、`objective`。不帶研究資料、歷史搜尋腳本與題解。使用專案的 `AIG_ALLOW_OTHER_COMPILER` 選項搭配系統 GCC 15 和 CUDA 13.5。該分支（E1）在 CLI 新增 `help`，列出全部指令與具名流程，`help NAME` 顯示單一指令的選項，命令列 `aig help [NAME]` 行為相同；移除未實作的 `rewrite_pair`。 |
 | mockturtle、kitty、lorina、bill、percy | 固定 mockturtle v0.3 內附的一組相容標頭與支援庫。用 C++17 建圖並連結 SAT 範例。未啟用可選的 nauty 及所有替代 SAT 後端。 |
 | Python、NumPy、pybind11 | 提供 Python 開發標頭及可重編的 `lab_aig.Graph`，可建圖、查閘數和寫出 AIGER。尚未涵蓋完整 LSILS API。E1 加入純 Python 的 [`aigtools`](../harness/images/aigtools.py)：讀入 ASCII 或二進位 AIGER，依驗收器規則計算可達 AND 與深度，逐輸入比對 `/task/function.py`，並寫出只含可達 AND 的圖；深度超過題目上限時，結果另附 `depth_limit` 與提示（先 `rewrite -d --rounds 0` 降深度，再 `kick3 --max-depth L` 在上限內回收 AND；`--max-depth` 低於目前深度會直接報錯）；`python3 -m aigtools --convert in.aag out.aig` 把 ASCII 轉成 ABC 能讀的二進位格式（ABC 讀 ASCII 會失敗，但仍以狀態 0 結束）。結果只供探索，判定仍由主機。E1 另加入 [`taskaig`](../harness/images/taskaig.py)：在全部輸入上執行 `/task/function.py`，把每個輸出的真值表交給 ABC 建出保證等價的起始圖（預設流程 `collapse; muxes; strash; dc2`），回報 AND、深度與深度上限，超過 100,000 AND 時以狀態 1 結束。，產生的圖可用 `aigtools` 核對。 |
 | GCC/G++、CMake、CUDA | 包含編譯器、開發標頭及 Ninja，保留編譯和修改工具所需相依。驅動由主機提供。 |
