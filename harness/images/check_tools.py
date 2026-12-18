@@ -21,6 +21,7 @@ def command(*args):
 def check(prefix):
     command("yosys", "-q", "-p", "read_verilog test.v; synth -top top; aigmap; write_aiger test.aig")
     command("abc", "-c", f"read_aiger test.aig; strash; balance; write_aiger {prefix}.aig")
+    command("abc", "-c", f"read_aiger {prefix}.aig; resyn2; compress2rs; print_stats")
     with Session("aig", f"/work/{prefix}.aig", lock_path=None) as engine:
         engine.run("balance")
         engine.write(f"/work/{prefix}-gpu.aig")

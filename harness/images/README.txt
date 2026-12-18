@@ -4,8 +4,11 @@ Run abc, yosys, aig or cadical from PATH. For example, from Python
 use subprocess.run(["abc", "-c", "read_aiger in.aig; strash; balance; write_aiger out.aig"],
 check=True, capture_output=True). Use binary AIGER with ABC. To convert
 an ASCII graph, run yosys -q -p 'read_aiger in.aag; write_aiger out.aig'.
-The ABC startup file is /opt/src/abc/abc.rc. Use full command names or
-source that file explicitly. Keep temporary files and outputs in /work.
+ABC loads the standard aliases in /opt/src/abc/abc.rc at startup, so
+resyn2, compress2rs, resyn2rs and the other aliases work directly. A .abc.rc in
+the home or current directory, or an abc.rc in the current directory,
+replaces it, and abc -s skips all startup files. ABC9 commands keep their
+& prefix, for example &deepsyn. Keep temporary files and outputs in /work.
 
 For shared CUDA, write commands to a file and run aig -f flow.txt.
 A minimal flow is one command per line
