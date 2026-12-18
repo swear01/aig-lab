@@ -21,7 +21,8 @@ class CompareTests(unittest.TestCase):
                  token_status="complete", served=["fixture"], seconds=1, first_seconds=0.5)])
             dump(root / "run/run.json", dict(case_name="task", model="fixture", requested_effort=effort,
                  host="machine", mode="cpu", resources=dict(sha256="profile"), versions=dict(image_id="image"),
-                 truth_sha256="table", timeout=5, max_parallel_children=0))
+                 truth_sha256="table", timeout=5, max_parallel_children=0,
+                 provider_retry=dict(max_retries=3, base_delay_ms=2000)))
         self.run_path = self.b / "run/run.json"
         self.usage_path = self.b / "usage.json"
 
@@ -48,7 +49,10 @@ class CompareTests(unittest.TestCase):
         run = read(self.run_path)
         for fields in (dict(host="other"), dict(host=None), dict(mode="gpu"), dict(mode=None),
                        dict(resources={"sha256": "other"}), dict(versions={"image_id": "other"}),
-                       dict(truth_sha256="other"), dict(timeout=6), dict(max_parallel_children=1)):
+                       dict(truth_sha256="other"), dict(timeout=6), dict(max_parallel_children=1),
+                       dict(provider_retry=dict(max_retries=2, base_delay_ms=2000)),
+                       dict(provider_retry=dict(max_retries=3, base_delay_ms=1000)),
+                       dict(provider_retry=None)):
             with self.subTest(fields=fields):
                 dump(self.run_path, {**run, **fields})
                 row = self.pair(1)

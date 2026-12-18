@@ -108,6 +108,8 @@ def capture(obj, cfg, report):
                 raise RuntimeError("unexpected model or tools")
         elif kind == "assistant":
             msg = obj["message"]
+            if report.pop("retrying", None):
+                report["provider_retries"].append(dict(time=time.time(), event="end", success=True))
             if msg["model"] != "<synthetic>" and msg["model"] not in allowed:
                 raise RuntimeError("unexpected assistant")
             report["messages"].append(dict(time=time.time(), id=msg.get("id"), usage=msg.get("usage"),
@@ -116,6 +118,9 @@ def capture(obj, cfg, report):
                 if part["type"] == "text":
                     report["text"] = part["text"]
         elif kind == "result":
+            if report.pop("retrying", None):
+                report["provider_retries"].append(dict(time=time.time(), event="end",
+                                                       success=not obj.get("is_error")))
             report.update(text=obj.get("result") or report.get("text", ""), usage=obj.get("usage"),
                           duration_api_ms=obj.get("duration_api_ms"),
                           modelUsage=obj.get("modelUsage", {}), finish=obj.get("subtype"),
@@ -123,7 +128,9 @@ def capture(obj, cfg, report):
             if set(report["modelUsage"]) - set(allowed):
                 raise RuntimeError("unexpected model usage")
         elif kind == "system" and obj.get("subtype") == "api_retry":
-            # The CLI retries the request itself; a retry that runs out ends in an error result.
+            # The CLI retries the request itself. The next assistant message ends the retry;
+            # a retry that runs out ends in an error result.
+            report["retrying"] = True
             report["provider_retries"].append(dict(
                 time=time.time(), event="start", attempt=obj.get("attempt"),
                 max_attempts=obj.get("max_retries"), delay_ms=obj.get("retry_delay_ms"),

@@ -133,6 +133,13 @@ class AdapterTests(unittest.TestCase):
                               retry_delay_ms=540, error_status=529, error="overloaded"), self.cfg, report)
         self.assertEqual(report["provider_retries"][0]["max_attempts"], 3)
         self.assertEqual(report["provider_retries"][0]["error"], "529 overloaded")
+        adapters.capture(dict(type="assistant", message=dict(model="vendor/served", content=[])),
+                         self.cfg, report)
+        self.assertEqual(report["provider_retries"][-1], dict(report["provider_retries"][-1], event="end", success=True))
+        adapters.capture(dict(type="system", subtype="api_retry", attempt=1, max_retries=3), self.cfg, report)
+        adapters.capture(dict(type="result", is_error=True), self.cfg, report)
+        self.assertEqual([r["event"] for r in report["provider_retries"]], ["start", "end", "start", "end"])
+        self.assertFalse(report["provider_retries"][-1]["success"])
 
     def test_pi_agent_dir(self):
         dest = Path(tempfile.mkdtemp(dir=self.out.parent))

@@ -115,7 +115,9 @@ flowchart LR
   - Pi 不會重試 Codex 的 `Request blocked.`。`harness/pi.ts` 只在錯誤字串完全相同時加上可重試標記，harness 記錄時會去掉這個標記。
   - `capture()` 收 `auto_retry_start`/`auto_retry_end`。只有同一請求在 `auto_retry_end` 成功後，才清除觸發這次重試的錯誤。
   - Claude Code 以 `CLAUDE_CODE_MAX_RETRIES` 設定上限，重試間隔由 CLI 自行決定，不受 `base_delay_ms` 控制。harness 記錄它的 `system`/`api_retry` 事件。
-  - `run.json` 的 `provider_retries` 彙整主模型與助手的重試事件。
+  - `run.json` 的 `provider_retries` 彙整主模型與助手的重試事件。Claude 的重試在下一則回應時記為成功，在錯誤結果時記為用盡。
+  - 稽核摘要按模型列出重試成功、重試用盡的請求數與重試次數。未通過稽核的組（例如重試用盡而判為基礎設施錯誤）也計入。
+  - `harness.compare` 只配對 `provider_retry` 相同的兩組，不同或缺值時判為 `environment_mismatch`。
 - **E0 開發批次的重試**　加入 `provider_retry` 前的 E0 開發批次，Pi 讀的是主機上的全域 Pi 設定，實際啟用 agent 層與 provider 層各 6 次重試，但沒有記錄在批次或 `run.json`。provider 層重試不會出現在事件串流。Pi 的 agent 層不會重試 Codex 的 `Request blocked.`，所以這類錯誤照常判為基礎設施錯誤。之後的批次改用上述設定。
 - Claude Code 以 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` 執行，關閉在背景以小模型產生 session 標題的請求（見 [Claude Code 環境變數](https://code.claude.com/docs/en/env-vars)）。這個請求會讓 Haiku 出現在 `modelUsage`，被 `allowed_responses` 檢查判為基礎設施錯誤；請求是否在結果事件前完成並不固定，所以只會偶發。`modelUsage` 的檢查維持不變。
 - `response_models` 保存回應提供的 `responseModel`，`provider_efforts` 僅列上游明報的強度。模型字串未必能識別實際路由，請求的強度也無法證明上游已採用。推理 token 數見 `reasoning_tokens`，完整性見 `reasoning_status`。
