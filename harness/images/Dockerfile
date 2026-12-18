@@ -50,6 +50,8 @@ fetch cadical arminbiere/cadical refs/tags/rel-3.1.0 \
 SOURCES
 COPY abc-rc.patch /opt/src/patches/
 RUN --network=none patch -d abc -p1 < patches/abc-rc.patch
+COPY aig-cli.patch /opt/src/patches/
+RUN --network=none patch -d aig -p1 < patches/aig-cli.patch
 COPY --chmod=755 rebuild /usr/local/bin/rebuild
 
 FROM sources AS build-abc

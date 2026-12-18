@@ -18,6 +18,25 @@ def command(*args):
     print("OK", *args, file=sys.stderr, flush=True)
 
 
+def gpu_commands(prefix):
+    """List the aig commands and flows with help, then run each one on the graph."""
+    listing = subprocess.run(["aig", "-f", "/dev/stdin"], input=b"help\n", capture_output=True, check=True)
+    names = [line.split()[0] for line in listing.stdout.decode().splitlines() if line.startswith("  ")]
+    if "rewrite_pair" in names or "kick3" not in names or "fraig" not in names:
+        raise RuntimeError("unexpected aig help listing")
+    special = {"read": f"read /work/{prefix}.aig", "write": f"write /work/{prefix}-cmd.aig",
+               "checkpoint": "checkpoint c", "restore": "restore c", "discard": "discard c"}
+    order = ["read", "checkpoint", "restore", "discard"]
+    lines = [special.get(name, name) for name in order + [n for n in names if n not in order]]
+    lines += [f"help {name}" for name in names]
+    script = Path(f"{prefix}-commands.txt")
+    script.write_text("\n".join(lines) + "\n")
+    command("aig", "-f", str(script))
+    unknown = subprocess.run(["aig", "-f", "/dev/stdin"], input=b"rewrite_pair\n", capture_output=True)
+    if unknown.returncode == 0 or b"unknown command 'rewrite_pair'" not in unknown.stdout:
+        raise RuntimeError("rewrite_pair should be an unknown command")
+
+
 def check(prefix):
     command("yosys", "-q", "-p", "read_verilog test.v; synth -top top; aigmap; write_aiger test.aig")
     command("abc", "-c", f"read_aiger test.aig; strash; balance; write_aiger {prefix}.aig")
@@ -26,6 +45,7 @@ def check(prefix):
         engine.run("balance")
         engine.write(f"/work/{prefix}-gpu.aig")
     print("GPU round trip", prefix, file=sys.stderr, flush=True)
+    gpu_commands(prefix)
 
 
 Path("test.v").write_text("module top(input a, input b, output y); assign y = a & b; endmodule")
