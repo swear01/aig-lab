@@ -10,6 +10,9 @@ from bench import resources, run
 from harness import identity, slots
 
 ROOT = Path(__file__).resolve().parents[1]
+TASK = "configs/task.json"
+VERSIONS = "configs/versions"
+SIZES = {"one", "two", "many"}
 
 
 def dump(path, data):
@@ -51,13 +54,62 @@ def host_config(cfg, hostname=None):
     raise ValueError("this machine is not in the batch")
 
 
+def fill(template, values):
+    """Replace each known {name} token once; braces elsewhere and substituted text stay untouched."""
+    pattern = "|".join(map(re.escape, ["{" + k + "}" for k in values]))
+    return re.sub(pattern, lambda m: values[m.group()[1:-1]], template)
+
+
+def strings(value, keys):
+    return isinstance(value, dict) and value.keys() == set(keys) and all(isinstance(v, str) for v in value.values())
+
+
+def validate_environment(env):
+    if not isinstance(env, dict) or env.keys() != {"prompt", "tool_info", "delegation", "delegate_tool",
+                                                   "tools", "helper_prompt"}:
+        raise ValueError("invalid environment keys")
+    tools = env["tools"]
+    if (not strings(env["delegation"], SIZES) or not strings(env["delegate_tool"], SIZES)
+            or not isinstance(tools, dict) or tools.keys() != {"pi", "claude"}
+            or not all(strings(t, ("run_python", "submit")) for t in tools.values())
+            or not isinstance(env["prompt"], str) or not isinstance(env["tool_info"], str)
+            or not isinstance(env["helper_prompt"], str)):
+        raise ValueError("invalid environment")
+    for text, names in ((env["prompt"], ("goal", "submit", "public")),
+                        (env["helper_prompt"], ("number", "remaining", "tool_info", "public", "task"))):
+        if any(text.count("{" + n + "}") != 1 for n in names):
+            raise ValueError("environment template placeholder must appear exactly once")
+
+
+def delegation_text(env, key, children):
+    if key == "delegation" and not children:
+        return ""
+    size = "many" if children > 2 else "two" if children == 2 else "one"
+    return fill(env[key][size], {"children": str(children)})
+
+
+def public_text(task):
+    return "\n".join(n + ":\n" + (task / n).read_text() for n in run.PUBLIC_FILES)
+
+
+def task_statement(task_text, seconds, public):
+    return fill(task_text["goal"], {"seconds": str(seconds)}) + "\n" + task_text["submit"] + "\n" + public
+
+
+def render_prompt(env, task_text, seconds, children, public):
+    return fill(env["prompt"], {
+        "goal": fill(task_text["goal"], {"seconds": str(seconds)}), "submit": task_text["submit"],
+        "tool_info": env["tool_info"], "delegation": delegation_text(env, "delegation", children),
+        "public": public})
+
+
 def load_config(path):
     if path.resolve().parent != ROOT / "configs/batches":
         raise ValueError("expected a repository batch config")
     cfg = read(path)
     required = {"models", "order", "smoke_case", "duration", "archive_seconds", "children",
-                "depth", "preflight_seconds", "stop", "token_policy", "image", "resources",
-                "machines", "sample_seconds", "gpu", "tool_info", "provider_retry"}
+                "depth", "preflight_seconds", "stop", "token_policy", "version", "task", "resources",
+                "machines", "sample_seconds", "gpu", "provider_retry"}
     if not isinstance(cfg, dict):
         raise ValueError("expected a batch object")
     if cfg.keys() != required:
@@ -73,6 +125,17 @@ def load_config(path):
         raise ValueError("invalid provider_retry")
     if cfg["stop"] != "autonomous" or cfg["token_policy"] != "native":
         raise ValueError("unsupported stop or token policy")
+    version = cfg["version"]
+    if not isinstance(version, str) or not re.fullmatch(r"e[0-9]+", version) or not (ROOT / VERSIONS / version).is_dir():
+        raise ValueError("unknown research version")
+    if cfg["task"] != TASK:
+        raise ValueError("unexpected task statement file")
+    cfg = dict(cfg, image=read(ROOT / VERSIONS / version / "image.json"),
+               environment=read(ROOT / VERSIONS / version / "environment.json"), task_text=read(ROOT / TASK))
+    validate_environment(cfg["environment"])
+    if not isinstance(cfg["task_text"], dict) or cfg["task_text"].keys() != {"goal", "submit"} or not all(
+            isinstance(v, str) for v in cfg["task_text"].values()):
+        raise ValueError("invalid task statement")
     if not isinstance(cfg["image"], dict):
         raise ValueError("expected a pinned image identity")
     identity.validate_definition(cfg["image"])
@@ -111,7 +174,9 @@ def load_config(path):
 
 
 def fingerprint(config, cfg):
-    paths = [config.resolve(), ROOT / cfg["resources"]]
+    version = ROOT / VERSIONS / cfg["version"]
+    paths = [config.resolve(), ROOT / cfg["resources"], ROOT / TASK,
+             version / "environment.json", version / "image.json"]
     for folder in ("bench", "harness"):
         paths.extend(p for p in (ROOT / folder).rglob("*") if p.suffix in (".py", ".ts") and p.is_file())
     return {str(p.relative_to(ROOT)): run.digest(p.read_bytes()) for p in sorted(paths)}

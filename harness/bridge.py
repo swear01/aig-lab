@@ -18,25 +18,21 @@ if __name__ == "__main__":
 
 from bench import loop, run
 from harness.adapters import harness
-from harness.common import dump, read
+from harness.common import dump, fill, read
+
+
+def helper_prompt(out, cfg, task, index):
+    public = "\n".join((out / "task" / name).read_text() for name in run.PUBLIC_FILES)
+    return fill(cfg["environment"]["helper_prompt"], {
+        "number": str(index + 1), "remaining": f"{run.remaining(cfg['deadline']):.1f}",
+        "tool_info": cfg["environment"]["tool_info"], "public": public, "task": task})
 
 
 def helper(out, cfg, folder, task, index):
     # Keep the root session, but give this worker and its client a common kill target.
     os.setpgrp()
     deadline = cfg["deadline"]
-    prompt = (
-        "You are a same-model helper. Complete only the subtask below and stop when "
-        "you judge it complete. No further delegation. Share /work with your team. "
-        f"Use distinct filenames for helper {index + 1}. A submission is optional. "
-        f"Remaining time: {run.remaining(deadline):.1f}s.\n"
-        "run_python executes Python 3 in /work. Files persist. Import f from function. "
-        "submit runs Python that prints an ASCII AIGER circuit on stdout and returns "
-        "the host verdict. Use stderr for diagnostics.\n"
-    )
-    prompt += cfg["tool_info"] + "\n"
-    prompt += "\n".join((out / "task" / name).read_text() for name in run.PUBLIC_FILES)
-    prompt += "\nSubtask:\n" + task
+    prompt = helper_prompt(out, cfg, task, index)
     report = harness(out, prompt, deadline, child=True)
     if report.get("failure"):
         raise RuntimeError("helper failed")

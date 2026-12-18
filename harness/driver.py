@@ -7,7 +7,7 @@ import time
 
 from bench import run
 from harness import adapters, slots, timing, metrics as monitoring
-from harness.common import ROOT, dump, fingerprint, label, read
+from harness.common import ROOT, dump, fingerprint, label, public_text, read, render_prompt, task_statement
 
 # PID 1 must reap orphaned solver processes, including background tool jobs.
 IDLE = """import signal
@@ -18,24 +18,8 @@ signal.pause()
 
 
 def prompt_for(batch, task):
-    seconds = batch["duration"]
-    children = batch["children"]
-    delegation = ""
-    if children:
-        delegation = "You may ask one helper via task"
-        if children == 2:
-            delegation += " or two in parallel via task and task2"
-        elif children > 2:
-            delegation += f" or up to {children} in parallel via task through task{children}"
-        delegation = ("Use delegate only if useful. " + delegation +
-                      ". Helpers share the same model, workspace and deadline. Use distinct file names.\n")
-    public = "\n".join(n + ":\n" + (task / n).read_text() for n in run.PUBLIC_FILES)
-    return f"""Synthesize the following combinational AIG. The wall-clock ceiling is {seconds} seconds, including reasoning, tools and verification. You decide when to finish. You may keep optimizing after a valid submission or end immediately when further work seems unlikely to help. There is no minimum runtime or required number of attempts. To stop, send your final short answer including the reason for stopping. You may also stop without a solution and explain why.
-Use the provided tools. run_python executes Python 3 with standard library in a persistent, isolated /work directory. You can write, edit or replace any tools there. Import the public function with 'from function import f'. The three public files are in /task. Each call starts a new Python process. Files persist.
-submit executes Python there and verifies the single ASCII (AAG) or binary (AIG) AIGER circuit printed to stdout. For binary use sys.stdout.buffer.write. Only graphs sent through submit count. Diagnostics belong on stderr. The verifier checks every input, returns counterexamples, and preserves the smallest passing graph. You may resubmit.
-ASCII AIGER header: aag M I 0 O A. M is the largest variable index (I+A for dense IDs), I inputs, O outputs, A ANDs. Follow with I input literals, O output literals, and A triples (lhs rhs rhs), one per line. Input literals start at 2. Inversion toggles bit 0. Maximum 100000 ANDs, 8 MiB.
-{batch["tool_info"]}
-{delegation}""" + public
+    return render_prompt(batch["environment"], batch["task_text"], batch["duration"], batch["children"],
+                         public_text(task))
 
 
 def collect(out, report):
@@ -93,6 +77,8 @@ def solve(out, batch, key, case, cpuset, truth, report):
     profile = report["resources"]["profile"]
     prompt = prompt_for(batch, out / "task")
     run.save(out, "public.txt", prompt.encode(), report)
+    report["task_sha256"] = run.digest(task_statement(batch["task_text"], batch["duration"],
+                                                      public_text(out / "task")).encode())
     slots.check_topology(profile, [cpuset])
     with slots.reserve(profile, cpuset):
         start = time.monotonic()
@@ -103,7 +89,7 @@ def solve(out, batch, key, case, cpuset, truth, report):
             run.checked([*docker, "start", name], run.remaining(deadline))
             report["cgroup_start"] = slots.measure(docker, name, deadline, profile, cpuset)
             dump(out / "config.json", dict(deadline=deadline, key=key, model=batch["models"][key],
-                 children=batch["children"], tool_info=batch["tool_info"],
+                 children=batch["children"], environment=batch["environment"],
                  provider_retry=batch["provider_retry"], smoke=batch["mode"] == "smoke", case=spec,
                  truth=str(truth), docker=docker, name=name))
             with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"]):
@@ -130,7 +116,9 @@ def execute(root, key, case, cpuset, truth_dir):
     out.mkdir(mode=0o700)
     report = dict(model=model["model"], requested_effort=model["effort"], case_name=case,
                   timeout=batch["duration"], max_parallel_children=batch["children"],
-                  provider_retry=batch["provider_retry"],
+                  provider_retry=batch["provider_retry"], version=batch["version"],
+                  environment_sha256=run.digest(json.dumps(batch["environment"], sort_keys=True,
+                                                           ensure_ascii=False).encode()),
                   host=batch["host"], cpu_model=batch["cpu_model"], cpuset=cpuset,
                   mode="gpu", gpu=batch["gpu"], identity=batch["identity"],
                   versions={}, artifacts={}, snapshot_ok=False, infrastructure_errors=[],

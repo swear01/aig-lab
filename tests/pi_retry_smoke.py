@@ -1,6 +1,6 @@
 """Run the real pi client through harness.adapters against a fake provider (no model is called).
 
-    python3 -m tests.pi_retry_smoke --config configs/batches/e1-explore.json --out /var/tmp/aig-lab/NAME
+    python3 -m tests.pi_retry_smoke --config configs/batches/e2-explore.json --out /var/tmp/aig-lab/NAME
 
 Checks that pi reads the retry policy of the batch config from the run's private agent
 directory, that harness/pi.ts makes Codex's "Request blocked." retryable before pi decides,
@@ -14,16 +14,16 @@ import time
 from unittest.mock import patch
 
 from harness import adapters
-from harness.common import dump, read
+from harness.common import ROOT, dump, read
 
 FAKE = Path(__file__).resolve().parent / "fixtures/fake_provider.ts"
 SPEC = dict(adapter="pi", provider="fake", model="fake", effort="off", allowed_responses=["fake"])
 
 
-def scenario(root, policy, name, plan):
+def scenario(root, policy, environment, name, plan):
     out = root / name / "run"
     out.mkdir(parents=True)
-    cfg = dict(key=name, model=SPEC, children=0, provider_retry=policy)
+    cfg = dict(key=name, model=SPEC, children=0, provider_retry=policy, environment=environment)
     dump(out / "config.json", cfg)
     real = adapters.command
     with patch.object(adapters, "command", lambda *a, **k: [*real(*a, **k), "-e", str(FAKE)]), \
@@ -41,13 +41,15 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    policy = read(args.config)["provider_retry"]
+    raw = read(args.config)
+    policy = raw["provider_retry"]
+    environment = read(ROOT / "configs/versions" / raw["version"] / "environment.json")
     args.out.mkdir(mode=0o700)
     n, base = policy["max_retries"], policy["base_delay_ms"]
     results = {
-        "retried": scenario(args.out, policy, "retried", "blocked,ok"),
-        "exhausted": scenario(args.out, policy, "exhausted", ",".join(["blocked"] * (n + 1))),
-        "other": scenario(args.out, policy, "other", "other"),
+        "retried": scenario(args.out, policy, environment, "retried", "blocked,ok"),
+        "exhausted": scenario(args.out, policy, environment, "exhausted", ",".join(["blocked"] * (n + 1))),
+        "other": scenario(args.out, policy, environment, "other", "other"),
     }
     dump(args.out / "summary.json", dict(policy=policy, results=results))
     ok = results["retried"]

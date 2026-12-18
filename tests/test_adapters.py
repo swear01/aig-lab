@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from harness import adapters, bridge
-from harness.common import dump, read
+from harness.common import ROOT, dump, read
 
 
 class AdapterTests(unittest.TestCase):
@@ -26,7 +26,8 @@ class AdapterTests(unittest.TestCase):
         self.spec = dict(adapter="pi", provider="provider", model="test", effort="requested",
                          allowed_responses=["vendor/served"])
         self.cfg = dict(key="alias", model=self.spec, children=3, deadline=time.monotonic() + 10,
-                        provider_retry=dict(max_retries=3, base_delay_ms=2000))
+                        provider_retry=dict(max_retries=3, base_delay_ms=2000),
+                        environment=read(ROOT / "configs/versions/e0/environment.json"))
         # A stand-in for the operator's pi agent directory.
         self.agent = Path(temp.name) / "agent"
         self.agent.mkdir()
@@ -301,7 +302,7 @@ class AdapterTests(unittest.TestCase):
         os.mkfifo(fifo)
         fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
         self.addCleanup(os.close, fd)
-        self.cfg.update(tool_info="offline")
+        self.cfg["environment"] = dict(self.cfg["environment"], tool_info="offline")
         dump(self.out / "config.json", self.cfg)
         task = self.out / "task"
         task.mkdir()

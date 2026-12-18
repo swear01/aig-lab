@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from harness import adapters, driver, timing
-from harness.common import dump, read
+from harness.common import ROOT, dump, read
 
 
 class TimingTests(unittest.TestCase):
@@ -103,7 +103,8 @@ class TimingTests(unittest.TestCase):
     def execute_with_metrics(self, data):
         batch = dict(models={"test": self.spec}, duration=10, children=0, host="fixture",
                      provider_retry=dict(max_retries=3, base_delay_ms=2000),
-                     cpu_model="fixture", gpu="shared", identity={})
+                     cpu_model="fixture", gpu="shared", identity={}, version="e0",
+                     environment=read(ROOT / "configs/versions/e0/environment.json"))
         dump(self.out / "batch.json", batch)
 
         def solve(out, batch, key, case, cpuset, truth, report):

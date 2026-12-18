@@ -7,6 +7,11 @@ Both batches need batch.json, cases.jsonl, usage.json from harness.audit and per
 A pair is one case and model. It is compared only when both runs are verified and agree on
 effort, host, mode, resource profile, prompt, truth table, time limit, helpers and provider
 retry policy, while each run's image is registered in its own arm's config and the two differ.
+The task statement hash (goal, submit text, public files) replaces the prompt hash, because each
+version owns its environment text. Each run must carry its config's version. A record from before
+task_sha256 existed is accepted only if its prompt reproduces from the config's version files
+(prompt_sha256 must match), and then task_sha256 is derived. Each arm's harness commit comes from
+batch.json, else the oldest commit whose files match batch["source"], else "unknown".
 For harness.compare's effort comparison on one image, see that module.
 """
 
@@ -15,21 +20,58 @@ import csv
 import json
 import math
 from pathlib import Path
+import subprocess
 from statistics import mean
 
+from bench import run as bench_run
 from harness.audit import csv_value
-from harness.common import ROOT, dump, read
+from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, task_statement
 
 TIE = 1e-9
-SAME = ("effort", "host", "mode", "profile", "prompt_sha256", "truth", "timeout", "children",
+SAME = ("effort", "host", "mode", "profile", "task_sha256", "truth", "timeout", "children",
         "provider_retry")
 COST = "未計價，以 tokens 代替"
+
+
+def source_commit(source, repo=ROOT):
+    """Oldest main-line commit whose files equal the frozen sources, or None. Later commits that leave these
+    files unchanged would match too, so the oldest is the one the batch can have run."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True).stdout
+
+    # Cheap discriminator first, so most commits are skipped after one read.
+    paths = sorted(source, key=lambda p: p != "harness/driver.py")
+    for commit in git("rev-list", "--first-parent", "--reverse", "HEAD").decode().split():
+        try:
+            if all(bench_run.digest(git("show", f"{commit}:{path}")) == source[path] for path in paths):
+                return commit
+        except subprocess.CalledProcessError:
+            continue
+    return None
+
+
+def harness_commit(batch):
+    return batch.get("harness_commit") or source_commit(batch["source"])
+
+
+def task_hash(cfg, root, label, record, row):
+    """The run's task statement hash; legacy records must reproduce their prompt from the version."""
+    if "task_sha256" in record:
+        if record.get("version") != cfg["version"]:
+            raise ValueError(f"{label} ran another research version than its config")
+        return record["task_sha256"]
+    public = public_text(root / label / "task")
+    prompt = render_prompt(cfg["environment"], cfg["task_text"], record["timeout"],
+                           record["max_parallel_children"], public)
+    if bench_run.digest(prompt.encode()) != row["prompt_sha256"]:
+        raise ValueError(f"{label}: legacy record does not reproduce from configs/versions/{cfg['version']}")
+    return bench_run.digest(task_statement(cfg["task_text"], record["timeout"], public).encode())
 
 
 def arm(root, config):
     """Load one batch and check that it ran the given config with an image registered there."""
     batch = read(root / "batch.json")
-    cfg = read(config)
+    cfg, _ = load_config(config)
     name = str(config.resolve().relative_to(ROOT))
     image = batch["identity"]["daemon_id"]
     if batch["config"] != name or image not in cfg["image"]["daemon_ids"]:
@@ -56,7 +98,8 @@ def arm(root, config):
         timing = row.get("timing") if isinstance(row.get("timing"), dict) else {}
         inference = row.get("inference") if isinstance(row.get("inference"), dict) else {}
         row.update(host=run.get("host"), mode=run.get("mode"), profile=run["resources"]["sha256"],
-                   truth=run["truth_sha256"], timeout=run["timeout"], children=run["max_parallel_children"],
+                   task_sha256=task_hash(cfg, root, label, run, row), truth=run["truth_sha256"],
+                   timeout=run["timeout"], children=run["max_parallel_children"],
                    provider_retry=run.get("provider_retry"), model_wait=timing.get("model_wait_seconds"),
                    # Lower bounds or unknowns must not make an arm look cheaper.
                    complete=dict(seconds="complete", total=row.get("token_status"),
@@ -64,7 +107,7 @@ def arm(root, config):
                                  model_wait=timing.get("model_wait_status")),
                    solutions=[(c["verdict"]["depth"], c["verdict"]["ands"])
                               for c in run["calls"] if c["status"] == "passed"])
-    return dict(batch=batch, image=image, cases=cases, rows=rows)
+    return dict(batch=batch, image=image, cases=cases, rows=rows, commit=harness_commit(batch))
 
 
 def same_cases(e0, e1):
@@ -202,6 +245,8 @@ def report(summary, e0, e1):
     lines = ["# E0 對 E1 比較", "",
              f"E0 {e0['batch']['id']}（{e0['batch']['config']}），E1 {e1['batch']['id']}（{e1['batch']['config']}）。"
              f"成本：{COST}。", "",
+             f"harness commit：E0 {summary['e0_harness_commit'] or 'unknown'}，"
+             f"E1 {summary['e1_harness_commit'] or 'unknown'}。", "",
              "| 模型 | 配對 | E0 達標率 | E1 達標率 | E0 reward | E1 reward | 面積比幾何平均（樣本） | "
              "E1 優／平／劣 | 只有 E0／只有 E1 達標點 | E0／E1 tokens | E0／E1 秒 |",
              "|---|---:|---:|---:|---:|---:|---|---|---|---|---|"]
@@ -235,7 +280,7 @@ def export(e0_root, e1_root, e0_config, e1_config, out):
         raise ValueError("no rows to compare")
     pairs = [compare(case, model, e0["cases"][case], e0["rows"].get((case, model), {}),
                      e1["rows"].get((case, model), {}), depth) for case, model in keys]
-    summary = summarize(pairs)
+    summary = dict(summarize(pairs), e0_harness_commit=e0["commit"], e1_harness_commit=e1["commit"])
     out.mkdir(mode=0o700)
     dump(out / "pairs.json", pairs)
     dump(out / "summary.json", summary)

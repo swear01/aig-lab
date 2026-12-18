@@ -4,7 +4,7 @@
 
 ## 開題時模型看到什麼？
 
-E0 的主模型與助手都會收到[批次設定](../configs/batches/e0-dev.json)中的 `tool_info`。模型自行選擇工具。容器內的離線指南位於 `/opt/eda/README.txt`。
+主模型與助手都會收到該批所用版本的 `tool_info`（例如 [E0 的環境檔](../configs/versions/e0/environment.json)）。模型自行選擇工具。容器內的離線指南位於 `/opt/eda/README.txt`。
 
 - Python 3 與 NumPy 可用於撰寫程式。`lab_aig` 是建圖與輸出 AIGER 的 Python 綁定。
 - 映像提供 ABC、Yosys、CUDA AIG 最佳化工具 `aig`、它的 Python 介面 `aigdriver`，以及 SAT 求解器 CaDiCaL。

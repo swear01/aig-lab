@@ -2,13 +2,15 @@ import csv
 from pathlib import Path
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 
 from harness import versions
-from harness.common import ROOT, dump, read
+from bench import run as bench_run
+from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, task_statement
 
-E0, E1 = "configs/batches/e0-dev.json", "configs/batches/e1-explore.json"
+E0, E1 = "configs/batches/e0-dev.json", "configs/batches/e1-dev.json"
 
 
 class VersionTests(unittest.TestCase):
@@ -21,7 +23,7 @@ class VersionTests(unittest.TestCase):
                           "e1": {"exA": [(64, 8), (70, 3)], "exB": []}}
         self.refs = {"exA": {"64": 9}, "exB": {"64": 5}}
         self.run = dict(host="h", mode="gpu", resources=dict(sha256="p"), truth_sha256="t", timeout=10,
-                        max_parallel_children=2, provider_retry=dict(max_retries=3, base_delay_ms=2000))
+                        max_parallel_children=2, task_sha256="task", provider_retry=dict(max_retries=3, base_delay_ms=2000))
         self.write()
 
     def write(self, **overrides):
@@ -30,8 +32,9 @@ class VersionTests(unittest.TestCase):
             if root.exists():
                 shutil.rmtree(root)
             root.mkdir()
-            image = read(ROOT / config)["image"]["daemon_ids"][0]
+            image = load_config(ROOT / config)[0]["image"]["daemon_ids"][0]
             dump(root / "batch.json", dict(id=name, config=config, identity=dict(daemon_id=image),
+                                           harness_commit=f"commit-{name}",
                                            order=["exA", "exB"], depth=64))
             (root / "cases.jsonl").write_text("".join(
                 json.dumps(dict(id=c, family=f, split="development", truth_sha256=c, case={"depth": 64},
@@ -45,7 +48,7 @@ class VersionTests(unittest.TestCase):
                                  reasoning=10, timing=dict(model_wait_seconds=2, model_wait_status="complete"),
                                  inference=dict(reasoning_status="complete"), token_status="complete",
                                  stop="auto") | overrides.get(f"{name}_usage", {}))
-                run = dict(self.run, case_name=case, model="model", requested_effort="high",
+                run = dict(self.run, version=name, case_name=case, model="model", requested_effort="high",
                            versions=dict(image_id=image),
                            calls=[dict(status="passed", verdict=dict(depth=d, ands=a)) for d, a in sols]
                            + [dict(status="not_equivalent")])
@@ -84,6 +87,8 @@ class VersionTests(unittest.TestCase):
         self.assertAlmostEqual(summary["overall"]["target_rate_difference"], -0.5)
         self.assertEqual(summary["cost"], "未計價，以 tokens 代替")
         self.assertIn("| model | 2/2 |", text)
+        self.assertEqual((summary["e0_harness_commit"], summary["e1_harness_commit"]), ("commit-e0", "commit-e1"))
+        self.assertIn("E0 commit-e0，E1 commit-e1", text)
 
     def test_incomplete_measurements_make_totals_unusable(self):
         self.write(e1_usage=dict(token_status="lower_bound",
@@ -121,6 +126,55 @@ class VersionTests(unittest.TestCase):
                 pairs, summary, _ = self.export(1)
                 self.assertEqual({p["state"] for p in pairs}, {"environment_mismatch"})
                 self.assertIsNone(summary["models"]["model"]["e0_reward"])
+
+    def test_version_must_match_config(self):
+        self.write(e1=dict(version="e0"))
+        with self.assertRaisesRegex(ValueError, "another research version"):
+            self.export()
+
+    def legacy(self):
+        for run in (self.base / "e1").glob("m-*"):
+            (run / "task").mkdir()
+            for n in bench_run.PUBLIC_FILES:
+                (run / "task" / n).write_text(n)
+            data = read(run / "run.json")
+            del data["task_sha256"], data["version"]
+            dump(run / "run.json", data)
+        return load_config(ROOT / E1)[0]
+
+    def test_legacy_record_derives_task_hash(self):
+        cfg = self.legacy()
+        usage = read(self.base / "e1/usage.json")
+        for row in usage:
+            task = self.base / "e1" / row["label"] / "task"
+            row["prompt_sha256"] = bench_run.digest(render_prompt(
+                cfg["environment"], cfg["task_text"], 10, 2, public_text(task)).encode())
+        dump(self.base / "e1/usage.json", usage)
+        arm = versions.arm(self.base / "e1", ROOT / E1)
+        task = self.base / "e1" / usage[0]["label"] / "task"
+        expected = bench_run.digest(task_statement(cfg["task_text"], 10, public_text(task)).encode())
+        self.assertEqual(arm["rows"][("exA", "model")]["task_sha256"], expected)
+        usage[0]["prompt_sha256"] = "tampered"
+        dump(self.base / "e1/usage.json", usage)
+        with self.assertRaisesRegex(ValueError, "m-exA-high: legacy record does not reproduce"):
+            versions.arm(self.base / "e1", ROOT / E1)
+
+    def test_harness_commit_lookup(self):
+        repo = self.base / "repo"
+        repo.mkdir()
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                        check=True, capture_output=True)
+        git("init")
+        (repo / "a.py").write_text("one")
+        git("add", "."), git("commit", "-m", "one")
+        first = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        (repo / "a.py").write_text("two")
+        git("commit", "-am", "two")
+        digest = bench_run.digest(b"one")
+        self.assertEqual(versions.source_commit({"a.py": digest}, repo), first)
+        self.assertIsNone(versions.source_commit({"a.py": bench_run.digest(b"three")}, repo))
+        self.assertIsNone(versions.source_commit({"missing.py": digest}, repo))
+        self.assertEqual(versions.harness_commit(dict(harness_commit="abc")), "abc")
 
     def test_arms_need_their_own_registered_images(self):
         self.write(e1=dict(versions=dict(image_id="other")))

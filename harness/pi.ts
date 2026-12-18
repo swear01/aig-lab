@@ -45,8 +45,9 @@ export default function (pi: ExtensionAPI) {
       }
     });
   }
-  add("run_python", "Execute Python in this task's offline /work directory. Files persist. Returns stdout and stderr.", "code");
-  add("submit", "Run Python that prints a single AAG to stdout. Get the host verdict, AND count, depth or counterexample.", "code");
+  const descriptions = JSON.parse(process.env.AIG_TOOLS!);
+  add("run_python", descriptions.run_python, "code");
+  add("submit", descriptions.submit, "code");
   if (process.env.AIG_CHILD === "0" && fields.length) {
     add("delegate", process.env.AIG_DELEGATE!, "task");
   }
