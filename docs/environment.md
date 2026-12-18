@@ -109,6 +109,7 @@ flowchart LR
 - `tool_seconds` 分列 `run_python`、`submit`、`delegate`，`tool_total_seconds` 為三者總和。中斷呼叫算至本組結束。委派可涵蓋助手的 API 和工具時間，累計秒數可能超過實際經過時間。
 - `wall_seconds` 將經過時間拆成互不重疊的工具、模型等待與其餘開銷。工具區間取聯集，委派內的工作歸入工具。Pi 按主模型請求區間扣除重疊，只有總數時標為估算。無法拆分的部分保留空值。依據見 `wall_basis`。
 - `served_models` 彙整主模型與助手訊息中的 `model`，排除缺值與 `<synthetic>`，再合併 Pi 的 `responseModel` 和 Claude 的 `modelUsage` 中的模型名稱並去重。Pi 即使沒有回傳 `responseModel`，仍可從訊息取得模型名稱。
+- Claude Code 以 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` 執行，關閉在背景以小模型產生 session 標題的請求（見 [Claude Code 環境變數](https://code.claude.com/docs/en/env-vars)）。這個請求會讓 Haiku 出現在 `modelUsage`，被 `allowed_responses` 檢查判為基礎設施錯誤；請求是否在結果事件前完成並不固定，所以只會偶發。`modelUsage` 的檢查維持不變。
 - `response_models` 保存回應提供的 `responseModel`，`provider_efforts` 僅列上游明報的強度。模型字串未必能識別實際路由，請求的強度也無法證明上游已採用。推理 token 數見 `reasoning_tokens`，完整性見 `reasoning_status`。
 
 Pi 的請求區間需要同時具備有效的開始時間與持續時間。若串流中斷，仍保存已知的量測。若紀錄損壞導致統計失敗，`run.json` 會保留其他執行結果，在 `infrastructure_errors` 記下原因，並將 `timing` 和 `inference` 設為 `null`。
