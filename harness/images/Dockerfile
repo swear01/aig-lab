@@ -27,17 +27,17 @@ fetch() {
     rm /tmp/src.tar.gz
     printf '%s %s %s\n' "$project" "$rev" "$sha" >> SHA256SUMS.sources
 }
-fetch abc YosysHQ/abc 1c5ed1ce378cc04beac30bb31abc4c37c8467042 \
-    3a4e32ae7e8a3f6ac74d4736e7e2c5e013f9de6df152e81c432a913e530eeae8 \
-    --exclude='abc-1c5ed1ce378cc04beac30bb31abc4c37c8467042/test' --exclude='*/i10.aig' --exclude='*/.github'
+fetch abc swear01/abc cfedb1d6c7d9de1994b25d59d7744177ee895da5 \
+    2ec0b958d9dd6e0392bc6253940e439cec366dac7e3ef95b008fe74b062a74ef \
+    --exclude='abc-cfedb1d6c7d9de1994b25d59d7744177ee895da5/test' --exclude='*/i10.aig' --exclude='*/.github'
 fetch yosys YosysHQ/yosys 26b51148a80ea546481cf4f0516be97e4ba251cc \
     dd6412b046fd07f3f00241a3b2a730423c0f47d6fd0fefeed175696389550f90 \
     --exclude='*/tests' --exclude='*/examples' --exclude='*/docs' --exclude='*/.github'
 fetch yosys/libs/cxxopts jarro2783/cxxopts 4bf61f08697b110d9e3991864650a405b3dd515d \
     6a198fdd59e95fe8d4e4ba2a5583e72e610e725192e9ccc2a06a23dfc8243a13 \
     --exclude='*/test' --exclude='*/.github'
-commit=3420752fefde105dcef68ba7c1690c2207443301
-fetch aig swear01/AIG "$commit" 1be5961d9ee58fe78f0ab43f8d5db85dcc77f8ed0b5ea6e0b6e000d4b96442e9 \
+commit=df398aa547a981cd047ca3b4b06344cd8284a59d
+fetch aig swear01/AIG "$commit" 39337240169034526f2171c14163b3c9ea665ec9f2c2959536ca91bfd5d3fd77 \
     "AIG-$commit/CMakeLists.txt" "AIG-$commit/cmake" "AIG-$commit/src" \
     "AIG-$commit/tools/explore/aigdriver.py" "AIG-$commit/tools/explore/objective.py"
 fetch cli11 CLIUtils/CLI11 refs/tags/v2.7.2 \
@@ -48,10 +48,6 @@ fetch cadical arminbiere/cadical refs/tags/rel-3.1.0 \
     --exclude='*/test' --exclude='*/.github'
 (cd cadical && cmake -P ../aig/cmake/PatchCitten.cmake)
 SOURCES
-COPY abc-rc.patch /opt/src/patches/
-RUN --network=none patch -d abc -p1 < patches/abc-rc.patch
-COPY aig-cli.patch /opt/src/patches/
-RUN --network=none patch -d aig -p1 < patches/aig-cli.patch
 COPY --chmod=755 rebuild /usr/local/bin/rebuild
 
 FROM sources AS build-abc

@@ -202,4 +202,5 @@ in later tool calls because shell environment changes are per process.
 Set ABC to the absolute path of a modified abc before invoking Yosys. The
 rebuild script is /usr/local/bin/rebuild. Edit a copy to change build flags.
 Use /opt/eda/SHA256SUMS to check the supplied binaries. Input archives are
-listed in /opt/src/SHA256SUMS.sources. No network access is needed to rebuild.
+listed in /opt/src/SHA256SUMS.sources; abc and aig come from the aig-lab
+branches of swear01/abc and swear01/AIG. No network access is needed to rebuild.
