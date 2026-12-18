@@ -83,7 +83,7 @@ def tool_probe(profile):
     return code + f"sys.stdout.buffer.write(Path({graph!r}).read_bytes())"
 
 
-def freeze_cases(root, cfg, source, truth_dir):
+def freeze_cases(root, cfg, source, truth_dir, refs):
     cases = {c["id"]: c for c in map(json.loads, (source / "cases.jsonl").read_text().splitlines())}
     records = []
     forbidden = [str(root), str(source.resolve()), str(truth_dir), str(ROOT), str(Path.home()), *cases]
@@ -103,7 +103,11 @@ def freeze_cases(root, cfg, source, truth_dir):
         if run.digest(truth) != record["truth_sha256"]:
             raise ValueError(f"{case}: wrong truth table")
         run.preflight(folder, spec, report, truth)
-        records.append(record)
+        # Reference ANDs per depth limit stay in this private record; the solver never sees them.
+        areas = refs.get(case, {})
+        if str(cfg["depth"]) not in areas or not all(type(r) is int and r >= 0 for r in areas.values()):
+            raise ValueError(f"{case}: missing reference AND for depth {cfg['depth']}")
+        records.append(dict(record, references=areas))
     if len({r["normalized_truth_sha256"] for r in records}) != len(records):
         raise ValueError("duplicate truth tables")
     (root / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
@@ -154,7 +158,10 @@ def prepare(args, cfg, profile):
                                if line.startswith("model name")), None)
     if args.smoke:
         batch["order"] = [cfg["smoke_case"]]
-    records = freeze_cases(root, batch, args.inputs, args.truth_dir)
+    refs = read(args.references)
+    batch["reference_areas"] = dict(sha256=run.digest(args.references.read_bytes()),
+                                    rule=refs["rule"], source=refs["source"])
+    records = freeze_cases(root, batch, args.inputs, args.truth_dir, refs["references"])
     batch["cases_sha256"] = run.digest((root / "cases.jsonl").read_bytes())
     batch["tool_manifest"] = read(args.manifest)
     docker = ["docker", "--config", str(root / ".docker"), "--host", run.docker_endpoint()]

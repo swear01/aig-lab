@@ -6,14 +6,16 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import os
 from pathlib import Path
 
+from bench import run
 from harness import audit, driver, preflight, slots
 from harness.common import dump, fingerprint, host_config, label, load_config, read
 
 
-def require_smoke(root, truth_dir, config, cfg):
+def require_smoke(root, truth_dir, config, cfg, references):
     batch = read(root / "batch.json")
     if (batch["mode"] != "smoke" or batch["order"] != [cfg["smoke_case"]]
             or batch["source"] != fingerprint(config, cfg)
+            or batch["reference_areas"]["sha256"] != run.digest(references.read_bytes())
             or any(batch[k] != v for k, v in cfg.items() if k != "order")):
         raise ValueError("smoke does not cover the current configuration")
     rows = audit.audit(root, truth_dir)
@@ -58,6 +60,8 @@ def main():
     parser.add_argument("--inputs", required=True, type=Path, help="reviewed cases.jsonl and cases/ parent")
     parser.add_argument("--manifest", required=True, type=Path, help="tool image manifest")
     parser.add_argument("--truth-dir", required=True, type=Path)
+    parser.add_argument("--references", required=True, type=Path,
+                        help="private reference areas from harness.refs")
     parser.add_argument("--out", required=True, type=Path)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--smoke", action="store_true")
@@ -66,6 +70,9 @@ def main():
     os.umask(0o077)
     args.out = args.out.resolve()
     args.truth_dir = args.truth_dir.resolve()
+    args.references = args.references.resolve()
+    if Path("/var/tmp/aig-lab/refs") != args.references.parent:
+        parser.error("reference areas must come from /var/tmp/aig-lab/refs/")
     if args.out.parent != Path("/var/tmp/aig-lab"):
         parser.error("use a new directory under /var/tmp/aig-lab/")
     cfg, profile = load_config(args.config)
@@ -74,7 +81,7 @@ def main():
         parser.error("output path disagrees with machine configuration")
     slots.check_topology(profile, cfg["cpusets"])
     if args.after_smoke:
-        require_smoke(args.after_smoke, args.truth_dir, args.config, cfg)
+        require_smoke(args.after_smoke, args.truth_dir, args.config, cfg, args.references)
     args.out.mkdir(mode=0o700, parents=True)
     batch = preflight.prepare(args, cfg, profile)
     dispatch(args.out, batch, args.truth_dir)

@@ -19,10 +19,17 @@
 
 指定新的私有目錄。以下命令會使用模型額度，僅在獲准後執行。
 
+先為批次設定的題單產生私有參考面積 R（見[執行規格](../docs/protocol.md#reward-與正式比較)）。`$VBS` 是 IWLS 2026 官方發布的 `virtual_best_solver.tar.gz`。
+
+```sh
+python3 -m harness.refs --config configs/batches/e0-dev.json --archive "$VBS" \
+  --out "/var/tmp/aig-lab/refs/$REFS_ID.json"
+```
+
 ```sh
 python3 -m harness.batch --smoke --config configs/batches/e0-dev.json \
   --inputs "$INPUTS" --truth-dir "$TRUTH_DIR" --manifest "$MANIFEST" \
-  --out "/var/tmp/aig-lab/$SMOKE_ID"
+  --references "/var/tmp/aig-lab/refs/$REFS_ID.json" --out "/var/tmp/aig-lab/$SMOKE_ID"
 ```
 
 預檢核對題目及工具，逐模型只派 `smoke_case` 一題。每題用全新容器。查看 `batch.json`、`checks.json`、`progress.json`、每組 `run.json` 的 `cgroup_start`、`cgroup` 和 `infrastructure_errors`，以及 `summary.md` 與 `usage.csv`。工具程序失敗、環境故障及模型逾時分列。環境故障停止後續派題，保留已啟動各組的紀錄。
@@ -33,7 +40,18 @@ python3 -m harness.batch --smoke --config configs/batches/e0-dev.json \
 python3 -m harness.audit --out "/var/tmp/aig-lab/$SMOKE_ID" --truth-dir "$TRUTH_DIR"
 ```
 
-試跑完成即結束。另行核准開發批次後才可將 `--smoke` 換為 `--after-smoke "/var/tmp/aig-lab/$SMOKE_ID"` 並指定新的輸出目錄。會重新核對試跑，版本或設定改變需重新試跑。
+試跑完成即結束。另行核准開發批次後才可將 `--smoke` 換為 `--after-smoke "/var/tmp/aig-lab/$SMOKE_ID"` 並指定新的輸出目錄。會重新核對試跑，版本、設定或 R 檔改變需重新試跑。
+
+## E0 對 E1 比較
+
+兩批都稽核完成後，指定各自的批次設定與新的私有輸出目錄：
+
+```sh
+python3 -m harness.versions "/var/tmp/aig-lab/$E0_ID" "/var/tmp/aig-lab/$E1_ID" \
+  --e0-config configs/batches/e0-dev.json --e1-config "$E1_CONFIG" --out "/var/tmp/aig-lab/$COMPARE_ID"
+```
+
+輸出 `pairs.json`、`pairs.csv`、`summary.json` 與 `summary.md`。有任何一組未配對時，結束狀態為 1。
 
 ## 多機批次的紀錄回收
 

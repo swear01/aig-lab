@@ -16,4 +16,4 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 
 ## 推理強度配對
 
-`python3 -m harness.compare BATCH_A BATCH_B --out NEW_DIR` 比對兩份已稽核的結果。同題、同模型、同主機及相同設定下的不同強度才計算差值。輸出為 `pairs.json` 與 `pairs.csv`。私有根目錄和輸出目錄都會解析符號連結，輸出必須留在私有根目錄內。
+`python3 -m harness.compare BATCH_A BATCH_B --out NEW_DIR` 比對兩份已稽核的結果。同題、同模型、同主機及相同設定下的不同強度才計算差值，只用於同映像的強度比較。E0 對 E1 改用 `python3 -m harness.versions`，參考面積由 `python3 -m harness.refs` 產生，見[執行規格](./protocol.md#reward-與正式比較)。輸出為 `pairs.json` 與 `pairs.csv`。私有根目錄和輸出目錄都會解析符號連結，輸出必須留在私有根目錄內。

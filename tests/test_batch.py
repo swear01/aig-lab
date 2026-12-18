@@ -47,7 +47,7 @@ class BatchTest(unittest.TestCase):
 
     def test_smoke_required(self):
         with self.assertRaises(FileNotFoundError):
-            batch.require_smoke(self.root, self.root, self.config, self.cfg)
+            batch.require_smoke(self.root, self.root, self.config, self.cfg, self.root)
 
     def test_prompt_follows_config(self):
         for f in driver.run.PUBLIC_FILES:

@@ -47,7 +47,39 @@ class PreflightTests(unittest.TestCase):
 
             with patch.object(preflight.run, "stage_task", side_effect=staged), \
                     self.assertRaisesRegex(ValueError, "private marker"):
-                preflight.freeze_cases(base, cfg, base, base)
+                preflight.freeze_cases(base, cfg, base, base, {})
+
+    def test_cases_need_reference_areas(self):
+        cfg, _ = load_config(ROOT / "configs/batches/e0-dev.json")
+        case = cfg["order"][0]
+        spec = {"depth": cfg["depth"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            record = dict(id=case, case=spec, artifacts={}, truth_sha256=preflight.run.digest(b""),
+                          normalized_truth_sha256="t")
+            (base / "cases.jsonl").write_text(json.dumps(record) + "\n")
+
+            def staged(source, out, report):
+                (out / "task").mkdir(parents=True)
+                for name in preflight.run.PUBLIC_FILES:
+                    (out / "task" / name).write_text("public")
+                return spec
+
+            for i, refs in enumerate(({}, {case: {"32": 5}}, {case: {str(cfg["depth"]): -1}})):
+                with self.subTest(refs=refs), \
+                        patch.object(preflight.run, "stage_task", side_effect=staged), \
+                        patch.object(preflight.run, "read_file", return_value=b""), \
+                        patch.object(preflight.run, "preflight"), \
+                        self.assertRaisesRegex(ValueError, "reference AND"):
+                    preflight.freeze_cases(base / f"out{i}", cfg | {"order": [case]}, base, base, refs)
+            with patch.object(preflight.run, "stage_task", side_effect=staged), \
+                    patch.object(preflight.run, "read_file", return_value=b""), \
+                    patch.object(preflight.run, "preflight"):
+                records = preflight.freeze_cases(base / "ok", cfg | {"order": [case]}, base, base,
+                                                 {case: {str(cfg["depth"]): 7}})
+            self.assertEqual(records[0]["references"], {str(cfg["depth"]): 7})
+            self.assertEqual(json.loads((base / "ok/cases.jsonl").read_text())["references"],
+                             {str(cfg["depth"]): 7})
 
     def test_wrapper_reporting_subprocess_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
