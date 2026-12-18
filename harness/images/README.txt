@@ -11,7 +11,12 @@ replaces it, and abc -s skips all startup files. ABC9 commands keep their
 & prefix, for example &deepsyn. Keep temporary files and outputs in /work.
 
 For shared CUDA, write commands to a file and run aig -f flow.txt.
-A minimal flow is one command per line
+The help command lists every command and named flow, and help NAME
+shows the options of one command or the steps of one flow. Commands are
+read, write, stats, balance (b), rewrite, refactor, dcrefactor, resub,
+resyn2rs, cover, fraig, rewire, run, and checkpoint, restore, discard,
+checkpoints. Named flows are kick3, qualrs, depthrs, cleanrs and polish.
+Most commands accept --max-depth. A minimal flow is one command per line
 
     read in.aig
     stats
