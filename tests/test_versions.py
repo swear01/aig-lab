@@ -42,7 +42,9 @@ class VersionTests(unittest.TestCase):
                 sols = self.solutions[name][case]
                 rows.append(dict(label=label, case=case, model="model", effort="high", state="verified",
                                  passed=bool(sols), prompt_sha256="prompt", seconds=5, total=100,
-                                 reasoning=10, timing=dict(model_wait_seconds=2), stop="auto"))
+                                 reasoning=10, timing=dict(model_wait_seconds=2, model_wait_status="complete"),
+                                 inference=dict(reasoning_status="complete"), token_status="complete",
+                                 stop="auto") | overrides.get(f"{name}_usage", {}))
                 run = dict(self.run, case_name=case, model="model", requested_effort="high",
                            versions=dict(image_id=image),
                            calls=[dict(status="passed", verdict=dict(depth=d, ands=a)) for d, a in sols]
@@ -82,6 +84,18 @@ class VersionTests(unittest.TestCase):
         self.assertAlmostEqual(summary["overall"]["target_rate_difference"], -0.5)
         self.assertEqual(summary["cost"], "未計價，以 tokens 代替")
         self.assertIn("| model | 2/2 |", text)
+
+    def test_incomplete_measurements_make_totals_unusable(self):
+        self.write(e1_usage=dict(token_status="lower_bound",
+                                 timing=dict(model_wait_seconds=1, model_wait_status="lower_bound")))
+        pairs, summary, text = self.export(0)
+        m = summary["models"]["model"]
+        self.assertEqual((m["e0_total_sum"], m["e0_total_incomplete"]), (200, 0))
+        self.assertEqual((m["e1_total_sum"], m["e1_total_incomplete"]), (None, 2))
+        self.assertEqual((m["e1_model_wait_sum"], m["e1_model_wait_incomplete"]), (None, 2))
+        self.assertEqual((m["e1_reasoning_sum"], m["e1_seconds_sum"]), (20, 10))
+        self.assertEqual(pairs[0]["e1_total_status"], "lower_bound")
+        self.assertIn("200／不可用（2 組不完整）", text)
 
     def test_tie_and_provisional_rule(self):
         self.solutions["e1"]["exB"] = [(64, 5)]

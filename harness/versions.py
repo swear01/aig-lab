@@ -54,9 +54,14 @@ def arm(root, config):
         if run["versions"]["image_id"] != image:
             raise ValueError(f"{label} ran another image than its batch")
         timing = row.get("timing") if isinstance(row.get("timing"), dict) else {}
+        inference = row.get("inference") if isinstance(row.get("inference"), dict) else {}
         row.update(host=run.get("host"), mode=run.get("mode"), profile=run["resources"]["sha256"],
                    truth=run["truth_sha256"], timeout=run["timeout"], children=run["max_parallel_children"],
                    provider_retry=run.get("provider_retry"), model_wait=timing.get("model_wait_seconds"),
+                   # Lower bounds or unknowns must not make an arm look cheaper.
+                   complete=dict(seconds="complete", total=row.get("token_status"),
+                                 reasoning=inference.get("reasoning_status"),
+                                 model_wait=timing.get("model_wait_status")),
                    solutions=[(c["verdict"]["depth"], c["verdict"]["ands"])
                               for c in run["calls"] if c["status"] == "passed"])
     return dict(batch=batch, image=image, cases=cases, rows=rows)
@@ -92,6 +97,8 @@ def compare(case, model, record, a, b, depth):
         for field in ("label", "effort", "state", "stop", "passed", "token_status", "seconds",
                       "total", "reasoning", "model_wait", "error"):
             pair[f"{prefix}_{field}"] = row.get(field)
+        for field, status in row.get("complete", {}).items():
+            pair[f"{prefix}_{field}_status"] = status
     if any(row.get("state") != "verified" for row in (a, b)):
         return pair
     if any(a.get(k) is None or a[k] != b.get(k) for k in SAME) or a["mode"] not in ("cpu", "gpu"):
@@ -157,8 +164,11 @@ def summarize(pairs):
             entry[f"{name}_reward"] = nested_mean(paired, lambda pt: pt[f"{name}_reward"])
             for field in ("seconds", "total", "reasoning", "model_wait"):
                 values = [p[f"{name}_{field}"] for p in paired]
-                entry[f"{name}_{field}_sum"] = (None if any(v is None for v in values)
-                                                else round(sum(values), 3))
+                incomplete = sum(v is None or p[f"{name}_{field}_status"] != "complete"
+                                 for v, p in zip(values, paired))
+                # Any incomplete run makes the total unusable, as in harness.compare.
+                entry[f"{name}_{field}_sum"] = None if incomplete else round(sum(values), 3)
+                entry[f"{name}_{field}_incomplete"] = incomplete
         for field in ("target_rate", "reward"):
             e0, e1 = entry[f"e0_{field}"], entry[f"e1_{field}"]
             entry[f"{field}_difference"] = None if e0 is None or e1 is None else e1 - e0
@@ -185,6 +195,10 @@ def report(summary, e0, e1):
     def show(value):
         return "—" if value is None else f"{value:.4f}" if isinstance(value, float) else str(value)
 
+    def total(m, name, field):
+        missing = m[f"{name}_{field}_incomplete"]
+        return f"不可用（{missing} 組不完整）" if missing else show(m[f"{name}_{field}_sum"])
+
     lines = ["# E0 對 E1 比較", "",
              f"E0 {e0['batch']['id']}（{e0['batch']['config']}），E1 {e1['batch']['id']}（{e1['batch']['config']}）。"
              f"成本：{COST}。", "",
@@ -197,7 +211,11 @@ def report(summary, e0, e1):
             f"| {model} | {m['paired']}/{m['cases']} | {show(m['e0_target_rate'])} | {show(m['e1_target_rate'])} | "
             f"{show(m['e0_reward'])} | {show(m['e1_reward'])} | {show(m['area_ratio_geomean'])}（{m['area_ratio_samples']}） | "
             f"{outcome} | {m['points']['e0_only']}／{m['points']['e1_only']} | "
-            f"{show(m['e0_total_sum'])}／{show(m['e1_total_sum'])} | {show(m['e0_seconds_sum'])}／{show(m['e1_seconds_sum'])} |")
+            f"{total(m, 'e0', 'total')}／{total(m, 'e1', 'total')} | "
+            f"{total(m, 'e0', 'seconds')}／{total(m, 'e1', 'seconds')} |")
+    for model, m in summary["models"].items():
+        lines.append(f"- {model} 推理 tokens：E0 {total(m, 'e0', 'reasoning')}，E1 {total(m, 'e1', 'reasoning')}；"
+                     f"模型等待秒數：E0 {total(m, 'e0', 'model_wait')}，E1 {total(m, 'e1', 'model_wait')}。")
     lines += ["", "各模型等權平均差值（E1−E0）：達標率 " + show(summary["overall"]["target_rate_difference"])
               + "，reward " + show(summary["overall"]["reward_difference"]) + "。"]
     for model, m in summary["models"].items():
