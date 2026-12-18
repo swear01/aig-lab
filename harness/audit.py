@@ -250,10 +250,12 @@ def retry_counts(folder):
     except (OSError, ValueError, KeyError, TypeError):
         return {}
     ends = [r for r in retries if r["event"] == "end"]
-    # A request whose retries never ended (the run stopped mid-retry) did not succeed.
-    open_requests = 0
+    # A request whose retries never ended (the run stopped mid-retry) did not succeed. Each client
+    # retries on its own and driver.collect concatenates them, so track the pending one per client.
+    pending = {}
     for r in retries:
-        open_requests = 1 if r["event"] == "start" else 0
+        pending[r.get("client")] = r["event"] == "start"
+    open_requests = sum(pending.values())
     return dict(provider_retry_attempts=sum(r["event"] == "start" for r in retries),
                 provider_retry_recovered=sum(bool(r["success"]) for r in ends),
                 provider_retry_exhausted=sum(not r["success"] for r in ends) + open_requests)

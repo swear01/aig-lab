@@ -120,9 +120,15 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(read(self.out / "summary.json")["provider_retries"],
                          {"dummy": dict(recovered=1, exhausted=1, attempts=3)})
         self.assertIn("| dummy | 1 | 1 | 3 |", (self.out / "summary.md").read_text())
-        # A run that stopped while a retry was pending did not recover.
+        # A run that stopped while a retry was pending did not recover, whatever other clients did.
         self.record["provider_retries"] = [start]
         self.assertEqual(self.replay()["provider_retry_exhausted"], 1)
+        helper, root = dict(start, client="child-1"), dict(start, client="root")
+        self.record["provider_retries"] = [helper, root, dict(event="end", success=True, client="root")]
+        row = self.replay()
+        self.assertEqual((row["provider_retry_recovered"], row["provider_retry_exhausted"]), (1, 1))
+        self.record["provider_retries"] = [helper, root]
+        self.assertEqual(self.replay()["provider_retry_exhausted"], 2)
 
     def test_usage(self):
         agent = read(self.folder / "root/metrics.json")
