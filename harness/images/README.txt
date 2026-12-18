@@ -10,6 +10,79 @@ the home or current directory, or an abc.rc in the current directory,
 replaces it, and abc -s skips all startup files. ABC9 commands keep their
 & prefix, for example &deepsyn. Keep temporary files and outputs in /work.
 
+ABC flows
+
+ABC keeps two separate AIGs. Classic commands (strash, balance, rewrite,
+resyn2, compress2rs, dch, if, print_stats, read_aiger, write_aiger) work on the
+current network. Commands that start with & (&deepsyn, &if, &dch, &st, &b,
+&sopb, &dsdb, &ps) work on a separate AIG. Move a network into it with &get
+and back with &put. A command run on the wrong side fails with
+"Empty network" or "There is no AIG". &if and &nf produce a mapping, not an
+AIG. Commands that need one, such as &mfs, fail with "has no mapping. Run
+&if"; run &if first. After &if, run &st to get a plain AIG again, or &put
+and strash. write_aiger fails on a mapped network, so strash first.
+"This command works only for strashed networks" means run strash before dch
+or balance. map and &nf need a cell library, none is loaded, so
+"Mapping has failed" and "Current library is not available" are expected.
+Use if or &if, which map to LUTs, and a LUT level is a depth estimate.
+
+Read the result with print_stats (and, lev) for the network and &ps for the
+&-AIG. Lines below in this section are tested. Each reads in.aig and writes
+out.aig in the current directory.
+
+Area:
+
+    abc -c "read_aiger in.aig; resyn2; compress2rs; compress2rs; write_aiger out.aig"
+    abc -c "read_aiger in.aig; &get; &dch -f; &if -a -K 6; &mfs -e; &st; &put; compress2rs; write_aiger out.aig"
+    abc -c "read_aiger in.aig; &get; &deepsyn -T 10; &put; write_aiger out.aig"
+
+Depth:
+
+    abc -c "read_aiger in.aig; dch -f; if -g -K 6; strash; balance; write_aiger out.aig"
+    abc -c "read_aiger in.aig; &get; &sopb; &dsdb; &st; &b -d; &put; write_aiger out.aig"
+    abc -c "read_aiger in.aig; &get; &dch -f; &if -g -K 6; &st; &put; write_aiger out.aig"
+
+When a direct construction is too deep and a fully collapsed one is too
+large, collapse locally and rebalance. &if -g and &sopb rebuild each small
+cut as a balanced sum of products, &dsdb does the same with decomposition
+structure. Run &dch before them to give more choices, then &st and &b to
+restore a plain AIG, then an area command such as compress2rs to recover
+size. Compare print_stats after each step and keep the best output file.
+Results depend on the graph, so try several flows and keep the smallest
+that meets your depth.
+
+Long searches in the background
+
+Each run_python call is a new Python process. Imports and variables do not
+persist, and the interpreter is python3 (there is no python). A search that
+may take minutes should run detached so that you can try other things. Start
+it, write its logs and outputs in /work, and read them later instead of
+waiting with time.sleep. &deepsyn -T N stops by itself after N seconds
+(0 means no limit), -v prints progress to the log, -S sets the seed and
+-A stops at an AND count.
+
+    # begin-recipe start
+    import subprocess
+    for seed in (1, 2):
+        cmd = (f"read_aiger /work/in.aig; &get; &deepsyn -T 10 -S {seed} -v; "
+               f"&put; write_aiger /work/best{seed}.aig; print_stats")
+        subprocess.Popen(["abc", "-c", cmd], stdout=open(f"/work/search{seed}.log", "w"),
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    # end-recipe start
+
+Later, in another run_python call
+
+    # begin-recipe check
+    import os
+    for seed in (1, 2):
+        lines = open(f"/work/search{seed}.log").read().splitlines()
+        print(seed, "done" if os.path.exists(f"/work/best{seed}.aig") else "running")
+        print("\n".join(l[:100] for l in lines[-2:]))
+    # end-recipe check
+
+The log shows the best And and Lev so far. The output file appears when the
+search ends. Measure it with abc -c "read_aiger /work/best1.aig; print_stats".
+
 For shared CUDA, write commands to a file and run aig -f flow.txt.
 The help command lists every command and named flow, and help NAME
 shows the options of one command or the steps of one flow. Commands are
