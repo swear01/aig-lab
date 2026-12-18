@@ -134,6 +134,14 @@ for name in ("aigtools.aag", "aigtools.aig"):
     if aigtools.Aig.read(name).check()["equivalent"] is not True:
         raise RuntimeError(f"aigtools round trip failed for {name}")
 command("python3", "-m", "aigtools", "base.aig")
+aigtools.Aig.read("base.aig").write("ascii.aag")
+ascii_read = subprocess.run(["abc", "-c", "read_aiger ascii.aag; print_stats"], capture_output=True, text=True)
+if ascii_read.returncode or "Wrong input file format" not in ascii_read.stdout:
+    raise RuntimeError("README.txt says ABC rejects ASCII AIGER with exit status 0")
+command("python3", "-m", "aigtools", "--convert", "ascii.aag", "converted.aig")
+converted = subprocess.run(["abc", "-c", "read_aiger converted.aig; print_stats"], capture_output=True, text=True)
+if not re.search(r"and =\s+1\s+lev =\s+1", converted.stdout):
+    raise RuntimeError("ABC cannot read the converted graph")
 start = subprocess.run(["python3", "-m", "taskaig", "/work/start.aig"], capture_output=True, check=True)
 if json.loads(start.stdout)["ands"] != 1:
     raise RuntimeError("taskaig built an unexpected graph for the AND fixture")

@@ -13,6 +13,7 @@ These results only guide the search: submit decides.
     g.write("/work/clean.aig")  # keeps only reachable ANDs, binary or ASCII by suffix
 
 From a shell: python3 -m aigtools /work/a.aig /work/b.aag
+Convert ASCII to binary for ABC: python3 -m aigtools --convert in.aag out.aig
 """
 
 import io
@@ -260,6 +261,18 @@ class Aig:
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.strip())
+        return 0
+    if argv[0] == "--convert":
+        if len(argv) != 3:
+            print("usage: python3 -m aigtools --convert IN OUT (binary for .aig)", file=sys.stderr)
+            return 2
+        try:
+            graph = Aig.read(argv[1])
+            graph.write(argv[2])
+        except (OSError, ValueError) as error:
+            print(json.dumps(dict(path=argv[1], error=str(error))), flush=True)
+            return 1
+        print(json.dumps(dict(path=argv[2], ands=graph.ands, depth=graph.depth)), flush=True)
         return 0
     task = "/task"
     if argv[0] == "--task":

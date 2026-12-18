@@ -2,8 +2,15 @@ Offline solver tools
 
 Run abc, yosys, aig or cadical from PATH. For example, from Python
 use subprocess.run(["abc", "-c", "read_aiger in.aig; strash; balance; write_aiger out.aig"],
-check=True, capture_output=True). Use binary AIGER with ABC. To convert
-an ASCII graph, run yosys -q -p 'read_aiger in.aag; write_aiger out.aig'.
+check=True, capture_output=True).
+
+ABC reads only binary AIGER (.aig). On an ASCII .aag file, read_aiger
+prints "Wrong input file format" and the later commands see no network.
+ABC exits with status 0 even when a command fails, so check=True does not
+catch it: read ABC's output too. Convert ASCII first with
+python3 -m aigtools --convert in.aag in.aig (it keeps only the ANDs
+reachable from the outputs), or yosys -q -p 'read_aiger in.aag; write_aiger in.aig'.
+
 ABC loads the standard aliases in /opt/src/abc/abc.rc at startup, so
 resyn2, compress2rs, resyn2rs and the other aliases work directly. A .abc.rc in
 the home or current directory, or an abc.rc in the current directory,
@@ -129,6 +136,8 @@ search; submit decides.
 
 From a shell, python3 -m aigtools /work/a.aig /work/b.aag prints one JSON
 line per file with ands, depth, equivalent and the smallest counterexample.
+python3 -m aigtools --convert in.aag out.aig converts between ASCII and
+binary by the output suffix.
 
 To get an equivalent starting graph without translating the function by
 hand, run python3 -m taskaig /work/start.aig. It evaluates

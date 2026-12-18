@@ -132,6 +132,20 @@ class AigtoolsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 aigtools.Aig.parse(data)
 
+    def test_convert(self):
+        source, target = self.dir / "in.aag", self.dir / "out.aig"
+        source.write_bytes(b"aag 7 2 0 3 3\n4\n2\n8\n9\n6\n8 6 4\n6 4 3\n14 2 4\ni0 x\nc\nnote\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(aigtools.main(["--convert", str(source), str(target)]), 0)
+            self.assertEqual(aigtools.main(["--convert", str(self.dir / "missing.aag"), str(target)]), 1)
+        self.assertEqual(json.loads(out.getvalue().splitlines()[0]), dict(path=str(target), ands=2, depth=2))
+        self.assertTrue(target.read_bytes().startswith(b"aig 4 2 0 3 2\n"))
+        truth = truth_of(aigtools.Aig.parse(source.read_bytes()), 2, 3)
+        self.assertTrue(verify(target.read_bytes(), truth)["equivalent"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(aigtools.main(["--convert", str(source)]), 2)
+
     def test_command_line(self):
         task = self.task("def f(a, b): return a & b\n", {"inputs": 2, "outputs": 1, "depth": 1,
                                                           "fields": [1, 1]})
