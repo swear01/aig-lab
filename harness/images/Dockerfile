@@ -60,7 +60,7 @@ RUN --network=none rebuild yosys /opt/src /opt/eda "$JOBS"
 
 FROM sources AS build-aig
 ARG JOBS
-RUN --network=none rebuild aig /opt/src /opt/eda "$JOBS"
+RUN --network=none mkdir /work && cp -a /opt/src /work/src && rebuild aig /work/src /opt/eda "$JOBS" && cp -a /work/src/build-aig /opt/src/build-aig
 
 FROM sources AS compile
 COPY --from=build-abc /opt/eda /opt/eda
@@ -100,6 +100,9 @@ RUN --network=none cd cadical && ./configure && make -j"$JOBS" && install -Dm755
 
 FROM compile AS solver
 ENV ABC=/opt/eda/bin/abc ABC_RC=/opt/src/abc/abc.rc
+COPY --from=build-abc /opt/src/abc /opt/src/abc
+COPY --from=build-yosys /opt/src/yosys /opt/src/yosys
+COPY --from=build-aig /opt/src/build-aig /opt/src/build-aig
 COPY --from=build-cadical /opt/eda/bin/cadical /opt/eda/bin/cadical
 COPY --from=headers /opt/src/lsils /opt/src/lsils
 COPY --from=headers /usr/local/bin/lsils-cxx /usr/local/bin/

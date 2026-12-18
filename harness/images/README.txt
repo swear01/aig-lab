@@ -178,15 +178,43 @@ The include tree covers mockturtle, kitty, bill, lorina and percy.
 Use the same wrapper for your own C++ source. A pybind11 example lives
 in /opt/src/lsils/binding.cpp. NumPy is available in Python.
 
+Changing a tool
+
+Modifying a tool is practical and quick. The sources are in /opt/src:
+abc (ABC, commands in abc/src/base/abci/abc.c), yosys, aig (the CUDA
+optimizer, sources in aig/src), cadical, cli11 and lsils. The image keeps the
+build trees, so copy them with cp -a (cp -r drops file times and makes
+everything rebuild). After a change to one source file, rebuild recompiles
+only that file and relinks: about 1 s for abc, 8 s for yosys and 11 s for aig
+on 4 cores, measured in the real container. A full rebuild takes minutes.
+Example: change the text of one ABC command, rebuild and run the new binary.
+
+    # begin-recipe tool
+    cd /work
+    JOBS=${JOBS:-4}
+    cp -a /opt/src /work/src
+    sed -i 's/well-balanced AIG/well-balanced AIG (local build)/' src/abc/src/base/abci/abc.c
+    rebuild abc /work/src /work/install "$JOBS"
+    /work/install/bin/abc -c "balance -h"
+    # end-recipe tool
+
+The last line prints the changed usage text. The same steps work for the
+other tools: edit a file under src/yosys or src/aig, then rebuild yosys or
+rebuild aig. ABC does not track header dependencies: after editing a .h file,
+touch the .c files that include it. Details below.
+
 Offline edits and builds
 
-Copy the sources before editing. Set JOBS to the desired parallelism,
+Copy the sources before editing, with cp -a so file times are kept. The
+copy includes the build trees of ABC, Yosys and aig, so rebuild only
+compiles the files you changed (ABC does not track header changes: touch
+the .c files that include an edited header). Set JOBS to the desired parallelism,
 for example JOBS=$(nproc). In a single shell, run the setup and just the
 rebuild commands you need.
 
     cd /work
     JOBS=$(nproc)
-    cp -r /opt/src /work/src
+    cp -a /opt/src /work/src
     export LSILS_ROOT=/work/src/lsils
     export PATH=/work/install/bin:$PATH
     rebuild abc /work/src /work/install "$JOBS"

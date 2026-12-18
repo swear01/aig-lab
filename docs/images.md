@@ -25,6 +25,8 @@ Ubuntu 套件以建置當下套件庫解析，版本列於映像內 `/opt/eda/pa
 | GCC/G++、CMake、CUDA | 包含編譯器、開發標頭及 Ninja，保留編譯和修改工具所需相依。驅動由主機提供。 |
 | CaDiCaL | 提供命令列、AIG 所需的修補版原始碼。外圈驗收方式維持既有獨立窮舉驗證。 |
 
+README.txt 的「Changing a tool」一節告訴模型：改工具很實用，原始碼在 `/opt/src`（`abc`、`yosys`、`aig`、`cadical`、`cli11`、`lsils`），複製用 `cp -a`，改一個檔後 `rebuild` 只需數秒（4 核實測：abc 約 1 秒、Yosys 約 8 秒、aig 約 11 秒），並附改 ABC 指令說明文字、重編、執行新執行檔的最小範例；`check_tools` 把該範例原樣取出執行並記錄耗時。映像保留 ABC、Yosys 的物件檔與 aig 的 Ninja 建置目錄（`/opt/src/{abc,yosys,build-aig}`），`rebuild` 重用，所以改單一檔案只重編該檔；複製要用 `cp -a` 以保留檔案時間。aig 建置目錄在 `/work/src` 路徑下產生，路徑與模型複製位置相同，CMake 才接受搬動。mockturtle 為純標頭，實測預編譯標頭只省約 1.8 秒標頭解析（重程式 `-O2` 約 8.4 秒，實例化佔大宗），且含 bill/percy 的標頭會與 abcsat 衝突，故未採用。
+
 通用建圖範例由 `lab_aig` 和 LSILS 提供。既有 IWLS 工作區含題目相關實作，未整包納入。來源及二進位雜湊見 `/opt/src/SHA256SUMS.sources` 和 `/opt/eda/SHA256SUMS`。
 
 ## 改寫與驗證
@@ -37,4 +39,4 @@ python3 -m bench.run "$CASE" --truth "$TRUTH" --solver harness/images/check_tool
   --timeout "$SECONDS_LIMIT" --output "/var/tmp/aig-lab/$CHECK_ID"
 ```
 
-測試先驗證原工具與 ABC 預設別名（含 `abc -s` 略過別名），用 `aigtools` 核對 AND fixture、反相輸出與讀寫往返，用 `taskaig` 為 AND fixture 建圖並以 ABC `cec` 對照 Yosys 建的圖、以 `aigtools` 核對，用 `help` 列出 GPU aig 的指令，在測試圖上逐一執行並確認 `rewrite_pair` 已移除，確認命令列 `aig help [NAME]` 與腳本內 `help` 輸出相同，再把 README 的 ABC 流程、背景搜尋範例與降深度流程原樣取出（降深度流程把 48 層的漣波加法器壓到 24 層內），在小圖上逐條執行（發現 ABC 錯誤字串即失敗，並以 `cec` 確認輸出與輸入等價），向 ABC、Yosys 和 GPU aig 的副本加入可檢查的識別字串，重編後逐一確認實際執行檔及修改，再次執行 GPU 往返，最後由容器外驗收圖。每次測試使用新容器，不呼叫模型。
+測試先驗證原工具與 ABC 預設別名（含 `abc -s` 略過別名），用 `aigtools` 核對 AND fixture、反相輸出與讀寫往返，用 `taskaig` 為 AND fixture 建圖並以 ABC `cec` 對照 Yosys 建的圖、以 `aigtools` 核對，用 `help` 列出 GPU aig 的指令，在測試圖上逐一執行並確認 `rewrite_pair` 已移除，確認命令列 `aig help [NAME]` 與腳本內 `help` 輸出相同，再把 README 的 ABC 流程、背景搜尋範例與降深度流程原樣取出（降深度流程把 48 層的漣波加法器壓到 24 層內），在小圖上逐條執行（發現 ABC 錯誤字串即失敗，並以 `cec` 確認輸出與輸入等價），以 `cp -a` 複製含建置樹的 `/opt/src`，向 ABC、Yosys 和 GPU aig 的副本各改一個原始檔並增量重編，記錄每個工具的耗時，逐一確認實際執行檔含該修改，再次執行 GPU 往返，最後由容器外驗收圖。每次測試使用新容器，不呼叫模型。
