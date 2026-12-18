@@ -106,7 +106,7 @@ def check_recipes():
         equivalent("in.aig", "out.aig")
         print("RECIPE", line, file=sys.stderr, flush=True)
     blocks = recipe_blocks(text)
-    if set(blocks) != {"start", "check", "depth"}:
+    if set(blocks) != {"start", "check", "depth", "tool"}:
         raise RuntimeError("README background recipes not found")
     Path("start.py").write_text(blocks["start"])
     Path("check.py").write_text(blocks["check"])
