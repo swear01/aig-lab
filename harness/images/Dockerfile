@@ -108,7 +108,7 @@ COPY --from=build-cadical /opt/eda/bin/cadical /opt/eda/bin/cadical
 COPY --from=headers /opt/src/lsils /opt/src/lsils
 COPY --from=headers /usr/local/bin/lsils-cxx /usr/local/bin/
 COPY --from=build-headers /opt/python /opt/python
-COPY aigtools.py /opt/python/
+COPY aigtools.py taskaig.py /opt/python/
 COPY README.txt /opt/eda/README.txt
 RUN --network=none <<'CHECKS'
 set -euo pipefail
@@ -117,7 +117,7 @@ mkdir -p "$site"
 printf '%s\n' /opt/python /opt/src/aig/tools/explore > "$site/aig_lab.pth"
 cat lsils/SHA256SUMS.sources >> SHA256SUMS.sources
 dpkg-query -W > /opt/eda/packages.tsv
-sha256sum /opt/eda/bin/{abc,aig,cadical,yosys} /opt/python/*.so /opt/python/aigtools.py > /opt/eda/SHA256SUMS
+sha256sum /opt/eda/bin/{abc,aig,cadical,yosys} /opt/python/*.so /opt/python/aigtools.py /opt/python/taskaig.py > /opt/eda/SHA256SUMS
 abc -q 'version'
 yosys -V
 echo 'module top(input a,b,output y); assign y=a&b; endmodule' > /tmp/check.v
@@ -125,6 +125,6 @@ yosys -q -p 'read_verilog /tmp/check.v; synth -top top; aigmap; write_aiger /tmp
 test -s /tmp/test.aig
 rm /tmp/check.v /tmp/test.aig
 cadical --version
-python3 -I -c 'import numpy, lab_aig, aigdriver, objective, aigtools; g = lab_aig.Graph(); g.output(g.and_(g.input(), g.input())); assert g.ands == 1 and g.aiger().startswith(b"aig ")'
+python3 -I -c 'import numpy, lab_aig, aigdriver, objective, aigtools, taskaig; g = lab_aig.Graph(); g.output(g.and_(g.input(), g.input())); assert g.ands == 1 and g.aiger().startswith(b"aig ")'
 CHECKS
 WORKDIR /work
