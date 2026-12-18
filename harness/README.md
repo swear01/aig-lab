@@ -11,6 +11,10 @@
 - `$INPUTS` 需含 `cases/<id>/{task.txt,function.py,case.json}` 及 `cases.jsonl`。每列包含 `id`、`case`（完整規格）、`input_count`、`artifacts`（以 `task/` 開頭的相對路徑及 SHA-256）、`truth_sha256` 和 `normalized_truth_sha256`（各輸出列以 LF 連接，無末尾換行）。主機會執行已審核的 `function.py`。私有 `$TRUTH_DIR/<id>.truth` 只供主機使用。
 - `$MANIFEST` 為已審核工具映像的 manifest，`id` 或 `image` 必須在允許清單內。核對 config digest 及逐層 RootFS DiffID，另存本機解析的執行 ID。依[原始碼映像](../docs/images.md)建置，保存 `manifest.json` 並核對批次設定中的 `image`。
 
+## 探索批次
+
+[e1-explore.json](../configs/batches/e1-explore.json) 與 e0-dev.json 只差主機（`AIG_HOST_1` 指第二台）與映像 digest。目的是在最新合併的 E1 環境上找下一批改進，不做正式量測。其他專案或建置佔用同機時，外部 CPU 干擾會讓耗時偏高，結果僅供開發。每次 main 合併新的 E1 項目，重建映像並更新 `image` 欄位。
+
 ## 試跑與核對
 
 指定新的私有目錄。以下命令會使用模型額度，僅在獲准後執行。
