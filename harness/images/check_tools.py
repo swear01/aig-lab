@@ -3,9 +3,13 @@
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
+import time
 
 import aigtools
 import lab_aig
@@ -50,6 +54,61 @@ def check(prefix):
     gpu_commands(prefix)
 
 
+ABC_ERRORS = ("Error", "failed", "no mapping", "not available", "only possible",
+              "only for", "There is no", "annot", "Empty network")
+
+
+def recipe_blocks(text):
+    return {name: textwrap.dedent(body) for name, body in
+            re.findall(r"^[ \t]*# begin-recipe (\w+)\n(.*?)^[ \t]*# end-recipe \1$", text, re.M | re.S)}
+
+
+def equivalent(first, second):
+    result = subprocess.run(["abc", "-c", f"cec {first} {second}"], capture_output=True, text=True)
+    if "are equivalent" not in result.stdout:
+        sys.stderr.write(result.stdout[-2000:] + result.stderr[-2000:])
+        raise RuntimeError(f"{second} is not equivalent to {first}")
+
+
+def check_recipes():
+    text = Path("/opt/eda/README.txt").read_text()
+    Path("adder.v").write_text("module top(input [7:0] a, input [7:0] b, output [8:0] y);"
+                               " assign y = a + b; endmodule")
+    command("yosys", "-q", "-p", "read_verilog adder.v; synth -top top; aigmap; write_aiger in.aig")
+    abc_lines = re.findall(r'^    (abc -c "[^"\n]*")$', text, re.M)
+    if len(abc_lines) < 6:
+        raise RuntimeError("README ABC recipes not found")
+    for line in abc_lines:
+        Path("out.aig").unlink(missing_ok=True)
+        result = subprocess.run(shlex.split(line), capture_output=True, text=True)
+        output = result.stdout + result.stderr
+        if result.returncode or any(word in output for word in ABC_ERRORS) or not Path("out.aig").exists():
+            sys.stderr.write(output[-3000:])
+            raise RuntimeError(f"README recipe failed: {line}")
+        equivalent("in.aig", "out.aig")
+        print("RECIPE", line, file=sys.stderr, flush=True)
+    blocks = recipe_blocks(text)
+    if set(blocks) != {"start", "check"}:
+        raise RuntimeError("README background recipes not found")
+    Path("start.py").write_text(blocks["start"])
+    Path("check.py").write_text(blocks["check"])
+    command("python3", "start.py")
+    deadline = time.monotonic() + 120
+    while True:
+        out = subprocess.run(["python3", "check.py"], capture_output=True, text=True, check=True).stdout
+        if out.count("done") == 2:
+            break
+        if time.monotonic() > deadline:
+            raise RuntimeError("background recipe did not finish\n" + out)
+        time.sleep(1)
+    for seed in (1, 2):
+        log = Path(f"search{seed}.log").read_text()
+        if any(word in log for word in ABC_ERRORS) or "and =" not in log:
+            raise RuntimeError("background recipe log:\n" + log[-2000:])
+        equivalent("in.aig", f"best{seed}.aig")
+    print("RECIPES OK", file=sys.stderr, flush=True)
+
+
 Path("test.v").write_text("module top(input a, input b, output y); assign y = a & b; endmodule")
 command("sha256sum", "-c", "/opt/eda/SHA256SUMS")
 command("cadical", "--version")
@@ -79,6 +138,7 @@ if "Networks are equivalent" not in equivalence.stdout:
     raise RuntimeError("taskaig graph differs from the Yosys graph")
 if aigtools.Aig.read("/work/start.aig").check() != dict(equivalent=True, ands=1, depth=1, counterexample=None):
     raise RuntimeError("aigtools rejects the taskaig graph")
+check_recipes()
 command("cp", "-r", "/opt/src", "/work/src")
 jobs = str(len(os.sched_getaffinity(0)))
 os.environ["PATH"] = "/work/install/bin:" + os.environ["PATH"]

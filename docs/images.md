@@ -29,7 +29,7 @@ Ubuntu 套件以建置當下套件庫解析，版本列於映像內 `/opt/eda/pa
 
 ## 改寫與驗證
 
-內圈讀取 [工具索引與範例](../harness/images/README.txt)，可在 `/work` 修改副本及重編。[離線整合測試](../harness/images/check_tools.py) 使用兩個單位元欄位、單位元 AND 輸出及獨立驗收表。使用外圈已審核的同規格 fixture，從本機選擇空閒槽位，執行前明確指定時限。
+內圈讀取 [工具索引與範例](../harness/images/README.txt)，內含面積與深度導向的 ABC 流程（含 `&get`/`&put` 與 mapping 的先後規則）、局部攤平後再平衡的通用作法，以及用 `subprocess.Popen` 在背景執行 `&deepsyn -T` 的寫法；README 不含任何題目資訊。可在 `/work` 修改副本及重編。[離線整合測試](../harness/images/check_tools.py) 使用兩個單位元欄位、單位元 AND 輸出及獨立驗收表。使用外圈已審核的同規格 fixture，從本機選擇空閒槽位，執行前明確指定時限。
 
 ```sh
 python3 -m bench.run "$CASE" --truth "$TRUTH" --solver harness/images/check_tools.py \
@@ -37,4 +37,4 @@ python3 -m bench.run "$CASE" --truth "$TRUTH" --solver harness/images/check_tool
   --timeout "$SECONDS_LIMIT" --output "/var/tmp/aig-lab/$CHECK_ID"
 ```
 
-測試先驗證原工具與 ABC 預設別名，用 `aigtools` 核對 AND fixture、反相輸出與讀寫往返，用 `taskaig` 為 AND fixture 建圖並以 ABC `cec` 對照 Yosys 建的圖、以 `aigtools` 核對，用 `help` 列出 GPU aig 的指令，在測試圖上逐一執行並確認 `rewrite_pair` 已移除，再向 ABC、Yosys 和 GPU aig 的副本加入可檢查的識別字串，重編後逐一確認實際執行檔及修改，再次執行 GPU 往返，最後由容器外驗收圖。每次測試使用新容器，不呼叫模型。
+測試先驗證原工具與 ABC 預設別名，用 `aigtools` 核對 AND fixture、反相輸出與讀寫往返，用 `taskaig` 為 AND fixture 建圖並以 ABC `cec` 對照 Yosys 建的圖、以 `aigtools` 核對，用 `help` 列出 GPU aig 的指令，在測試圖上逐一執行並確認 `rewrite_pair` 已移除，再把 README 的 ABC 流程與背景搜尋範例原樣取出，在小圖上逐條執行（發現 ABC 錯誤字串即失敗，並以 `cec` 確認輸出與輸入等價），向 ABC、Yosys 和 GPU aig 的副本加入可檢查的識別字串，重編後逐一確認實際執行檔及修改，再次執行 GPU 往返，最後由容器外驗收圖。每次測試使用新容器，不呼叫模型。
