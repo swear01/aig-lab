@@ -152,6 +152,22 @@ def check_depth_recipe(flow):
     print("DEPTH RECIPE", ands, depth, file=sys.stderr, flush=True)
 
 
+def check_tool_recipe():
+    """Run the README tool-change example verbatim and time it."""
+    blocks = recipe_blocks(Path("/opt/eda/README.txt").read_text())
+    if "tool" not in blocks:
+        raise RuntimeError("README tool recipe not found")
+    started = time.monotonic()
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", blocks["tool"]], capture_output=True, text=True,
+                            env={**os.environ, "JOBS": str(len(os.sched_getaffinity(0)))})
+    if result.returncode or "well-balanced AIG (local build)" not in result.stdout:
+        sys.stderr.write(result.stdout[-2000:] + result.stderr[-2000:])
+        raise RuntimeError("README tool recipe failed")
+    print(f"TOOL RECIPE {time.monotonic() - started:.1f}s", file=sys.stderr, flush=True)
+    shutil.rmtree("/work/src")
+    shutil.rmtree("/work/install")
+
+
 def abc_stats(path):
     """Return the ANDs and levels ABC reports; the fixture has too many inputs for aigtools."""
     out = subprocess.run(["abc", "-c", f"read_aiger {path}; print_stats"], capture_output=True, text=True).stdout
@@ -203,14 +219,17 @@ if "Networks are equivalent" not in equivalence.stdout:
 if aigtools.Aig.read("/work/start.aig").check() != dict(equivalent=True, ands=1, depth=1, counterexample=None):
     raise RuntimeError("aigtools rejects the taskaig graph")
 check_recipes()
-command("cp", "-r", "/opt/src", "/work/src")
+check_tool_recipe()
+command("cp", "-a", "/opt/src", "/work/src")
 jobs = str(len(os.sched_getaffinity(0)))
 os.environ["PATH"] = "/work/install/bin:" + os.environ["PATH"]
 for tool, path in (("abc", "abc/src/base/main/main.c"), ("yosys", "yosys/kernel/driver.cc"),
                    ("aig", "aig/src/main.cpp")):
     with (Path("src") / path).open("a") as source:
         source.write('\nconst char *lab_rebuild_marker = "local-tool-rebuilt";\n')
+    started = time.monotonic()
     command("rebuild", tool, "/work/src", "/work/install", jobs)
+    print(f"REBUILD {tool} {time.monotonic() - started:.1f}s", file=sys.stderr, flush=True)
     binary = Path(shutil.which(tool))
     if binary.parent != Path("/work/install/bin") or b"local-tool-rebuilt" not in binary.read_bytes():
         raise RuntimeError(f"missing local modification for {tool}")
