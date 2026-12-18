@@ -229,6 +229,33 @@ class AdapterTests(unittest.TestCase):
                     event = read(sorted(self.out.glob("call-*/result.json"))[-1])
                     self.assertEqual(event["status"], status)
 
+    def test_memory_exhaustion_is_model_result_outside_smoke(self):
+        task = self.out / "task"
+        task.mkdir()
+        for name in ("case.json", "function.py", "task.txt"):
+            (task / name).touch()
+        boot = "import sys; print('solver started', file=sys.stderr); print('MemoryError', file=sys.stderr); sys.exit(1)"
+        self.cfg.update(name="container", case={}, docker=[sys.executable, "-c", boot])
+        payload = dict(name="run_python", arguments=dict(code="pass"))
+        for smoke, oom, status in [(False, False, "solver_failed"), (False, True, "solver_failed"),
+                                   (True, False, "infrastructure_error"), (True, True, "infrastructure_error")]:
+            with self.subTest(smoke=smoke, oom=oom):
+                marker = self.out / "infra_error"
+                marker.unlink(missing_ok=True)
+                self.cfg["smoke"] = smoke
+                state = dict(Running=True, Error="", OOMKilled=oom)
+                with patch.object(bridge.run, "container_state", return_value=state):
+                    answer = bridge.dispatch(self.out, self.cfg, payload, child=False)
+                self.assertEqual(answer["status"], status)
+                self.assertEqual(marker.exists(), smoke)
+                event = read(sorted(self.out.glob("call-*/result.json"))[-1])
+                self.assertEqual(event.get("memory_exhausted"), None if smoke else True)
+        # A container that is gone is still an infrastructure failure.
+        self.cfg["smoke"] = False
+        (self.out / "infra_error").unlink()
+        with patch.object(bridge.run, "container_state", return_value=dict(Running=False, Error="", OOMKilled=True)):
+            self.assertEqual(bridge.dispatch(self.out, self.cfg, payload, child=False)["status"], "infrastructure_error")
+
     def test_live_mcp_pipe(self):
         env = adapters.tools_env(self.cfg, self.out, False)
         with subprocess.Popen([sys.executable, str(adapters.HERE / "mcp.py")],

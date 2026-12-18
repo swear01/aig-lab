@@ -104,7 +104,7 @@ def solve(out, batch, key, case, cpuset, truth, report):
             report["cgroup_start"] = slots.measure(docker, name, deadline, profile, cpuset)
             dump(out / "config.json", dict(deadline=deadline, key=key, model=batch["models"][key],
                  children=batch["children"], tool_info=batch["tool_info"],
-                 provider_retry=batch["provider_retry"], case=spec,
+                 provider_retry=batch["provider_retry"], smoke=batch["mode"] == "smoke", case=spec,
                  truth=str(truth), docker=docker, name=name))
             with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"]):
                 metrics = adapters.harness(out, prompt, deadline)
