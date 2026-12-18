@@ -47,6 +47,10 @@ def check(prefix):
     command("yosys", "-q", "-p", "read_verilog test.v; synth -top top; aigmap; write_aiger test.aig")
     command("abc", "-c", f"read_aiger test.aig; strash; balance; write_aiger {prefix}.aig")
     command("abc", "-c", f"read_aiger {prefix}.aig; resyn2; compress2rs; print_stats")
+    skipped = subprocess.run(["abc", "-s", "-c", f"read_aiger {prefix}.aig; resyn2"],
+                             capture_output=True, text=True)
+    if "unknown command 'resyn2'" not in skipped.stdout + skipped.stderr:
+        raise RuntimeError("abc -s should skip the startup aliases, as README.txt says")
     with Session("aig", f"/work/{prefix}.aig", lock_path=None) as engine:
         engine.run("balance")
         engine.write(f"/work/{prefix}-gpu.aig")
