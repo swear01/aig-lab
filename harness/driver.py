@@ -111,6 +111,7 @@ def solve(out, batch, key, case, cpuset, truth, report):
                 report["elapsed"] = time.monotonic() - start
                 cleanup = time.monotonic() + batch["archive_seconds"]
                 report["cgroup"] = slots.measure(docker, name, cleanup, profile, cpuset)
+                report["memory_events"] = slots.memory_events(report["cgroup_start"], report["cgroup"])
             if metrics.get("timeout"):
                 stop = "timeout"
             elif metrics.get("finish") in ("stop", "success") and not metrics.get("failure"):

@@ -215,6 +215,8 @@ def audit_run(folder, batch, case, truth, alias):
     check(limits["cpuset"] in batch["cpusets"], "wrong CPU slot")
     for key in ("cgroup_start", "cgroup"):
         slots.validate_cgroup(record[key], profile, limits["cpuset"])
+    check(record["memory_events"] == slots.memory_events(record["cgroup_start"], record["cgroup"]),
+          "memory events differ from cgroup measurements")
     check(case["id"] == record["case_name"] and case["case"] == record["case"], "wrong task")
     check(case["case"]["depth"] == batch["depth"], "wrong depth target")
     check(run.digest(truth) == record["truth_sha256"] == case["truth_sha256"], "truth mismatch")
@@ -261,12 +263,23 @@ def retry_counts(folder):
                 provider_retry_exhausted=sum(not r["success"] for r in ends) + open_requests)
 
 
+def memory_counts(folder):
+    """Container memory events for any run with a record. A model result, except in the smoke."""
+    try:
+        events = read(folder / "run.json")["memory_events"]
+        return {"memory_" + key: events[key] for key in slots.MEMORY_EVENTS}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 def smoke_evidence(row):
     """A model can time out or fail to solve, but we must observe actual tool execution."""
     check(row["served"], "smoke lacks a confirmed model response")
     check(row["snapshot_ok"], "smoke workspace was not archived")
     executed = {"run_python/executed", "submit/passed", "submit/over_depth", "submit/not_equivalent"}
     check(any(row["outcomes"].get(k) for k in executed), "smoke lacks a completed tool execution")
+    # The smoke checks that the profile is large enough, so any memory event stops the batch here.
+    check(not any(row.get("memory_" + k) for k in slots.MEMORY_EVENTS), "smoke reached the memory limit")
 
 
 def audit(out, truth_dir):
@@ -288,7 +301,7 @@ def audit(out, truth_dir):
             label = run_label(batch, alias, case_id)
             check(Path(label).name == label, "invalid run label")
             row = dict(label=label, case=case_id, model=model["model"], effort=model["effort"],
-                       **retry_counts(out / label))
+                       **retry_counts(out / label), **memory_counts(out / label))
             try:
                 row.update(audit_run(out / label, batch, case, truth, alias))
                 if batch.get("mode") == "smoke":
@@ -316,7 +329,10 @@ def export(out, rows):
                    problems={r["label"]: r["error"] for r in rows if r["state"] != "verified"},
                    provider_retries={m: {k: sum(r.get("provider_retry_" + k, 0) for r in rows if r["model"] == m)
                                          for k in ("recovered", "exhausted", "attempts")}
-                                     for m in dict.fromkeys(r["model"] for r in rows)})
+                                     for m in dict.fromkeys(r["model"] for r in rows)},
+                   memory_event_runs={m: sum(any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)
+                                             for r in rows if r["model"] == m)
+                                      for m in dict.fromkeys(r["model"] for r in rows)})
     lines = [
         "# E0 開發紀錄",
         "",
@@ -328,6 +344,12 @@ def export(out, rows):
         "|---|---:|---:|---:|",
         *(f"| {m} | {n['recovered']} | {n['exhausted']} | {n['attempts']} |"
           for m, n in summary["provider_retries"].items()),
+        "",
+        "容器記憶體事件（含未通過稽核的組；屬模型結果，不列為基礎設施錯誤）：",
+        "",
+        "| 模型 | 觸及記憶體上限的組數 |",
+        "|---|---:|",
+        *(f"| {m} | {n} |" for m, n in summary["memory_event_runs"].items()),
         "",
         "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 |",
         "|---|---|---|---:|---:|---:|---:|---:|---|",

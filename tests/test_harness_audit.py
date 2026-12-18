@@ -65,7 +65,7 @@ class AuditTests(unittest.TestCase):
                            cpu_interference=dict(capacity_seconds=1), model="dummy", case_name="taskID", case=task, stop_class="auto",
                            infrastructure_errors=[], cgroup=cgroup, cgroup_start=cgroup.copy(),
                            requested_effort="test", provider_retry=batch["provider_retry"],
-                           provider_retries=[],
+                           provider_retries=[], memory_events=dict(oom=0, oom_kill=0, max=0),
                            versions={"image_id": batch["identity"]["daemon_id"]}, timeout=batch["duration"],
                            start=1, elapsed=3, truth_sha256=run.digest(truth), snapshot_ok=False,
                            batch_sha256=run.digest((out / "batch.json").read_bytes()),
@@ -105,6 +105,22 @@ class AuditTests(unittest.TestCase):
         self.assertIn("pids.events", self.replay()["error"])
         self.record["infrastructure_errors"] = ["exec failed"]
         self.assertIn("exec failed", self.replay()["error"])
+
+    def test_memory_events_are_model_results(self):
+        self.record["cgroup"]["memory.events"] = {"max": 5, "oom": 3, "oom_kill": 1}
+        self.assertIn("memory events differ", self.replay()["error"])
+        self.record["memory_events"] = dict(oom=3, oom_kill=1, max=5)
+        row = self.replay()
+        self.assertEqual(row["state"], "verified", row)
+        self.assertEqual((row["memory_oom"], row["memory_oom_kill"], row["memory_max"]), (3, 1, 5))
+        with patch("builtins.print"):
+            audit.export(self.out, [row])
+        self.assertEqual(read(self.out / "summary.json")["memory_event_runs"], {"dummy": 1})
+        self.assertIn("| dummy | 1 |", (self.out / "summary.md").read_text())
+        # The smoke still stops on them: it checks that the profile is large enough.
+        audit.smoke_evidence(dict(row, snapshot_ok=True, memory_oom=0, memory_oom_kill=0, memory_max=0))
+        with self.assertRaisesRegex(ValueError, "smoke reached the memory limit"):
+            audit.smoke_evidence(dict(row, snapshot_ok=True))
 
     def test_retries_counted_for_rejected_runs(self):
         start = dict(event="start", attempt=1)

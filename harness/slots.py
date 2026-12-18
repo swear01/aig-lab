@@ -124,6 +124,8 @@ def reserve(profile, cpuset):
         yield
 
 
+MEMORY_EVENTS = ("oom", "oom_kill", "max")
+
 PROBE = """\
 import json
 import os
@@ -159,11 +161,19 @@ def validate_cgroup(values, profile, cpuset):
     for key, limit in expected.items():
         if values[key] != limit:
             raise ValueError(f"{key} expected {limit}, got {values[key]}")
-    for key in ("oom", "oom_kill", "max"):
-        if values["memory.events"][key]:
-            raise ValueError(f"memory.events {key} reached {values['memory.events'][key]}")
+    events = values["memory.events"]
+    if any(type(events.get(key)) is not int or events[key] < 0 for key in MEMORY_EVENTS):
+        raise ValueError(f"invalid memory.events {events}")
     if values["pids.events"]["max"]:
         raise ValueError(f"pids.events max reached {values['pids.events']['max']}")
+
+
+def memory_events(start, end):
+    """Container memory events during the run. They are model results, not infrastructure errors."""
+    counts = {key: end["memory.events"][key] - start["memory.events"][key] for key in MEMORY_EVENTS}
+    if any(value < 0 for value in counts.values()):
+        raise ValueError(f"memory.events decreased: {counts}")
+    return counts
 
 
 def measure(docker, name, deadline, profile, cpuset):
