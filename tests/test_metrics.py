@@ -46,6 +46,23 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(report["cpu_interference"]["container_seconds"], .0001)
         query.assert_called_with(timeout=30)
 
+    @patch("harness.metrics.os.getloadavg")
+    @patch("harness.metrics.slots.gpu_status")
+    def test_host_load_recorded_with_peak_and_at_failure(self, query, load):
+        load.side_effect = [(1.0, 5.0, 2.0), (4.0, 3.0, 2.5), (130.0, 60.0, 9.0)]
+        error = RuntimeError("slow")
+        error.queries = []
+        query.side_effect = [sample(1, 800, 45), sample(1, 800, 45), error]
+        report = {"cgroup_start": {"usage_usec": 100}}
+        with metrics.monitor(report, {"gpus": ["0"]}, "0", 60, 30) as stats:
+            metrics.sample_gpu(stats, ["0"])
+            report["cgroup"] = {"usage_usec": 200}
+            with self.assertRaises(RuntimeError):
+                metrics.sample_gpu(stats, ["0"])
+        self.assertEqual([s["load_average"] for s in stats["samples"]], [[1.0, 5.0, 2.0], [4.0, 3.0, 2.5]])
+        self.assertEqual(stats["peak_load_average"], [4.0, 5.0, 2.5])
+        self.assertEqual(stats["error"]["load_average"], [130.0, 60.0, 9.0])
+
     @patch("harness.metrics.slots.gpu_status")
     def test_missing_requested_gpu_blocks_start(self, query):
         query.return_value = sample(1, 12, 0)

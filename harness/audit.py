@@ -351,7 +351,7 @@ def export(out, rows):
                                              for r in rows if r["model"] == m)
                                       for m in dict.fromkeys(r["model"] for r in rows)})
     lines = [
-        "# E0 開發紀錄",
+        f"# {read(out / 'batch.json')['version'].upper()} 開發紀錄",
         "",
         f"已核對 {summary['verified']} / {summary['planned']} 組，達標 {summary['passed']} 組。",
         "",
@@ -368,12 +368,14 @@ def export(out, rows):
         "|---|---:|",
         *(f"| {m} | {n} |" for m, n in summary["memory_event_runs"].items()),
         "",
-        "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 |",
-        "|---|---|---|---:|---:|---:|---:|---:|---|",
+        "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 | 主機負載峰值（1/5/15 分） |",
+        "|---|---|---|---:|---:|---:|---:|---:|---|---|",
     ]
     for row in rows:
         cells = [row.get(k, "—") for k in ("label", "state", "stop", "ands", "depth", "first_seconds",
                                            "seconds", "total", "token_status")]
+        peak = (row.get("gpu_sampling") or {}).get("peak_load_average")
+        cells.append("/".join(f"{v:.1f}" for v in peak) if peak else "—")
         lines.append("| " + " | ".join(str(round(v, 3) if isinstance(v, float) else v) for v in cells) + " |")
     lines.extend(f"\n- {label}　{why}" for label, why in summary["problems"].items())
     report = "\n".join(lines) + "\n"

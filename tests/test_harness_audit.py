@@ -108,6 +108,24 @@ class AuditTests(unittest.TestCase):
         self.record["gpu_sampling"]["count"] = 2
         self.assertEqual(self.replay()["gpu_sampling"]["slowest_query_seconds"], 7.25)
 
+    def test_summary_shows_batch_version_and_host_load_peak(self):
+        old = self.replay()
+        self.assertEqual(old["state"], "verified", old)
+        with patch("builtins.print"):
+            audit.export(self.out, [old])
+        text = (self.out / "summary.md").read_text()
+        self.assertTrue(text.startswith("# E0 開發紀錄"))
+        self.assertTrue(text.splitlines()[-1].endswith("| — |"))
+        self.record["gpu_sampling"]["peak_load_average"] = [130.04, 60.0, 9.25]
+        with patch("builtins.print"):
+            audit.export(self.out, [self.replay()])
+        self.assertTrue((self.out / "summary.md").read_text().splitlines()[-1].endswith("| 130.0/60.0/9.2 |"))
+        batch = read(self.out / "batch.json")
+        dump(self.out / "batch.json", dict(batch, version="e2"))
+        with patch("builtins.print"):
+            audit.export(self.out, [old])
+        self.assertTrue((self.out / "summary.md").read_text().startswith("# E2 開發紀錄"))
+
     def test_counterfeit_or_late_verdict(self):
         event = self.record["calls"][0]
         event["end"] = 20
