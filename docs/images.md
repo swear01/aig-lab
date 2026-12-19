@@ -10,7 +10,7 @@
 python3 -m harness.images.build --jobs "$JOBS" --out "/var/tmp/aig-lab/$BUILD_ID"
 ```
 
-要限制建置使用的 CPU 時，先建立 `docker-container` 驅動的 buildx builder（`--driver-opt cpuset-cpus=…`；`taskset` 管不到 BuildKit），再加 `--builder NAME`。此時只在輸出目錄寫出 `image.tar`（OCI 格式）與 `manifest.json`，不動 Docker 映像庫；`docker load -i image.tar` 之後，containerd store 以 manifest digest 為映像 ID。
+要限制建置使用的 CPU 時，先建立 `docker-container` 驅動的 buildx builder（`--driver-opt cpuset-cpus=…`；`taskset` 管不到 BuildKit），再加 `--builder NAME`。此時只在輸出目錄寫出 `image.tar`（OCI 格式，另附 `manifest.json`，classic 與 containerd store 都能載入）與 `manifest.json`，不動 Docker 映像庫；`docker load -i image.tar` 之後，containerd store 以 manifest digest 為映像 ID。
 
 使用新目錄。解析本機 Docker 端點後，建置、映像檢查與匯出都使用輸出目錄下獨立的 `.docker` 設定，不沿用操作者的 Docker CLI 登入或代理設定。建置完成後的 `manifest.json` 可作為批次的 `--manifest`，其 `image` 物件對應版本目錄的 `image.json`（例如 [E0](../configs/versions/e0/image.json)）。建置入口不會自行改寫批次。保留原始 `metadata.json`、`run.json`、建置日誌和映像。先在一台建置，再用 `docker image save` 和 `docker image load` 傳遞同一份映像。兩機均需通過 [config digest 與有序 RootFS 驗證](./environment.md#執行與驗收)。
 

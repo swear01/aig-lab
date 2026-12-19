@@ -46,7 +46,7 @@ class ImageTest(unittest.TestCase):
             Path(args[args.index("--metadata-file") + 1]).write_text("{}")
             with tarfile.open(archive, "w") as tar:
                 add(tar, "index.json", {"manifests": [{"digest": manifest}]})
-                add(tar, "blobs/sha256/" + "b" * 64, {"config": {"digest": config}})
+                add(tar, "blobs/sha256/" + "b" * 64, {"config": {"digest": config}, "layers": [{"digest": layer}]})
                 add(tar, "blobs/sha256/" + "a" * 64, {"rootfs": {"diff_ids": [layer]}})
 
         with patch.object(build.run, "docker_endpoint", return_value=self.endpoint), \
@@ -54,6 +54,9 @@ class ImageTest(unittest.TestCase):
                 patch.object(build, "Path", return_value=self.base):
             build.build(self.out, 2, "pinned")
         called.assert_called_once()
+        with tarfile.open(self.out / "image.tar") as tar:
+            self.assertEqual(json.load(tar.extractfile("manifest.json")),
+                             [dict(Config="blobs/sha256/" + "a" * 64, RepoTags=None, Layers=["blobs/sha256/" + "c" * 64])])
         self.assertEqual(build.read(self.out / "manifest.json")["image"],
                          dict(config_digest=config, layers=[layer], daemon_ids=[manifest, config]))
 
