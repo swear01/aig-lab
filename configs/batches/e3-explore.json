@@ -17,6 +17,15 @@
       "allowed_responses": [
         "claude-sonnet-5-5"
       ]
+    },
+    "haiku": {
+      "adapter": "claude",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "effort": "high",
+      "allowed_responses": [
+        "claude-haiku-5-5"
+      ]
     }
   },
   "duration": 1200,
