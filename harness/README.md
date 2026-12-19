@@ -15,7 +15,7 @@
 
 [e2-explore.json](../configs/batches/e2-explore.json) 與 e0-dev.json 只差主機（`AIG_HOST_1` 指第二台）與 `version`。目的是在最新未凍結的版本上找下一批改進，不做正式量測。其他專案或建置佔用同機時，外部 CPU 干擾會讓耗時偏高，結果僅供開發。版本的環境文字（`environment.json`）與映像（`image.json`）在 `configs/versions/<版本>/`，題目陳述在 `configs/task.json`；批次設定以 `version`、`task` 指向它們。[e1-dev.json](../configs/batches/e1-dev.json) 與 e0-dev.json 只差 `version`，用於凍結的 E1 與 E0 配對。
 
-[e0-dev-flash.json](../configs/batches/e0-dev-flash.json) 與 e0-dev.json 只差模型：只含 DeepSeek Flash（pi 串流，`opencode-go` provider）。Flash 自成一條進度線，在槽位空檔插入，可以落後；opus 與 luna 不等它。Flash 的某一輪跑完後照常 audit，並和 opus、luna 同版本的結果配對。Flash 的 E0 與 E1 兩臂須在同一台主機上跑。
+[e0-dev-flash.json](../configs/batches/e0-dev-flash.json) 與 e0-dev.json 只差模型：只含 DeepSeek Flash（pi 串流，`opencode-go` provider）。Flash 自成一條進度線，在槽位空檔插入，可以落後；sonnet 與 luna 不等它。Flash 的某一輪跑完後照常 audit，並和 sonnet、luna 同版本的結果配對。Flash 的 E0 與 E1 兩臂須在同一台主機上跑。
 
 ## 試跑與核對
 
