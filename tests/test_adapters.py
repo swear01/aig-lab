@@ -82,6 +82,50 @@ class AdapterTests(unittest.TestCase):
             adapters.capture(dict(type="system", subtype="init", model="test", tools=["shell"]),
                              self.cfg, report)
 
+    def test_claude_init_must_show_no_outside_context(self):
+        self.spec["adapter"] = "claude"
+        report = dict(messages=[], child=True)
+        builtin = dict(name="cc-plugin-x", path="builtin", source="cc-plugin-x@builtin")
+        init = dict(type="system", subtype="init", model="test",
+                    tools=["mcp__lab__" + t for t in adapters.tool_names(self.cfg, True)],
+                    skills=[], slash_commands=[], plugins=[builtin], agents=["claude"], apiKeySource="none",
+                    additional_directories=[])
+        adapters.capture(init, self.cfg, report)
+        self.assertEqual(report["isolation"]["plugins"], [builtin])
+        user = dict(name="mine", path="/home/x/.claude/plugins/mine", source="mine@market")
+        for fields in (dict(skills=["s"]), dict(slash_commands=["c"]), dict(plugins=[builtin, user]),
+                       dict(skills=None), dict(slash_commands=None), dict(plugins=None), dict(plugins=["x"]),
+                       dict(plugins=[dict(builtin, source=None)])):
+            with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "outside context"):
+                adapters.capture(dict(init, **fields), self.cfg, dict(messages=[], child=True))
+
+    def test_api_billing_uses_key_helper(self):
+        self.spec.update(adapter="claude", billing="api", billing_effective="api",
+                         api=dict(key_env="KEY_ENV", expected_org="org"))
+        args = adapters.command(self.cfg, self.out)
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings, {"apiKeyHelper": "printenv KEY_ENV"})
+        init = dict(type="system", subtype="init", model="test",
+                    tools=["mcp__lab__" + t for t in adapters.tool_names(self.cfg, True)],
+                    skills=[], slash_commands=[], plugins=[], apiKeySource="none")
+        with self.assertRaisesRegex(RuntimeError, "API key source"):
+            adapters.capture(init, self.cfg, dict(messages=[], child=True))
+        report = dict(messages=[], child=True)
+        adapters.capture(dict(init, apiKeySource="apiKeyHelper"), self.cfg, report)
+        self.assertEqual(report["api_key_source"], "apiKeyHelper")
+        self.spec["billing_effective"] = "subscription"
+        self.assertNotIn("--settings", adapters.command(self.cfg, self.out))
+
+    def test_pi_api_billing_uses_api_provider_and_key_command(self):
+        self.spec.update(billing="api", billing_effective="api",
+                         api=dict(provider="openai", key_env="KEY_ENV", expected_org="org"))
+        args = adapters.command(self.cfg, self.out)
+        self.assertEqual(args[args.index("--provider") + 1], "openai")
+        dest = Path(tempfile.mkdtemp(dir=self.out.parent))
+        adapters.pi_agent_dir(self.cfg, dest)
+        self.assertFalse((dest / "auth.json").is_symlink())
+        self.assertEqual(read(dest / "auth.json"), {"openai": dict(type="api_key", key="!printenv KEY_ENV")})
+
     def retry_events(self, *steps):
         """Feed pi events: "blocked"/"other" end a request with that error, "ok" succeeds,
         "retry" starts a retry, "retried"/"gave_up" end one."""
@@ -150,6 +194,31 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(read(dest / "settings.json"), settings)
         self.assertEqual(sorted(p.name for p in dest.iterdir()), ["auth.json", "settings.json"])
         self.assertEqual((dest / "auth.json").readlink(), self.agent / "auth.json")
+
+    def test_auto_compact_limit(self):
+        self.assertIsNone(adapters.auto_compact(None, self.spec))
+        self.assertEqual(adapters.auto_compact(400000, dict(context_window=1000000)),
+                         dict(limit=400000, context_window=1000000, override=True))
+        self.assertEqual(adapters.auto_compact(400000, dict(context_window=272000)),
+                         dict(limit=272000, context_window=272000, override=False))
+        dest = Path(tempfile.mkdtemp(dir=self.out.parent))
+        cfg = dict(self.cfg, auto_compact_tokens=400000, model=dict(self.spec, context_window=1000000))
+        self.assertEqual(adapters.pi_agent_dir(cfg, dest)["compaction"], dict(enabled=True, reserveTokens=600000))
+        dest = Path(tempfile.mkdtemp(dir=self.out.parent))
+        cfg = dict(cfg, model=dict(self.spec, context_window=272000))
+        self.assertNotIn("compaction", adapters.pi_agent_dir(cfg, dest))
+
+    def test_claude_compact_window_env(self):
+        self.spec.update(adapter="claude", context_window=1000000)
+        dump(self.out / "config.json", dict(self.cfg, auto_compact_tokens=400000))
+        script = ("import os, sys; print(__import__('json').dumps(dict(type='result', subtype='success', "
+                  "result=os.environ.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW', ''))))")
+        with patch.dict(os.environ, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="50"), \
+                patch.object(adapters, "command", return_value=[sys.executable, "-c", script]):
+            result = adapters.harness(self.out, "public", self.cfg["deadline"])
+        self.assertEqual(result["text"], "400000")
+        self.assertEqual(result["client_env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "400000")
+        self.assertNotIn("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", result["client_env"])
 
     def test_pi_run_uses_private_agent_dir(self):
         dump(self.out / "config.json", self.cfg)

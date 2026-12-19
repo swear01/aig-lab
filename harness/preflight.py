@@ -9,7 +9,7 @@ import time
 
 from bench import run
 from bench.verify import verify
-from harness import identity, slots
+from harness import billing, identity, slots
 from harness.common import ROOT, dump, fingerprint, read
 
 REFERENCES = [
@@ -176,6 +176,8 @@ def freeze(args, cfg, work):
                                     rule=refs["rule"], source=refs["source"])
     records = freeze_cases(work, batch, args.inputs, args.truth_dir, refs["references"])
     batch["cases_sha256"] = run.digest((work / "cases.jsonl").read_bytes())
+    # API billing must use the expected organization's key; a mismatch stops the batch here.
+    batch["billing"] = {key: billing.choose(model) for key, model in cfg["models"].items()}
     batch["tool_manifest"] = read(args.manifest)
     docker = ["docker", "--config", str(work / ".docker"), "--host", run.docker_endpoint()]
     batch["identity"] = identity.verify_image(docker, cfg["image"])

@@ -47,6 +47,8 @@ flowchart TD
 | 外圈開發 | 可讀所有題目、過往與當前紀錄、候選、錯誤和分數。當批不可回寫，變更於下一批生效 |
 | 事後歸因 | 可從相同決策前綴分支，隱去一筆回饋後重問。只用於診斷，不能當獨立成績 |
 
+**自動壓縮上限。** 批次設定的 `auto_compact_tokens`（目前 400K）是各 client 開始壓縮 context 的上限；模型的 context window（各模型設定的 `context_window`）較小時，改用該模型本身的上限，不另設定。Claude Code 以 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 傳入，記在每次呼叫的 `client_env`；harness 先清掉操作者環境裡其他壓縮相關變數。Pi 在 context tokens 超過 `contextWindow - reserveTokens` 時壓縮，harness 把 `reserveTokens` 設為 window 減上限，寫進該次的 `settings.json`（`pi_settings`）。目前 luna 的 window 是 272K，小於 400K，所以沿用 Pi 預設。每組的 `run.json` 記下 `auto_compact`（上限、window、是否覆寫）。沒有這個欄位的舊設定，照 client 的預設執行。加入此設定前的批次，單次呼叫的 context 最高約 131K，沒有達到 400K，所以和之後的批次仍可配對。
+
 若要研究連續學習，另設同順序的兩組。一組逐題清空，一組只帶入前題產生的工具與筆記。換順序複驗，另計維護成本。用開發題做，避免污染正式對照。
 
 ## 執行與驗收
@@ -120,6 +122,12 @@ flowchart LR
   - 稽核摘要按模型列出重試成功、重試用盡的請求數與重試次數。未通過稽核的組（例如重試用盡而判為基礎設施錯誤）也計入。
   - `harness.compare` 只配對 `provider_retry` 相同的兩組，不同或缺值時判為 `environment_mismatch`。
 - **E0 開發批次的重試**　加入 `provider_retry` 前的 E0 開發批次，Pi 讀的是主機上的全域 Pi 設定，實際啟用 agent 層與 provider 層各 6 次重試，但沒有記錄在批次或 `run.json`。provider 層重試不會出現在事件串流。Pi 的 agent 層不會重試 Codex 的 `Request blocked.`，所以這類錯誤照常判為基礎設施錯誤。之後的批次改用上述設定。
+- **計費方式**　每個模型的 `billing` 是 `subscription` 或 `api`，只改設定就能切換。`api` 另指定 `api.key_env`（金鑰所在的環境變數名）與 `api.expected_org`；Pi 另指定 API provider（`api.provider`，例如 `openai`，不走 `openai-codex` 訂閱）。
+  - 金鑰不寫進參數或檔案：Claude Code 以 `--settings` 的 `apiKeyHelper` 執行 `printenv` 取得；Pi 的 `auth.json` 改成 `!printenv` 指令。
+  - 批次 preflight 和每組開始前都會用該金鑰查詢模型清單，比對回應標頭的組織（Anthropic 為 `anthropic-organization-id`，OpenAI 為 `openai-organization`），不符就判為基礎設施錯誤並停下。
+  - Claude 的 init 事件 `apiKeySource` 在訂閱時須為 `none`，API 時須為 `apiKeyHelper`。
+  - [configs/billing.json](../configs/billing.json) 記帳本位置、各帳戶預算與停止餘裕，以及官方單價。每組結束後依各請求的 usage 和單價估算花費，寫入私有帳本（不進 git）。帳本只放在共用的 home，所以只有能讀到它的主機會用 API；其他主機與預算用完（累計估算達到預算減餘裕）或額度不足之後，新的組自動改用訂閱，正在跑的組不中斷。API 回報額度不足時判為基礎設施錯誤，並在帳本記下該帳戶額度已用完；補充額度後，要刪掉帳本裡那一行才會再用 API。預算只在每組開始時檢查，同時進行的組可能稍微超出，停止餘裕就是為此保留。無法估算花費的組仍寫入帳本（`usd` 為空並附原因），並判為基礎設施錯誤。帳本有損壞的行時，所有 API 組都會停下，不會略過。
+  - 計費方式不改變量尺（模型、強度、時間都相同），所以 API 與訂閱的組可以配對。`batch.json` 與每組 `run.json` 都記下 `billing`（要求與實際方式、帳戶、組織、改用訂閱的原因、估算花費）。
 - Claude Code 以 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` 執行，關閉在背景以小模型產生 session 標題的請求（見 [Claude Code 環境變數](https://code.claude.com/docs/en/env-vars)）。這個請求會讓 Haiku 出現在 `modelUsage`，被 `allowed_responses` 檢查判為基礎設施錯誤；請求是否在結果事件前完成並不固定，所以只會偶發。`modelUsage` 的檢查維持不變。
 - `response_models` 保存回應提供的 `responseModel`，`provider_efforts` 僅列上游明報的強度。模型字串未必能識別實際路由，請求的強度也無法證明上游已採用。推理 token 數見 `reasoning_tokens`，完整性見 `reasoning_status`。
 

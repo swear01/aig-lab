@@ -22,6 +22,12 @@ PI_AGENT_FILES = ("auth.json", "models.json")
 PI_CARRIED_SETTINGS = ("transport", "httpIdleTimeoutMs")
 # pi treats a Codex "Request blocked." as final; harness/pi.ts marks it retryable with this suffix.
 PI_RETRY_MARK = " [aig-lab: provider temporarily unavailable]"
+# Environment the harness sets for the Claude CLI, recorded in each call's metrics.
+CLAUDE_CLIENT_ENV = ("CLAUDE_CODE_MAX_RETRIES", "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+
+# Init fields that show what outside context the Claude CLI loaded; skills, slash commands and
+# non-builtin plugins must be absent.
+ISOLATION_FIELDS = ("skills", "slash_commands", "plugins", "agents", "additional_directories")
 
 
 def tool_names(cfg, child):
@@ -43,9 +49,15 @@ def tools_env(cfg, out, child):
     }
 
 
+def uses_api(spec):
+    return spec.get("billing_effective") == "api"
+
+
 def command(cfg, out, child=False):
     spec = cfg["model"]
     model, effort = spec["model"], spec["effort"]
+    # API billing: the CLI asks this helper for the key, so the key never appears in arguments or files.
+    api = ["--settings", json.dumps({"apiKeyHelper": f"printenv {spec['api']['key_env']}"})] if uses_api(spec) else []
     if any("fable" in name.lower() for name in [model, *spec["allowed_responses"]]):
         raise ValueError("disallowed model")
     if spec["adapter"] == "claude":
@@ -55,7 +67,7 @@ def command(cfg, out, child=False):
         }}}
         return [
             "claude", "-p", "--restricted", "--permission-mode", "dontAsk", "--model", model,
-            "--effort", effort, "--setting-sources", "project", "--strict-mcp-config",
+            "--effort", effort, "--setting-sources", "project", *api, "--strict-mcp-config",
             "--mcp-config", json.dumps(mcp), "--disable-slash-commands", "--no-session-persistence",
             "--tools", "", "--allowedTools", ",".join("mcp__lab__" + t for t in tool_names(cfg, child)),
             "--output-format", "stream-json", "--verbose",
@@ -63,7 +75,8 @@ def command(cfg, out, child=False):
     if spec["adapter"] != "pi":
         raise ValueError("unknown adapter")
     return [
-        "pi", "-p", "--provider", spec["provider"], "--model", model, "--thinking", effort,
+        "pi", "-p", "--provider", spec["api"]["provider"] if uses_api(spec) else spec["provider"],
+        "--model", model, "--thinking", effort,
         "--no-session", "--no-builtin-tools", "--no-mcp", "--no-extensions", "-e", str(HERE / "pi.ts"),
         "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes",
         "--no-approve", "--mode", "json",
@@ -77,14 +90,31 @@ def pi_agent_dir(cfg, dest, source=None):
     base = read_json(source / "settings.json")
     provider = {k: v for k, v in base.get("retry", {}).get("provider", {}).items() if k == "timeoutMs"}
     settings = {k: base[k] for k in PI_CARRIED_SETTINGS if k in base}
+    compact = auto_compact(cfg.get("auto_compact_tokens"), cfg["model"])
+    if compact and compact["override"]:
+        # pi compacts once context tokens exceed contextWindow - reserveTokens.
+        settings["compaction"] = dict(enabled=True, reserveTokens=compact["context_window"] - compact["limit"])
     # Provider-level retries are invisible in the event stream, so every retry is an agent retry.
     settings["retry"] = dict(enabled=True, maxRetries=policy["max_retries"],
                              baseDelayMs=policy["base_delay_ms"], provider=dict(provider, maxRetries=0))
     for name in PI_AGENT_FILES:
-        if (source / name).exists():
+        if name == "auth.json" and uses_api(cfg["model"]):
+            # pi runs this command when it needs the key, so the key is not written to the agent directory.
+            api = cfg["model"]["api"]
+            (dest / name).write_text(json.dumps({api["provider"]: dict(
+                type="api_key", key=f"!printenv {api['key_env']}")}) + "\n")
+        elif (source / name).exists():
             (dest / name).symlink_to(source / name)
     (dest / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     return settings
+
+
+def auto_compact(limit, spec):
+    """Where the client compacts: the configured limit, or the model's own window when that is smaller."""
+    if limit is None:
+        return None
+    window = spec["context_window"]
+    return dict(limit=min(limit, window), context_window=window, override=limit < window)
 
 
 def read_json(path):
@@ -99,9 +129,20 @@ def capture(obj, cfg, report):
     if spec["adapter"] == "claude":
         if kind == "system" and obj.get("subtype") == "init":
             report.update(model=obj["model"], tools=obj["tools"], effort=obj.get("effort"),
-                          mcp=obj.get("mcp_servers"))
+                          mcp=obj.get("mcp_servers"), api_key_source=obj.get("apiKeySource"),
+                          isolation={k: obj.get(k) for k in ISOLATION_FIELDS})
             if obj["model"] != spec["model"] or set(obj["tools"]) != {"mcp__lab__" + t for t in names}:
                 raise RuntimeError(f"unexpected model or tools: {obj['model']!r} {sorted(obj['tools'])!r}")
+            expected = "apiKeyHelper" if uses_api(spec) else "none"
+            if obj.get("apiKeySource") != expected:
+                raise RuntimeError(f"unexpected API key source: {obj.get('apiKeySource')!r}, expected {expected!r}")
+            plugins = obj.get("plugins")
+            if (obj.get("skills") != [] or obj.get("slash_commands") != [] or type(plugins) is not list
+                    or any(not isinstance(p, dict) or p.get("path") != "builtin"
+                           or not isinstance(p.get("source"), str) or not p["source"].endswith("@builtin")
+                           for p in plugins)):
+                raise RuntimeError(f"outside context loaded: skills {obj.get('skills')!r} slash commands "
+                                   f"{obj.get('slash_commands')!r} plugins {plugins!r}")
         elif kind == "assistant":
             msg = obj["message"]
             if report.pop("retrying", None):
@@ -193,7 +234,9 @@ def harness(out, prompt, deadline, child=False):
     env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
                CLAUDE_CODE_MAX_RETRIES=str(cfg["provider_retry"]["max_retries"]),
                **tools_env(cfg, out, child))
-    env.pop("ANTHROPIC_API_KEY", None)
+    for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+                 "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"):
+        env.pop(name, None)
     (path / "prompt.txt").write_text(prompt)
     report = dict(start=time.time(), key=cfg["key"], messages=[], child=child,
                   requested_effort=cfg["model"]["effort"], provider_retry=cfg["provider_retry"],
@@ -214,7 +257,11 @@ def harness(out, prompt, deadline, child=False):
                 report["pi_settings"] = pi_agent_dir(cfg, Path(agent))
                 env["PI_CODING_AGENT_DIR"] = agent
             else:
-                report["client_env"] = dict(CLAUDE_CODE_MAX_RETRIES=env["CLAUDE_CODE_MAX_RETRIES"])
+                compact = auto_compact(cfg.get("auto_compact_tokens"), cfg["model"])
+                if compact and compact["override"]:
+                    # The CLI compacts once the context reaches this many tokens.
+                    env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(compact["limit"])
+                report["client_env"] = {k: env[k] for k in CLAUDE_CLIENT_ENV if k in env}
             with subprocess.Popen(command(cfg, out, child), cwd=cwd, env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=log, start_new_session=not child) as proc:
                 try:

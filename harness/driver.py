@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from bench import run
-from harness import adapters, slots, timing, metrics as monitoring
+from harness import adapters, billing, slots, timing, metrics as monitoring
 from harness.common import ROOT, dump, fingerprint, label, public_text, read, render_prompt, task_statement
 
 # PID 1 must reap orphaned solver processes, including background tool jobs.
@@ -99,9 +99,11 @@ def solve(out, batch, key, case, cpuset, truth, report):
         with run.container(docker, image, deadline, IDLE, limits) as name:
             run.checked([*docker, "start", name], run.remaining(deadline))
             report["cgroup_start"] = slots.measure(docker, name, deadline, profile, cpuset)
-            dump(out / "config.json", dict(deadline=deadline, key=key, model=batch["models"][key],
+            dump(out / "config.json", dict(deadline=deadline, key=key,
+                 model=dict(batch["models"][key], billing_effective=report["billing"]["effective"]),
                  children=batch["children"], environment=batch["environment"],
-                 provider_retry=batch["provider_retry"], smoke=batch["mode"] == "smoke", case=spec,
+                 provider_retry=batch["provider_retry"], auto_compact_tokens=batch.get("auto_compact_tokens"),
+                 smoke=batch["mode"] == "smoke", case=spec,
                  truth=str(truth), docker=docker, name=name))
             metrics, cleanup = monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start)
             if metrics.get("timeout"):
@@ -128,6 +130,7 @@ def record_run(root, key, case, cpuset, truth_dir):
     report = dict(model=model["model"], requested_effort=model["effort"], case_name=case,
                   timeout=batch["duration"], max_parallel_children=batch["children"],
                   provider_retry=batch["provider_retry"], version=batch["version"],
+                  auto_compact=adapters.auto_compact(batch.get("auto_compact_tokens"), model),
                   environment_sha256=run.digest(json.dumps(batch["environment"], sort_keys=True,
                                                            ensure_ascii=False).encode()),
                   host=batch["host"], cpu_model=batch["cpu_model"], cpuset=cpuset,
@@ -135,9 +138,20 @@ def record_run(root, key, case, cpuset, truth_dir):
                   versions={}, artifacts={}, snapshot_ok=False, infrastructure_errors=[],
                   batch_sha256=run.digest((root / "batch.json").read_bytes()))
     try:
+        report["billing"] = billing.choose(model)
         solve(out, batch, key, case, cpuset, truth_dir / (case + ".truth"), report)
     except Exception as error:
         report["infrastructure_errors"].append(repr(error)[:500])
+    if report.get("billing", {}).get("effective") == "api":
+        try:
+            usd, exhausted = billing.settle(out, model, report["billing"], f"{batch['id']}/{out.name}")
+            report["billing"]["estimated_usd"] = None if usd is None else round(usd, 6)
+            if usd is None:
+                report["infrastructure_errors"].append("billing: cost could not be estimated")
+            if exhausted:
+                report["infrastructure_errors"].append("API credit exhausted")
+        except Exception as error:
+            report["infrastructure_errors"].append(f"billing ledger: {error!r}"[:500])
     collect(out, report)
     if "elapsed" in report:
         try:

@@ -8,10 +8,11 @@
       "allowed_responses": [
         "deepseek-v4.1-flash",
         "deepseek/deepseek-v4.1-flash"
-      ]
+      ],
+      "context_window": 1000000
     }
   },
-  "duration": 1200,
+  "duration": 3600,
   "preflight_seconds": 60,
   "archive_seconds": 30,
   "children": 2,
@@ -22,6 +23,7 @@
     "max_retries": 3,
     "base_delay_ms": 2000
   },
+  "auto_compact_tokens": 400000,
   "order": [
     "ex258",
     "ex245",
