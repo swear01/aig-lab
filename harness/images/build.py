@@ -22,7 +22,7 @@ def build(out, jobs):
     metadata = out / "metadata.json"
     command = [*docker, "build", "--target", "solver", "--build-arg", f"JOBS={jobs}",
                "--metadata-file", str(metadata), "--progress=plain", str(HERE)]
-    files = ["Dockerfile", ".dockerignore", "rebuild", "README.txt", "lsils-cxx", "example.cpp", "binding.cpp", "aigtools.py", "taskaig.py", "aigsearch.py"]
+    files = ["Dockerfile", ".dockerignore", "rebuild", "README.txt", "lsils-cxx", "example.cpp", "binding.cpp", "aigtools.py", "taskaig.py", "aigsearch.py", "aigwords.py"]
     record = dict(command=command, source={f: run.digest((HERE / f).read_bytes()) for f in files},
                   plan=["docs/proposal.md#實驗", "docs/protocol.md#環境與模型",
                         "docs/environment.md#修改權限", "docs/environment.md#執行與驗收"])

@@ -12,6 +12,7 @@ import textwrap
 import time
 
 import aigtools
+import aigwords
 import lab_aig
 from aigdriver import Session
 
@@ -191,6 +192,59 @@ def check_search():
     print("AIGSEARCH", ands, "->", found["ands"], file=sys.stderr, flush=True)
 
 
+def check_words():
+    """Simulate every word-level generator on all inputs of small widths, then pass one through ABC."""
+    def signed(v):
+        return v - 16 if v > 7 else v
+
+    def verify(widths, build, expected):
+        builder = aigwords.Builder(*widths)
+        builder.output(*build(builder))
+        graph = builder.aig()
+        rows = graph.simulate(0, 1 << sum(widths))
+        for x in range(1 << sum(widths)):
+            values, rest = [], x
+            for width in widths:
+                rest, value = divmod(rest, 1 << width)
+                values.append(value)
+            word = shift = 0
+            for value, width in expected(*values):
+                word |= (value % (1 << width)) << shift
+                shift += width
+            if shift != len(rows) or sum((row >> x & 1) << i for i, row in enumerate(rows)) != word:
+                raise RuntimeError(f"aigwords is wrong on widths {widths}, inputs {values}")
+
+    for arch in aigwords.ADDERS:
+        verify((4, 4), lambda b: [*b.add(*b.words, arch=arch), *b.sub(*b.words, arch=arch),
+                                  b.abs_(b.words[0], arch), b.absdiff(*b.words, True, arch)],
+               lambda x, y: [(x + y, 4), (x + y >> 4, 1), (x - y, 4), (x < y, 1),
+                             (abs(signed(x)), 4), (abs(signed(x) - signed(y)), 4)])
+    for arch in aigwords.COMPARATORS:
+        verify((4, 4), lambda b: [b.equal(*b.words), b.less(*b.words, False, arch),
+                                  b.min_(*b.words, True, arch), b.max_(*b.words, False, arch)],
+               lambda x, y: [(x == y, 1), (x < y, 1), (min(signed(x), signed(y)), 4), (max(x, y), 4)])
+    for arch in aigwords.MULTIPLIERS:
+        verify((4, 4), lambda b: [b.mul(*b.words, False, arch, "kogge_stone"), b.mul(*b.words, True, arch)],
+               lambda x, y: [(x * y, 8), (signed(x) * signed(y), 8)])
+    for arch in aigwords.COUNTERS:
+        verify((9,), lambda b: [b.popcount(b.words[0], arch)], lambda x: [(bin(x).count("1"), 4)])
+    verify((5, 3), lambda b: [b.shift(*b.words), b.shift(*b.words, True, "sign"), b.shift(*b.words, False, "rotate")],
+           lambda x, s: [(x << s, 5), ((x - 32 if x > 15 else x) >> s, 5), (x << s % 5 | x >> (5 - s % 5), 5)])
+    verify((6,), lambda b: [*b.priority(b.words[0]), *b.priority(b.words[0], lowest=True)],
+           lambda x: [(max(x.bit_length() - 1, 0), 3), (x > 0, 1), (max((x & -x).bit_length() - 1, 0), 3), (x > 0, 1)])
+    verify((2, 3, 3, 3), lambda b: [b.decode(b.words[0]), b.choose(b.words[0], b.words[1:])],
+           lambda s, *c: [(1 << s, 4), (c[s] if s < 3 else 0, 3)])
+
+    for arch in ("array", "dadda"):
+        command("python3", "-m", "aigwords", "mul", f"mul-{arch}.aig", "--widths", "6,6", "--arch", arch)
+    equivalent("mul-array.aig", "mul-dadda.aig")
+    Path("mul.v").write_text("module top(input [5:0] a, input [5:0] b, output [11:0] y);"
+                             " assign y = a * b; endmodule")
+    command("yosys", "-q", "-p", "read_verilog mul.v; synth -top top; aigmap; write_aiger mul-yosys.aig")
+    equivalent("mul-yosys.aig", "mul-dadda.aig")
+    print("AIGWORDS", *abc_stats("mul-dadda.aig"), file=sys.stderr, flush=True)
+
+
 def abc_stats(path):
     """Return the ANDs and levels ABC reports; the fixture has too many inputs for aigtools."""
     out = subprocess.run(["abc", "-c", f"read_aiger {path}; print_stats"], capture_output=True, text=True).stdout
@@ -244,6 +298,7 @@ if aigtools.Aig.read("/work/start.aig").check() != dict(equivalent=True, ands=1,
 check_recipes()
 check_tool_recipe()
 check_search()
+check_words()
 command("cp", "-a", "/opt/src", "/work/src")
 jobs = str(len(os.sched_getaffinity(0)))
 os.environ["PATH"] = "/work/install/bin:" + os.environ["PATH"]

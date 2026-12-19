@@ -10,7 +10,7 @@
 1. E1 development batch on athena with [e1-dev.json](../configs/batches/e1-dev.json), paired with E0 development batch 4 through `harness.versions`.
 2. E2, developed by the exploration session on the newest version ([e2-explore.json](../configs/batches/e2-explore.json)):
    - First priority: keep the build trees of ABC, Yosys and aig in the image so that a one-file change rebuilds in seconds, and document the sources, the copy step, the rebuild time and a worked example. Exploration rounds count rebuild attempts per model.
-   - A depth-budgeted area search tool, then generic word-level component generators (no case-specific examples).
+   - Done in the image: a depth-budgeted area search tool (`aigsearch`) and generic word-level component generators (`aigwords`, no case-specific examples). Whether solvers use them is measured in exploration rounds.
    - Strategy text in the E2 prompt: the AND count is the score and the depth limit only a ceiling, build from the function's word-level structure where it has one, run long searches in the background (`aigsearch`), and change a tool when it lacks something. Generic, with no case-specific content.
 3. E1 phase C (E1-6): waits on a user decision.
 4. External improvement loop, environment gap list: model-caused memory exhaustion is a lead for the next version. The smoke and the batches record it (model, case, peak process count, `oom`/`oom_kill`/`max` counts, calls marked `memory_exhausted`) and no longer stop on it. Possible gaps: no background job management, no guidance on parallelism, and the `aigsearch --jobs` default. The next version decides whether to act on it.

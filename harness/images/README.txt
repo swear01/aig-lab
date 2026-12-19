@@ -162,6 +162,58 @@ To build a tiny graph in Python with the included mockturtle binding
     print(g.ands)
     open("out.aig", "wb").write(g.aiger())
 
+Word-level components
+
+When the function computes with fields (adds, compares, multiplies, counts,
+shifts or selects), build the circuit from those operations with aigwords
+instead of starting from truth tables. A word is a list of literals, least
+significant bit first. Builder(8, 8) makes the input words in the order of the
+packed input, so the first field is in the low bits. All components share one
+structurally hashed graph, and their results can feed each other.
+
+    from aigwords import Builder
+    b = Builder(8, 8)
+    x, y = b.words
+    total, carry = b.add(x, y, arch="brent_kung")
+    b.output(total, carry)       # output bits, in the order of the task
+    g = b.aig()                  # an aigtools.Aig
+    print(g.ands, g.depth)
+    g.write("/work/sum.aig")     # g.check() compares it with /task
+
+Single bits: b.and_, b.or_, b.xor, b.not_, b.mux(select, then, other),
+b.all_, b.any_, b.parity (balanced trees over a list of bits); 0 and 1 are
+the constants, b.constant(value, width) is a constant word and
+b.extend(word, width, signed) resizes one.
+
+    add(a, b, carry_in, arch)     -> sum, carry
+    sub(a, b, arch)               -> difference, borrow (1 when a < b)
+    negate_if(a, condition, arch) two's complement when condition is 1
+    abs_(a, arch)                 magnitude of a signed word
+    absdiff(a, b, signed, arch)
+    add_many(words, width, arch, adder, signed)  sum of several words
+    mul(a, b, signed, arch, adder)  full product
+    popcount(bits, arch, adder)
+    equal(a, b); less(a, b, signed, arch)
+    min_(a, b, signed, arch); max_(a, b, signed, arch)
+    mux_word(select, then, other); choose(select_word, words)
+    decode(select_word, enable)   one-hot
+    shift(a, amount, right, fill) fill "zero", "sign" or "rotate"
+    priority(bits, lowest)        -> index, valid
+
+Architectures trade area for depth. Adders (arch of add, sub, abs_, absdiff,
+negate_if, and adder elsewhere): ripple, brent_kung, sklansky, kogge_stone.
+mul and add_many: array, wallace, dadda. less, min_ and max_: ripple, tree.
+popcount: compress, tree. For area, try ripple adders, dadda or array
+multipliers and compress popcount first. For depth, try a prefix adder, dadda or
+wallace with a prefix adder, and tree comparators. Which is best depends on the
+widths and on the logic around the block, so compare g.ands and g.depth, then
+run ABC on the result.
+
+One component per call from a shell (input widths in order; -h lists the
+operations):
+
+    python3 -m aigwords mul /work/mul.aig --widths 8,8 --arch dadda --adder sklansky
+
 To read, measure and check a graph against the task, use aigtools. It
 reads ASCII or binary AIGER with symbols and comments, counts the ANDs
 reachable from the outputs and the depth the way the verifier does, and
