@@ -11,6 +11,7 @@ import sys
 import textwrap
 import time
 
+import aigblocks
 import aigtools
 import aigwords
 import lab_aig
@@ -107,7 +108,7 @@ def check_recipes():
         equivalent("in.aig", "out.aig")
         print("RECIPE", line, file=sys.stderr, flush=True)
     blocks = recipe_blocks(text)
-    if set(blocks) != {"start", "check", "depth", "tool"}:
+    if set(blocks) != {"start", "check", "depth", "tool", "starts", "depthfirst", "parts"}:
         raise RuntimeError("README background recipes not found")
     Path("start.py").write_text(blocks["start"])
     Path("check.py").write_text(blocks["check"])
@@ -126,6 +127,7 @@ def check_recipes():
             raise RuntimeError("background recipe log:\n" + log[-2000:])
         equivalent("in.aig", f"best{seed}.aig")
     check_depth_recipe(blocks["depth"])
+    check_blocks(blocks)
     print("RECIPES OK", file=sys.stderr, flush=True)
 
 
@@ -151,6 +153,33 @@ def check_depth_recipe(flow):
         raise RuntimeError(f"the depth recipe left depth {depth}")
     equivalent("/work/deep.aig", "/work/fixed.aig")
     print("DEPTH RECIPE", ands, depth, file=sys.stderr, flush=True)
+
+
+def check_blocks(blocks):
+    """Run the README composition examples and the blocks that need a real tool on the adder."""
+    for name in ("starts", "depthfirst", "parts"):
+        Path("best.aig").unlink(missing_ok=True)
+        Path(f"{name}.py").write_text(blocks[name])
+        command("python3", f"{name}.py")
+        equivalent("in.aig", "best.aig")
+    depth = str(abc_stats("in.aig")[1])
+    cli = ("python3", "-m", "aigblocks")
+    for name in aigblocks.RECIPES:
+        command(*cli, "recipe", name, "in.aig", "block.aig")
+        equivalent("in.aig", "block.aig")
+    steps = [f"gpu:{flow}" for flow in aigblocks.GPU_FLOWS] + ["gpu:rewrite -d --rounds 0", "deepsyn:1", "abc:&dc2"]
+    for step in steps:
+        command(*cli, "apply", "in.aig", "block.aig", step, "--max-depth", depth)
+        equivalent("in.aig", "block.aig")
+    for args in (("yosys", "in.aig"), ("yosys", "adder.v"), ("from-bdd", "in.aig"), ("from-davio", "in.aig"),
+                 *(("collapse", "in.aig", "--form", form) for form in ("strash", "muxes", "sop")),
+                 ("critical-depth", "in.aig", "--max-depth", str(int(depth) - 1), "--time", "20")):
+        command(*cli, args[0], args[1], "block.aig", *args[2:])
+        equivalent("in.aig", "block.aig")
+    command(*cli, "from-task", "block.aig")
+    command(*cli, "check", "block.aig")
+    command(*cli, "list")
+    print("AIGBLOCKS OK", file=sys.stderr, flush=True)
 
 
 def check_tool_recipe():
