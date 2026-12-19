@@ -171,17 +171,23 @@ def check_tool_recipe():
 def check_search():
     """Run aigsearch on the ripple adder under a depth limit and let cec judge the result."""
     ands, depth = abc_stats("in.aig")
-    result = subprocess.run(["python3", "-m", "aigsearch", "in.aig", "found.aig", "--max-depth", str(depth),
-                             "--time", "6", "--jobs", "2", "--aig"], capture_output=True, text=True)
-    if result.returncode:
-        sys.stderr.write(result.stdout[-2000:] + result.stderr[-2000:])
-        raise RuntimeError("aigsearch found nothing within the depth of its input")
-    found = json.loads(result.stdout.splitlines()[-1])
-    if found["ands"] > ands or found["depth"] > depth or abc_stats("found.aig") != (found["ands"], found["depth"]):
-        raise RuntimeError(f"aigsearch result is inconsistent: {found}")
-    if not found["runs"] or found["aig_failed"]:
-        raise RuntimeError(f"aigsearch ran no flows or the aig flows failed: {found}")
-    equivalent("in.aig", "found.aig")
+    for seed in range(1, 5):
+        result = subprocess.run(["python3", "-m", "aigsearch", "in.aig", "found.aig", "--max-depth", str(depth),
+                                 "--time", "6", "--jobs", "2", "--seed", str(seed), "--aig"],
+                                capture_output=True, text=True)
+        if result.returncode:
+            sys.stderr.write(result.stdout[-2000:] + result.stderr[-2000:])
+            raise RuntimeError("aigsearch found nothing within the depth of its input")
+        found = json.loads(result.stdout.splitlines()[-1])
+        if found["ands"] > ands or found["depth"] > depth or abc_stats("found.aig") != (found["ands"], found["depth"]):
+            raise RuntimeError(f"aigsearch result is inconsistent: {found}")
+        if not found["runs"] or found["aig_failures"]:
+            raise RuntimeError(f"aigsearch ran no flows or the aig flows failed: {found}")
+        equivalent("in.aig", "found.aig")
+        if found["aig_runs"]:
+            break
+    else:
+        raise RuntimeError("aigsearch never ran an aig flow in four seeds")
     print("AIGSEARCH", ands, "->", found["ands"], file=sys.stderr, flush=True)
 
 

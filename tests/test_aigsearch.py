@@ -116,6 +116,32 @@ class SearchTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 aigsearch.Search(source, self.dir / "o", 5, 1, 1, 1, False, self.dir)
 
+    def test_cec_timeout_follows_remaining_budget(self):
+        seen = []
+        def record(commands, timeout=None):
+            if commands.startswith("cec "):
+                seen.append(timeout)
+            return fake_abc(commands, timeout)
+        with patch.object(aigsearch, "abc", record):
+            self.assertEqual(self.search(100, 5, 8, seconds=3).run(), 0)
+        self.assertTrue(seen)
+        self.assertFalse(hasattr(aigsearch, "CEC_SECONDS"))
+        self.assertLessEqual(max(seen), 3.0)
+
+    def test_aig_failure_is_counted_and_stops_aig_flows(self):
+        failed = aigsearch.subprocess.CompletedProcess(["aig"], 1, b"", b"CUDA init failed\nno device\n")
+        source = self.dir / "in.aig"
+        source.write_text("100 5")
+        work = self.dir / "work"
+        work.mkdir()
+        search = aigsearch.Search(source, self.dir / "out.aig", 8, 1.5, 1, 2, True, work)
+        with patch.object(aigsearch.subprocess, "run", return_value=failed):
+            self.assertFalse(search.apply("aig:kick3 --max-depth 8", source, work / "t.aig"))
+        self.assertTrue(search.aig_failed)
+        self.assertEqual((search.aig_failures, search.aig_error), (1, "no device"))
+        rng = aigsearch.random.Random(1)
+        self.assertTrue(all(not search.flow(rng, (100, 5)).startswith("aig:") for _ in range(200)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,7 +48,6 @@ DEPTH_FLOWS = (
     "balance; rewrite -l; refactor -l; balance",
 )
 AIG_FLOWS = ("kick3 --max-depth {L}", "polish --max-depth {L}", "qualrs --max-depth {L}")
-CEC_SECONDS = 120
 
 
 def abc(commands, timeout=None):
@@ -65,7 +64,7 @@ def measure(path, seconds):
     return (int(found[1]), int(found[2])) if found else None
 
 
-def equivalent(first, second, seconds=CEC_SECONDS):
+def equivalent(first, second, seconds):
     try:
         return "are equivalent" in abc(f"cec {first} {second}", seconds)
     except subprocess.TimeoutExpired:
@@ -88,6 +87,8 @@ class Search:
         self.wins = Counter()
         self.runs = 0
         self.aig_failed = False
+        self.aig_runs = self.aig_failures = 0
+        self.aig_error = ""
         self.errors = []
         self.failed = threading.Event()
 
@@ -116,8 +117,13 @@ class Search:
                 script = target.with_suffix(".txt")
                 script.write_text(f"read {source}\n{flow[4:]}\nwrite {target}\n")
                 result = subprocess.run(["aig", "-f", str(script)], capture_output=True, timeout=budget)
-                if result.returncode and not target.exists():
-                    self.aig_failed = self.aig_failed or b"unknown command" in result.stdout + result.stderr
+                with self.lock:
+                    self.aig_runs += 1
+                    if not target.exists():
+                        self.aig_failed = True
+                        self.aig_failures += 1
+                        lines = (result.stderr + result.stdout).decode(errors="replace").strip().splitlines()
+                        self.aig_error = lines[-1] if lines else f"exit {result.returncode} with no output"
             else:
                 abc(f"read_aiger {source}; {flow}; write_aiger {target}", budget)
         except subprocess.TimeoutExpired:
@@ -129,7 +135,7 @@ class Search:
         with self.lock:
             if self.score(size) >= self.score(self.best):
                 return False
-        if not equivalent(self.source, path, min(CEC_SECONDS, max(5.0, self.left()))):
+        if not equivalent(self.source, path, max(1.0, self.left())):
             return False
         with self.lock:
             if self.score(size) >= self.score(self.best):
@@ -209,7 +215,8 @@ class Search:
         ok = self.best[1] <= self.limit
         summary = dict(start_ands=self.start[0], start_depth=self.start[1], ands=self.best[0],
                        depth=self.best[1], max_depth=self.limit, within_limit=ok, runs=self.runs,
-                       seconds=round(time.monotonic() - self.t0, 1), improvements=dict(self.wins), aig_failed=self.aig_failed)
+                       seconds=round(time.monotonic() - self.t0, 1), improvements=dict(self.wins), aig_failed=self.aig_failed,
+                       aig_runs=self.aig_runs, aig_failures=self.aig_failures, aig_error=self.aig_error)
         print(json.dumps(summary), flush=True)
         return 0 if ok else 1
 
