@@ -207,7 +207,8 @@ popcount: compress, tree. For area, try ripple adders, dadda or array
 multipliers and compress popcount first. For depth, try a prefix adder, dadda or
 wallace with a prefix adder, and tree comparators. Which is best depends on the
 widths and on the logic around the block, so compare g.ands and g.depth, then
-run ABC on the result.
+run ABC on the result. A finished graph is limited to 16 inputs, 256
+outputs and 100,000 ANDs, as in aigtools.
 
 One component per call from a shell (input widths in order; -h lists the
 operations):

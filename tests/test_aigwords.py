@@ -180,6 +180,18 @@ class ComponentTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 call()
 
+    def test_format_limits(self):
+        wide, many = Builder(9, 8), Builder(9)
+        wide.output(wide.words[0])
+        many.output(many.decode(many.words[0]))
+        for builder in (wide, many):
+            with self.assertRaises(ValueError):
+                builder.aig()
+        select = Builder(17).words[0]
+        for call in (lambda: many.decode(select), lambda: many.choose(select, [[0]])):
+            with self.assertRaises(ValueError):
+                call()
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "m.aig")
