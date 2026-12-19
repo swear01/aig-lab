@@ -140,6 +140,7 @@ values = {name: (cgroup / name).read_text().strip() for name in
           ('cpu.max', 'cpuset.cpus.effective', 'memory.max', 'memory.swap.max', 'pids.max')}
 values['affinity'] = sorted(os.sched_getaffinity(0))
 values['usage_usec'] = int(dict(row.split() for row in (cgroup / 'cpu.stat').read_text().splitlines())['usage_usec'])
+values['pids.peak'] = int((cgroup / 'pids.peak').read_text())
 for name in ('memory.events', 'pids.events'):
     rows = (cgroup / name).read_text().splitlines()
     values[name] = {key: int(value) for key, value in (row.split() for row in rows)}
@@ -168,6 +169,8 @@ def validate_cgroup(values, profile, cpuset):
     events = values["memory.events"]
     if any(type(events.get(key)) is not int or events[key] < 0 for key in MEMORY_EVENTS):
         raise ValueError(f"invalid memory.events {events}")
+    if type(values.get("pids.peak")) is not int or values["pids.peak"] < 0:
+        raise ValueError("invalid pids.peak")
     if values["pids.events"]["max"]:
         raise ValueError(f"pids.events max reached {values['pids.events']['max']}")
 

@@ -278,12 +278,17 @@ def retry_counts(folder):
 
 
 def memory_counts(folder):
-    """Container memory events for any run with a record. A model result, except in the smoke."""
+    """Container memory events, peak processes and exhausted calls for any run with a record. Model results."""
+    counts = {}
     try:
-        events = read(folder / "run.json")["memory_events"]
-        return {"memory_" + key: events[key] for key in slots.MEMORY_EVENTS}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        counts["memory_exhausted_calls"] = sum(bool(read(path).get("memory_exhausted"))
+                                               for path in folder.glob("call-*/result.json"))
+        record = read(folder / "run.json")
+        counts.update({"memory_" + key: record["memory_events"][key] for key in slots.MEMORY_EVENTS})
+        counts["pids_peak"] = record["cgroup"]["pids.peak"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # A run that failed before its final cgroup read lists what it has.
+    return counts
 
 
 def smoke_evidence(row):
@@ -291,9 +296,9 @@ def smoke_evidence(row):
     check(row["served"], "smoke lacks a confirmed model response")
     check(row["snapshot_ok"], "smoke workspace was not archived")
     executed = {"run_python/executed", "submit/passed", "submit/over_depth", "submit/not_equivalent"}
-    check(any(row["outcomes"].get(k) for k in executed), "smoke lacks a completed tool execution")
-    # The smoke checks that the profile is large enough, so any memory event stops the batch here.
-    check(not any(row.get("memory_" + k) for k in slots.MEMORY_EVENTS), "smoke reached the memory limit")
+    # A call that ran out of memory did execute, and exhaustion is a model result.
+    check(any(row["outcomes"].get(k) for k in executed) or row.get("memory_exhausted_calls"),
+          "smoke lacks a completed tool execution")
 
 
 def audit(out, truth_dir):
@@ -347,11 +352,15 @@ def export(out, rows):
                    provider_retries={m: {k: sum(r.get("provider_retry_" + k, 0) for r in rows if r["model"] == m)
                                          for k in ("recovered", "exhausted", "attempts")}
                                      for m in dict.fromkeys(r["model"] for r in rows)},
+                   memory_runs=[{k: r.get(k, "—") for k in ("model", "case", "pids_peak", "memory_oom", "memory_oom_kill",
+                                                    "memory_max", "memory_exhausted_calls")}
+                                for r in rows if r.get("memory_exhausted_calls")
+                                or any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)],
                    memory_event_runs={m: sum(any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)
                                              for r in rows if r["model"] == m)
                                       for m in dict.fromkeys(r["model"] for r in rows)})
     lines = [
-        "# E0 開發紀錄",
+        f"# {read(out / 'batch.json')['version'].upper()} 開發紀錄",
         "",
         f"已核對 {summary['verified']} / {summary['planned']} 組，達標 {summary['passed']} 組。",
         "",
@@ -368,12 +377,21 @@ def export(out, rows):
         "|---|---:|",
         *(f"| {m} | {n} |" for m, n in summary["memory_event_runs"].items()),
         "",
-        "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 |",
-        "|---|---|---|---:|---:|---:|---:|---:|---|",
+        "耗盡記憶體的組（模型、題目、程序數峰值、oom / oom_kill / max、標記 memory_exhausted 的呼叫數）：",
+        "",
+        "| 模型 | 題目 | 程序數峰值 | oom | oom_kill | max | 呼叫數 |",
+        "|---|---|---:|---:|---:|---:|---:|",
+        *(f"| {r['model']} | {r['case']} | {r['pids_peak']} | {r['memory_oom']} | {r['memory_oom_kill']} "
+          f"| {r['memory_max']} | {r['memory_exhausted_calls']} |" for r in summary["memory_runs"]),
+        "",
+        "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 | 主機負載峰值（1/5/15 分） |",
+        "|---|---|---|---:|---:|---:|---:|---:|---|---|",
     ]
     for row in rows:
         cells = [row.get(k, "—") for k in ("label", "state", "stop", "ands", "depth", "first_seconds",
                                            "seconds", "total", "token_status")]
+        peak = (row.get("gpu_sampling") or {}).get("peak_load_average")
+        cells.append("/".join(f"{v:.1f}" for v in peak) if peak else "—")
         lines.append("| " + " | ".join(str(round(v, 3) if isinstance(v, float) else v) for v in cells) + " |")
     lines.extend(f"\n- {label}　{why}" for label, why in summary["problems"].items())
     report = "\n".join(lines) + "\n"

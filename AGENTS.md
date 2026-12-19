@@ -37,7 +37,7 @@
 - No experiment parameter lives in code. Resources (CPU, memory, pids, tmpfs, GPU), image, models, effort, time limits, turns, case lists and depth targets come from files under `configs/` or explicit CLI arguments recorded in `run.json`. Code may only hold verifier format bounds. Do not add defaults for these.
 - `configs/resources/smoke.json` is for unit tests only. Experiments use `e0-cpu.json` / `e0-gpu.json` or a reviewed successor.
 - All experiment code (batch drivers, adapters, image builds, audits) lives in this repo under `bench/` or `harness/`. Never run a batch from code that exists only in `/var/tmp`. Private data (truth tables, transcripts, candidates, run outputs) stays out of git, under `/var/tmp/aig-lab/<batch>/`.
-- Before a full batch, run one case per model and check for infrastructure failures (resource limits, Docker exec errors, OOM) and that the container's cgroup limits match the profile. Any such failure stops the batch. Infrastructure errors are reported separately from model results.
+- Before a full batch, run one case per model and check for infrastructure failures (resource limits, a dead container, pids limit reached, Docker exec errors) and that the container's cgroup limits match the profile. Any such failure stops the batch. Model-caused memory exhaustion is recorded and listed in the audit, not stopping. Infrastructure errors are reported separately from model results.
 - The host GPU is shared with other projects. Follow the batch GPU sharing policy. For shared runs record GPU contention and stop on missing devices or failed `nvidia-smi` queries.
 
 ## Project Docs

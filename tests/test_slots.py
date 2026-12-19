@@ -128,7 +128,7 @@ class SlotTests(unittest.TestCase):
         values = {"cpu.max": f"{self.pair['cpus'] * 50000} 50000",
                   "memory.max": str(self.pair["memory_mib"] * 1024**2), "memory.swap.max": "0",
                   "pids.max": str(self.pair["pids"]), "cpuset.cpus.effective": "1-2",
-                  "affinity": [1, 2], "usage_usec": 10,
+                  "affinity": [1, 2], "usage_usec": 10, "pids.peak": 5,
                   "memory.events": {"oom": 0, "oom_kill": 0, "max": 0}, "pids.events": {"max": 0}}
         checked.return_value.stdout = json.dumps(values).encode()
         self.assertEqual(slots.measure(["docker"], "box", time.monotonic() + 1, self.pair, "1,2"), values)
@@ -137,7 +137,7 @@ class SlotTests(unittest.TestCase):
                              ("pids.max", "1"), ("cpuset.cpus.effective", "2-3"),
                              ("memory.events", dict(values["memory.events"], oom_kill=-1)),
                              ("affinity", [2, 3]), ("affinity", [True, 2]), ("usage_usec", -1),
-                             ("pids.events", {"max": 1})):
+                             ("pids.events", {"max": 1}), ("pids.peak", -1)):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 slots.validate_cgroup({**values, key: changed}, self.pair, "1,2")
         # Reaching the memory limit is a model result: the limits still validate and the events are counted.

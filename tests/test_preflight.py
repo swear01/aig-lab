@@ -89,5 +89,6 @@ class PreflightTests(unittest.TestCase):
             cfg = dict(docker=[sys.executable, "-c", script], name="fixture", deadline=0)
             with patch.object(bridge.run, "solver_input", return_value=b""), \
                     patch.object(bridge.run, "remaining", return_value=5), \
+                    patch.object(bridge, "oom_kills", return_value=0), \
                     self.assertRaisesRegex(RuntimeError, "resource failure"):
                 bridge.execute(cfg, folder, {"tool": "run_python"})

@@ -13,3 +13,4 @@
    - A depth-budgeted area search tool, then generic word-level component generators (no case-specific examples).
    - Strategy text in the E2 prompt: the AND count is the score and the depth limit only a ceiling, build from the function's word-level structure where it has one, run long searches in the background (`aigsearch`), and change a tool when it lacks something. Generic, with no case-specific content.
 3. E1 phase C (E1-6): waits on a user decision.
+4. External improvement loop, environment gap list: model-caused memory exhaustion is a lead for the next version. The smoke and the batches record it (model, case, peak process count, `oom`/`oom_kill`/`max` counts, calls marked `memory_exhausted`) and no longer stop on it. Possible gaps: no background job management, no guidance on parallelism, and the `aigsearch --jobs` default. The next version decides whether to act on it.

@@ -41,17 +41,20 @@ def interference(start, end, usage_start, usage_end, elapsed, ticks):
 
 def sample_gpu(stats, devices):
     timestamp = time.time()
+    load = list(os.getloadavg())
     try:
         status = slots.gpu_status(timeout=stats["query_seconds"])
     except Exception as error:
-        stats["error"] = dict(time=timestamp, message=str(error), queries=getattr(error, "queries", []))
+        stats["error"] = dict(time=timestamp, load_average=load, message=str(error),
+                              queries=getattr(error, "queries", []))
         raise
     if not devices or any(index not in status["gpus"] for index in devices):
         message = "requested GPU unavailable"
-        stats["error"] = dict(time=timestamp, message=message, queries=status["queries"])
+        stats["error"] = dict(time=timestamp, load_average=load, message=message, queries=status["queries"])
         raise RuntimeError(message)
-    stats["samples"].append(dict(time=timestamp, **status))
+    stats["samples"].append(dict(time=timestamp, load_average=load, **status))
     stats["count"] += 1
+    stats["peak_load_average"] = [max(old, new) for old, new in zip(stats["peak_load_average"], load)]
     for index in devices:
         gpu = status["gpus"][index]
         for peak, field in (("peak_processes", "compute_processes"),
@@ -71,7 +74,7 @@ def monitor(report, profile, cpuset, interval, query_seconds):
     started = time.monotonic()
     before = busy_jiffies(cores)
     stats = dict(interval_seconds=interval, query_seconds=query_seconds, samples=[], count=0, peak_processes=0,
-                 peak_memory_mib=0, peak_utilization_percent=0)
+                 peak_memory_mib=0, peak_utilization_percent=0, peak_load_average=[0.0, 0.0, 0.0])
     report["gpu_sampling"] = stats
     sample_gpu(stats, profile["gpus"])
     stopped = threading.Event()
