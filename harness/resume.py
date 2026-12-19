@@ -19,9 +19,21 @@ def devices(batch):
     return {index: (gpu["uuid"], gpu["name"]) for index, gpu in batch["gpu_status"]["gpus"].items()}
 
 
+def present(path):
+    """Unlike Path.exists, let permission and I/O errors surface instead of reading as absent."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def verify_batch(args, cfg):
     """Refuse unless this invocation would freeze the same batch that is on disk."""
     root = args.out
+    for name in ("checks.json", "cases.jsonl"):
+        if not (root / name).is_file():
+            raise ValueError(f"cannot resume: no {name}")
     stored = read(root / "batch.json")
     digest = run.digest((root / "batch.json").read_bytes())
     if read(root / "checks.json")["batch"] != digest:
@@ -41,16 +53,16 @@ def verify_batch(args, cfg):
 
 def inspect_run(folder, batch, key, case, digest):
     """Return (stop_class, None) for a completed run and (None, reason) for one to rerun."""
-    if not (folder / "run.json").exists():
-        return None, "no run record"
     try:
         record = read(folder / "run.json")
         errors, stop = record["infrastructure_errors"], record["stop_class"]
+    except FileNotFoundError:
+        return None, "no run record"
     except (ValueError, KeyError, TypeError):
         return None, "unreadable run record"
     if errors:
         return None, f"infrastructure error: {errors}"[:500]
-    if (folder / "infra_error").exists():
+    if present(folder / "infra_error"):
         return None, "infrastructure error marker"
     if stop not in ("auto", "timeout"):
         return None, f"stop class {stop}"
@@ -67,7 +79,7 @@ def set_aside(root, batch, digest):
     for case in batch["order"]:
         for key in batch["models"]:
             name = label(batch, key, case)
-            if not (root / name).exists():
+            if not present(root / name):
                 unstarted.append(name)
                 continue
             stop, reason = inspect_run(root / name, batch, key, case, digest)
@@ -75,10 +87,10 @@ def set_aside(root, batch, digest):
                 done[name] = stop
                 continue
             number = 1
-            while (root / ASIDE / f"{name}.{number}").exists():
+            while present(root / ASIDE / f"{name}.{number}"):
                 number += 1
             rerun.append(dict(label=name, reason=reason, aside=f"{ASIDE}/{name}.{number}"))
-    history = read(root / HISTORY) if (root / HISTORY).exists() else []
+    history = read(root / HISTORY) if present(root / HISTORY) else []
     history.append(dict(time=time.time(), batch_sha256=digest, completed=sorted(done), rerun=rerun,
                         unstarted=unstarted))
     # Written before the moves, so no run is ever set aside without a record.

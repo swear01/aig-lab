@@ -113,7 +113,10 @@ def gpu_status(*, timeout=None):
 
 @contextmanager
 def batch_lock(root, kind, *, shared=False):
-    """The dispatcher holds "dispatch" exclusively; each run worker holds "workers" shared."""
+    """The dispatcher holds "dispatch" exclusively; each run worker holds "workers" shared.
+
+    The lock is keyed by the batch id (root.name), not by the full path.
+    """
     LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(LOCK_ROOT / f"batch-{root.name}.{kind}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:

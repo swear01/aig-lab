@@ -97,6 +97,66 @@ class ResumeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not cover"):
             self.verify()
 
+    def test_refuses_missing_records(self):
+        for name in ("cases.jsonl", "checks.json"):
+            (self.root / name).unlink()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"cannot resume: no {name}"):
+                self.verify()
+            (self.root / "cases.jsonl").write_bytes(b"cases\n")
+
+    def test_unreadable_record_surfaces_before_anything_changes(self):
+        self.record("a", "error")
+        self.record("b")
+        real = resume.read
+
+        def denied(path):
+            if path.parent.name == "m-b-test":
+                raise PermissionError(path)
+            return real(path)
+
+        with patch("harness.resume.read", denied), self.assertRaises(PermissionError):
+            resume.set_aside(self.root, self.batch, self.digest)
+        self.assertFalse((self.root / "resume.json").exists())
+        self.assertFalse((self.root / "aside").exists())
+        self.assertTrue((self.root / "m-a-test").is_dir())
+
+    def test_stat_errors_are_not_absence(self):
+        self.record("a")
+        real = Path.stat
+        for denied in ("m-a-test", "infra_error"):
+            def stat(path, **kwargs):
+                if path.name == denied:
+                    raise PermissionError(path)
+                return real(path, **kwargs)
+
+            with self.subTest(denied=denied), patch.object(Path, "stat", stat), \
+                    self.assertRaises(PermissionError):
+                resume.set_aside(self.root, self.batch, self.digest)
+        self.assertFalse((self.root / "resume.json").exists())
+
+    def test_crash_between_record_and_moves(self):
+        self.record("a", "error")
+        self.record("b", "error")
+        real = Path.rename
+
+        def crash(path, target):
+            if path.name == "m-b-test":
+                raise KeyboardInterrupt
+            return real(path, target)
+
+        with patch.object(Path, "rename", crash), self.assertRaises(KeyboardInterrupt):
+            resume.set_aside(self.root, self.batch, self.digest)
+        self.assertTrue((self.root / "aside/m-a-test.1").is_dir())
+        self.assertTrue((self.root / "m-b-test").is_dir())
+
+        self.assertEqual(resume.set_aside(self.root, self.batch, self.digest), {})
+        first, second = audit.resume_history(self.root, self.batch)
+        self.assertEqual([r["aside"] for r in first["rerun"]], ["aside/m-a-test.1", "aside/m-b-test.1"])
+        self.assertEqual([r["aside"] for r in second["rerun"]], ["aside/m-b-test.1"])
+        self.assertEqual(second["unstarted"], ["m-a-test", "m-c-test", "m-d-test"])
+        self.assertEqual([r["case"] for r in audit.aside_rows(self.root, [first, second])],
+                         ["a（aside/m-a-test.1）", "b（aside/m-b-test.1）"])
+
     def test_completed_kept_and_others_set_aside(self):
         self.record("a")
         self.record("b", "infrastructure_error", ["GPU sampling failed"])
