@@ -91,7 +91,7 @@ def accept(rule, candidate, current, limit=None):
     """Should a search move from current to candidate?
 
     rule is "strict" (better only), "equal" (not worse), "slack:K" (up to K more ANDs,
-    default 1%% of current and at least 2) or a function(candidate, current, limit) -> bool.
+    default 1% of current and at least 2) or a function(candidate, current, limit) -> bool.
     """
     if callable(rule):
         return rule(candidate, current, limit)
@@ -140,21 +140,29 @@ class Job:
         self.directory = Path(directory)
         self.pid, self.stamp = json.loads((self.directory / "job.json").read_text())
 
+    def _running(self):
+        # A dead process has no start time, which must not match a job that never recorded one.
+        stamp = _started(self.pid)
+        return stamp is not None and stamp == self.stamp
+
     def status(self):
         """dict(state="running"|"done"|"stopped", code, log=last lines)."""
         code = None
         if (self.directory / "exit").exists():
             text = (self.directory / "exit").read_text().strip()
             code = int(text) if text else None
-        running = code is None and _started(self.pid) == self.stamp
+        running = code is None and self._running()
         log = (self.directory / "log").read_text(errors="replace").splitlines()
         return dict(state="running" if running else "done" if code is not None else "stopped",
                     code=code, log=log[-5:])
 
     def stop(self):
         """Stop the job and everything it started."""
-        if _started(self.pid) == self.stamp:
-            os.killpg(self.pid, signal.SIGTERM)
+        if self._running():
+            try:
+                os.killpg(self.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass  # it ended just now
 
 
 def start(argv, directory):

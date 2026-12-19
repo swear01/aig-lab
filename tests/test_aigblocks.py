@@ -260,6 +260,12 @@ class SearchPartsTest(Temporary):
         ab.Job(self.dir / "j").stop()
         self.wait(job, "stopped")
 
+    def test_a_job_that_died_before_recording_its_start_is_not_running(self):
+        (self.dir / "job.json").write_text(json.dumps([2 ** 30, None]))
+        (self.dir / "log").write_text("")
+        self.assertEqual(ab.Job(self.dir).status()["state"], "stopped")
+        ab.Job(self.dir).stop()
+
 
 class CliTest(Temporary):
     def run_cli(self, *argv):
