@@ -239,7 +239,7 @@ class AdapterTests(unittest.TestCase):
         self.cfg.update(name="container", case={}, docker=[sys.executable, "-c", boot])
         payload = dict(name="run_python", arguments=dict(code="pass"))
         for smoke, oom, status in [(False, False, "solver_failed"), (False, True, "solver_failed"),
-                                   (True, False, "infrastructure_error"), (True, True, "infrastructure_error")]:
+                                   (True, False, "solver_failed"), (True, True, "solver_failed")]:
             with self.subTest(smoke=smoke, oom=oom):
                 marker = self.out / "infra_error"
                 marker.unlink(missing_ok=True)
@@ -248,11 +248,10 @@ class AdapterTests(unittest.TestCase):
                 with patch.object(bridge.run, "container_state", return_value=state):
                     answer = bridge.dispatch(self.out, self.cfg, payload, child=False)
                 self.assertEqual(answer["status"], status)
-                self.assertEqual(marker.exists(), smoke)
+                self.assertFalse(marker.exists())
                 event = read(sorted(self.out.glob("call-*/result.json"))[-1])
-                self.assertEqual(event.get("memory_exhausted"), None if smoke else True)
+                self.assertEqual(event.get("memory_exhausted"), True)
         self.cfg["smoke"] = False
-        (self.out / "infra_error").unlink()
         # Killed without a diagnostic: marked only when this call died by SIGKILL.
         quiet = "import sys; print('solver started', file=sys.stderr); sys.exit({})"
         for code, marked in [(137, True), (1, None)]:
@@ -264,9 +263,12 @@ class AdapterTests(unittest.TestCase):
                                      "solver_failed")
                 event = read(sorted(self.out.glob("call-*/result.json"))[-1])
                 self.assertEqual(event.get("memory_exhausted"), marked)
-        # A container that is gone is still an infrastructure failure.
-        with patch.object(bridge.run, "container_state", return_value=dict(Running=False, Error="", OOMKilled=True)):
-            self.assertEqual(bridge.dispatch(self.out, self.cfg, payload, child=False)["status"], "infrastructure_error")
+        # A container that is gone is still an infrastructure failure, in the smoke as well.
+        for smoke in (False, True):
+            self.cfg["smoke"] = smoke
+            (self.out / "infra_error").unlink(missing_ok=True)
+            with patch.object(bridge.run, "container_state", return_value=dict(Running=False, Error="", OOMKilled=True)):
+                self.assertEqual(bridge.dispatch(self.out, self.cfg, payload, child=False)["status"], "infrastructure_error")
 
     def test_live_mcp_pipe(self):
         env = adapters.tools_env(self.cfg, self.out, False)

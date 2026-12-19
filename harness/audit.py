@@ -278,10 +278,15 @@ def retry_counts(folder):
 
 
 def memory_counts(folder):
-    """Container memory events for any run with a record. A model result, except in the smoke."""
+    """Container memory events, peak processes and exhausted calls for any run with a record. Model results."""
     try:
-        events = read(folder / "run.json")["memory_events"]
-        return {"memory_" + key: events[key] for key in slots.MEMORY_EVENTS}
+        record = read(folder / "run.json")
+        events = record["memory_events"]
+        counts = {"memory_" + key: events[key] for key in slots.MEMORY_EVENTS}
+        counts["pids_peak"] = record["cgroup"]["pids.peak"]
+        counts["memory_exhausted_calls"] = sum(bool(read(path).get("memory_exhausted"))
+                                               for path in folder.glob("call-*/result.json"))
+        return counts
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -292,8 +297,6 @@ def smoke_evidence(row):
     check(row["snapshot_ok"], "smoke workspace was not archived")
     executed = {"run_python/executed", "submit/passed", "submit/over_depth", "submit/not_equivalent"}
     check(any(row["outcomes"].get(k) for k in executed), "smoke lacks a completed tool execution")
-    # The smoke checks that the profile is large enough, so any memory event stops the batch here.
-    check(not any(row.get("memory_" + k) for k in slots.MEMORY_EVENTS), "smoke reached the memory limit")
 
 
 def audit(out, truth_dir):
@@ -347,6 +350,10 @@ def export(out, rows):
                    provider_retries={m: {k: sum(r.get("provider_retry_" + k, 0) for r in rows if r["model"] == m)
                                          for k in ("recovered", "exhausted", "attempts")}
                                      for m in dict.fromkeys(r["model"] for r in rows)},
+                   memory_runs=[{k: r.get(k) for k in ("model", "case", "pids_peak", "memory_oom", "memory_oom_kill",
+                                                    "memory_max", "memory_exhausted_calls")}
+                                for r in rows if r.get("memory_exhausted_calls")
+                                or any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)],
                    memory_event_runs={m: sum(any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)
                                              for r in rows if r["model"] == m)
                                       for m in dict.fromkeys(r["model"] for r in rows)})
@@ -367,6 +374,13 @@ def export(out, rows):
         "| 模型 | 觸及記憶體上限的組數 |",
         "|---|---:|",
         *(f"| {m} | {n} |" for m, n in summary["memory_event_runs"].items()),
+        "",
+        "耗盡記憶體的組（模型、題目、程序數峰值、oom / oom_kill / max、標記 memory_exhausted 的呼叫數）：",
+        "",
+        "| 模型 | 題目 | 程序數峰值 | oom | oom_kill | max | 呼叫數 |",
+        "|---|---|---:|---:|---:|---:|---:|",
+        *(f"| {r['model']} | {r['case']} | {r['pids_peak']} | {r['memory_oom']} | {r['memory_oom_kill']} "
+          f"| {r['memory_max']} | {r['memory_exhausted_calls']} |" for r in summary["memory_runs"]),
         "",
         "| 組別 | 稽核 | 停止 | AND | 深度 | 首解秒 | 總秒 | tokens | 用量完整性 | 主機負載峰值（1/5/15 分） |",
         "|---|---|---|---:|---:|---:|---:|---:|---|---|",

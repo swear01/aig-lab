@@ -52,7 +52,7 @@ class AuditTests(unittest.TestCase):
         dump(out / "batch.json", batch)
         cgroup = {"affinity": [0], "usage_usec": 0, "cpu.max": f"{int(profile['cpus']*100000)} 100000", "cpuset.cpus.effective": slot,
                   "memory.max": str(profile["memory_mib"] * 1024**2), "memory.swap.max": "0",
-                  "pids.max": str(profile["pids"]), "pids.events": {"max": 0},
+                  "pids.max": str(profile["pids"]), "pids.peak": 7, "pids.events": {"max": 0},
                   "memory.events": {"max": 0, "oom": 0, "oom_kill": 0}}
         graph = b"aag 1 1 0 1 0\n2\n2\n"
         call = folder / "call-one"
@@ -173,10 +173,22 @@ class AuditTests(unittest.TestCase):
             audit.export(self.out, [row])
         self.assertEqual(read(self.out / "summary.json")["memory_event_runs"], {"dummy": 1})
         self.assertIn("| dummy | 1 |", (self.out / "summary.md").read_text())
-        # The smoke still stops on them: it checks that the profile is large enough.
-        audit.smoke_evidence(dict(row, snapshot_ok=True, memory_oom=0, memory_oom_kill=0, memory_max=0))
-        with self.assertRaisesRegex(ValueError, "smoke reached the memory limit"):
-            audit.smoke_evidence(dict(row, snapshot_ok=True))
+        # Calls marked memory_exhausted and the peak process count are listed per run, with the events.
+        self.assertEqual(row["pids_peak"], 7)
+        self.assertEqual(row["memory_exhausted_calls"], 0)
+        verified = row
+        marked = read(self.folder / "call-one" / "result.json")
+        dump(self.folder / "call-one" / "result.json", dict(marked, memory_exhausted=True))
+        row = dict(row, **audit.memory_counts(self.folder))
+        self.assertEqual(row["memory_exhausted_calls"], 1)
+        with patch("builtins.print"):
+            audit.export(self.out, [row])
+        listed = read(self.out / "summary.json")["memory_runs"]
+        self.assertEqual(listed, [dict(model="dummy", case="taskID", pids_peak=7, memory_oom=3, memory_oom_kill=1,
+                                       memory_max=5, memory_exhausted_calls=1)])
+        self.assertIn("| dummy | taskID | 7 | 3 | 1 | 5 | 1 |", (self.out / "summary.md").read_text())
+        # The smoke no longer stops on them.
+        audit.smoke_evidence(dict(verified, snapshot_ok=True))
 
     def test_retries_counted_for_rejected_runs(self):
         start = dict(event="start", attempt=1)
