@@ -108,7 +108,7 @@ improvement, so it is safe to stop early. Run it detached and read the log:
 best; the last stdout line is a JSON summary with the start and final ANDs
 and depth. An input deeper than L is first pulled down with the depth flows.
 The exit status is 1 when no graph within L was found (out.aig then holds
-the shallowest graph seen) and 2 when the input or a tool cannot be used. Input and output are binary AIGER; the result
+the shallowest graph seen) and 2 when the input or a tool cannot be used or no flow completed. Input and output are binary AIGER; the result
 still needs the aigtools check against the task.
 
 For shared CUDA, write commands to a file and run aig -f flow.txt.

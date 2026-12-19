@@ -12,7 +12,7 @@ so stopping the search early still leaves the best graph found.
 Run it detached for long searches (see the background-search section of
 README.txt) and read the log. It prints one JSON line when it ends. The exit
 status is 1 when no graph within the depth limit was found (out.aig then holds
-the shallowest graph seen) and 2 when the input or a tool cannot be used. The input must be a binary AIGER file (.aig).
+the shallowest graph seen) and 2 when the input or a tool cannot be used or no flow completed. The input must be a binary AIGER file (.aig).
 """
 
 import argparse
@@ -56,9 +56,12 @@ def abc(commands, timeout=None):
     return result.stdout + result.stderr
 
 
-def measure(path):
-    """Return (ANDs, levels) as ABC reports them, or None when the file cannot be read."""
-    found = re.search(r"and =\s*(\d+)\s+lev =\s*(\d+)", abc(f"read_aiger {path}; print_stats"))
+def measure(path, seconds):
+    """Return (ANDs, levels) as ABC reports them, or None when the file cannot be read in time."""
+    try:
+        found = re.search(r"and =\s*(\d+)\s+lev =\s*(\d+)", abc(f"read_aiger {path}; print_stats", seconds))
+    except subprocess.TimeoutExpired:
+        return None
     return (int(found[1]), int(found[2])) if found else None
 
 
@@ -75,9 +78,9 @@ class Search:
         self.deadline = time.monotonic() + seconds
         self.seed, self.jobs, self.use_aig, self.work = seed, jobs, use_aig, work
         self.lock = threading.Lock()
-        self.best = measure(source)
+        self.best = measure(source, max(1.0, seconds))
         if self.best is None:
-            raise ValueError(f"ABC cannot read {source}: it must be a binary AIGER file")
+            raise ValueError(f"ABC cannot read {source} in time: it must be a binary AIGER file")
         self.start = self.best
         self.best_path = work / "best.aig"
         shutil.copy(source, self.best_path)
@@ -85,6 +88,8 @@ class Search:
         self.wins = Counter()
         self.runs = 0
         self.aig_failed = False
+        self.errors = []
+        self.failed = threading.Event()
 
     def score(self, size):
         ands, depth = size
@@ -140,6 +145,14 @@ class Search:
         shutil.copy(path, temporary)
         os.replace(temporary, self.out)
 
+    def guarded(self, index):
+        try:
+            self.worker(index)
+        except Exception as error:
+            with self.lock:
+                self.errors.append(error)
+            self.failed.set()
+
     def worker(self, index):
         rng = random.Random(self.seed * 1000 + index)
         folder = self.work / f"w{index}"
@@ -148,11 +161,11 @@ class Search:
         with self.lock:
             shutil.copy(self.best_path, current_path)
             current = self.best
-        while self.left() > 1:
+        while self.left() > 1 and not self.failed.is_set():
             flow = self.flow(rng, current)
             if not self.apply(flow, current_path, trial):
                 continue
-            size = measure(trial)
+            size = measure(trial, max(1.0, self.left()))
             with self.lock:
                 self.runs += 1
                 self.counts[flow] += 1
@@ -161,7 +174,7 @@ class Search:
             if size[1] > self.limit and not flow.startswith("aig:"):
                 repaired = folder / "repair.aig"
                 if self.apply(rng.choice(DEPTH_FLOWS), trial, repaired):
-                    other = measure(repaired)
+                    other = measure(repaired, max(1.0, self.left()))
                     if other is not None and self.score(other) < self.score(size):
                         shutil.copy(repaired, trial)
                         size = other
@@ -183,11 +196,15 @@ class Search:
         self.out.parent.mkdir(parents=True, exist_ok=True)
         if self.score(self.start)[0] == 0:
             self.write_out(self.source)
-        threads = [threading.Thread(target=self.worker, args=(i,)) for i in range(self.jobs)]
+        threads = [threading.Thread(target=self.guarded, args=(i,)) for i in range(self.jobs)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
+        if self.errors:
+            raise self.errors[0]
+        if not self.runs:
+            raise RuntimeError("no flow completed")
         self.write_out(self.best_path)
         ok = self.best[1] <= self.limit
         summary = dict(start_ands=self.start[0], start_depth=self.start[1], ands=self.best[0],
@@ -213,7 +230,7 @@ def main(argv=None):
             search = Search(args.source.resolve(), args.out.resolve(), args.max_depth, args.time,
                             args.seed, jobs, args.aig, Path(work))
             return search.run()
-    except (ValueError, OSError) as error:
+    except Exception as error:
         print(f"aigsearch: {error}", file=sys.stderr)
         return 2
 

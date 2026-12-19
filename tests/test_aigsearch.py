@@ -80,6 +80,42 @@ class SearchTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 aigsearch.Search(source, self.dir / "o", 5, 1, 1, 1, False, self.dir)
 
+    def test_worker_failure_is_not_success(self):
+        search = self.search(100, 5, 8)
+        with patch.object(aigsearch, "abc", side_effect=OSError("abc missing")), \
+                patch.object(search, "apply", side_effect=OSError("aig missing")):
+            with self.assertRaises(OSError):
+                search.run()
+        source = self.dir / "in.aig"
+        with patch.object(aigsearch, "Search") as fake:
+            fake.return_value.run.side_effect = OSError("gone")
+            self.assertEqual(aigsearch.main([str(source), str(self.dir / "o"), "--max-depth", "5", "--time", "1"]), 2)
+
+    def test_no_completed_flow_is_not_success(self):
+        search = self.search(100, 5, 8)
+        with patch.object(search, "apply", return_value=False):
+            with self.assertRaises(RuntimeError):
+                search.run()
+
+    def test_measurement_timeout_rejects_candidate_and_bounds_input(self):
+        def slow(commands, timeout=None):
+            if commands.endswith("print_stats") and "trial" in commands:
+                raise aigsearch.subprocess.TimeoutExpired("abc", timeout)
+            return fake_abc(commands, timeout)
+        seen = []
+        def record(commands, timeout=None):
+            seen.append(timeout)
+            return slow(commands, timeout)
+        with patch.object(aigsearch, "abc", record):
+            search = self.search(100, 5, 8)
+            self.assertIsNotNone(seen[0])
+            self.assertEqual(search.run(), 0)
+        self.assertEqual((self.dir / "out.aig").read_text(), "100 5")
+        source = self.dir / "in.aig"
+        with patch.object(aigsearch, "abc", side_effect=aigsearch.subprocess.TimeoutExpired("abc", 1)):
+            with self.assertRaises(ValueError):
+                aigsearch.Search(source, self.dir / "o", 5, 1, 1, 1, False, self.dir)
+
 
 if __name__ == "__main__":
     unittest.main()
