@@ -263,6 +263,20 @@ class AdapterTests(unittest.TestCase):
                                      "solver_failed")
                 event = read(sorted(self.out.glob("call-*/result.json"))[-1])
                 self.assertEqual(event.get("memory_exhausted"), marked)
+        # A submit solver killed for memory gets the same mark.
+        def killed(docker, name, folder, case, truth, deadline, event):
+            (folder / "candidate.aiger").write_bytes(b"")
+            (folder / "solver.stderr").write_bytes(b"solver started\n")
+            event["exit_code"] = 137
+            return "solver_failed"
+
+        self.cfg["truth"] = str(self.out / "truth")
+        (self.out / "truth").write_bytes(b"")
+        with patch.object(bridge.loop, "submit", killed), patch.object(
+                bridge.run, "container_state", return_value=dict(Running=True, Error="", OOMKilled=True)):
+            bridge.dispatch(self.out, self.cfg, dict(name="submit", arguments=dict(code="pass")), child=False)
+        event = read(sorted(self.out.glob("call-*/result.json"))[-1])
+        self.assertEqual((event["status"], event.get("memory_exhausted")), ("solver_failed", True))
         # A container that is gone is still an infrastructure failure, in the smoke as well.
         for smoke in (False, True):
             self.cfg["smoke"] = smoke

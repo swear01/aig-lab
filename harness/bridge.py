@@ -108,6 +108,9 @@ def execute(cfg, folder, event):
         if event.get("verdict"):
             feedback["verdict"] = event["verdict"]
         err = (folder / "solver.stderr").read_bytes()
+        # Same mark as for run_python: this call died by SIGKILL and the container records an OOM kill.
+        if event.get("exit_code") in (137, -9) and run.container_state(docker, name, deadline)["OOMKilled"]:
+            event["memory_exhausted"] = True
     else:
         boot = "import sys\nprint('solver started', file=sys.stderr, flush=True)\n" + run.SOLVER_BOOT
         cmd = [*docker, "exec", "-i", name, "python3", "-I", "-B", "-c", boot]

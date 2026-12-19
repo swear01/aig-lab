@@ -279,16 +279,16 @@ def retry_counts(folder):
 
 def memory_counts(folder):
     """Container memory events, peak processes and exhausted calls for any run with a record. Model results."""
+    counts = {}
     try:
-        record = read(folder / "run.json")
-        events = record["memory_events"]
-        counts = {"memory_" + key: events[key] for key in slots.MEMORY_EVENTS}
-        counts["pids_peak"] = record["cgroup"]["pids.peak"]
         counts["memory_exhausted_calls"] = sum(bool(read(path).get("memory_exhausted"))
                                                for path in folder.glob("call-*/result.json"))
-        return counts
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        record = read(folder / "run.json")
+        counts.update({"memory_" + key: record["memory_events"][key] for key in slots.MEMORY_EVENTS})
+        counts["pids_peak"] = record["cgroup"]["pids.peak"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # A run that failed before its final cgroup read lists what it has.
+    return counts
 
 
 def smoke_evidence(row):
@@ -296,7 +296,9 @@ def smoke_evidence(row):
     check(row["served"], "smoke lacks a confirmed model response")
     check(row["snapshot_ok"], "smoke workspace was not archived")
     executed = {"run_python/executed", "submit/passed", "submit/over_depth", "submit/not_equivalent"}
-    check(any(row["outcomes"].get(k) for k in executed), "smoke lacks a completed tool execution")
+    # A call that ran out of memory did execute, and exhaustion is a model result.
+    check(any(row["outcomes"].get(k) for k in executed) or row.get("memory_exhausted_calls"),
+          "smoke lacks a completed tool execution")
 
 
 def audit(out, truth_dir):
@@ -350,7 +352,7 @@ def export(out, rows):
                    provider_retries={m: {k: sum(r.get("provider_retry_" + k, 0) for r in rows if r["model"] == m)
                                          for k in ("recovered", "exhausted", "attempts")}
                                      for m in dict.fromkeys(r["model"] for r in rows)},
-                   memory_runs=[{k: r.get(k) for k in ("model", "case", "pids_peak", "memory_oom", "memory_oom_kill",
+                   memory_runs=[{k: r.get(k, "—") for k in ("model", "case", "pids_peak", "memory_oom", "memory_oom_kill",
                                                     "memory_max", "memory_exhausted_calls")}
                                 for r in rows if r.get("memory_exhausted_calls")
                                 or any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)],

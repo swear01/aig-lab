@@ -189,6 +189,10 @@ class AuditTests(unittest.TestCase):
         self.assertIn("| dummy | taskID | 7 | 3 | 1 | 5 | 1 |", (self.out / "summary.md").read_text())
         # The smoke no longer stops on them.
         audit.smoke_evidence(dict(verified, snapshot_ok=True))
+        audit.smoke_evidence(dict(row, snapshot_ok=True, outcomes={"run_python/solver_failed": 1}))
+        # Without a final cgroup read the run is still listed with what it has.
+        (self.folder / "run.json").unlink()
+        self.assertEqual(audit.memory_counts(self.folder), dict(memory_exhausted_calls=1))
 
     def test_retries_counted_for_rejected_runs(self):
         start = dict(event="start", attempt=1)
