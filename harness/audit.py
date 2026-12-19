@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import csv
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -301,6 +302,25 @@ def smoke_evidence(row):
           "smoke lacks a completed tool execution")
 
 
+def resume_history(out, batch):
+    """Resumes of this batch, checked against the batch record and the run dirs they set aside."""
+    path = out / "resume.json"
+    history = read(path) if path.exists() else []
+    labels = {run_label(batch, alias, case) for case in batch["order"] for alias in batch["models"]}
+    aside = set()
+    for entry in history:
+        check(entry["batch_sha256"] == run.digest((out / "batch.json").read_bytes()),
+              "resume record belongs to another batch")
+        for item in entry["rerun"]:
+            name = item["aside"].removeprefix("aside/")
+            check(item["label"] in labels and Path(name).name == name
+                  and name.startswith(item["label"] + ".") and (out / "aside" / name).is_dir(),
+                  "set-aside run is missing or invalid")
+            aside.add(name)
+    check({p.name for p in (out / "aside").glob("*")} <= aside, "set-aside run without a resume record")
+    return history
+
+
 def audit(out, truth_dir):
     batch = read(out / "batch.json")
     check(batch["models"] and batch["order"] and batch["source"], "empty batch")
@@ -312,6 +332,7 @@ def audit(out, truth_dir):
     verify_hash(out, "cases.jsonl", batch["cases_sha256"])
     cases = [json.loads(line) for line in (out / "cases.jsonl").read_text().splitlines()]
     check([entry["id"] for entry in cases] == batch["order"], "case list mismatch")
+    resume_history(out, batch)
     check(len({entry["truth_sha256"] for entry in cases}) == len(cases), "duplicate truth")
     rows = []
     for case in cases:
@@ -345,20 +366,34 @@ def csv_value(value):
     return value
 
 
+def aside_rows(out, history):
+    """Retry and memory counts of set-aside runs. They are not scored, but what happened in them stays listed."""
+    batch = read(out / "batch.json")
+    runs = {run_label(batch, alias, case): (model["model"], case)
+            for case in batch["order"] for alias, model in batch["models"].items()}
+    # An interrupted resume records the same move twice.
+    moved = {item["aside"]: item["label"] for entry in history for item in entry["rerun"]}
+    return [dict(model=runs[name][0], case=f"{runs[name][1]}（{aside}）",
+                 **retry_counts(out / aside), **memory_counts(out / aside))
+            for aside, name in moved.items()]
+
+
 def export(out, rows):
+    history = read(out / "resume.json") if (out / "resume.json").exists() else []
+    every = rows + aside_rows(out, history) if history else rows
     summary = dict(planned=len(rows), verified=sum(r["state"] == "verified" for r in rows),
                    passed=sum(r["state"] == "verified" and r["passed"] for r in rows),
                    problems={r["label"]: r["error"] for r in rows if r["state"] != "verified"},
-                   provider_retries={m: {k: sum(r.get("provider_retry_" + k, 0) for r in rows if r["model"] == m)
+                   provider_retries={m: {k: sum(r.get("provider_retry_" + k, 0) for r in every if r["model"] == m)
                                          for k in ("recovered", "exhausted", "attempts")}
-                                     for m in dict.fromkeys(r["model"] for r in rows)},
+                                     for m in dict.fromkeys(r["model"] for r in every)},
                    memory_runs=[{k: r.get(k, "—") for k in ("model", "case", "pids_peak", "memory_oom", "memory_oom_kill",
                                                     "memory_max", "memory_exhausted_calls")}
-                                for r in rows if r.get("memory_exhausted_calls")
+                                for r in every if r.get("memory_exhausted_calls")
                                 or any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)],
                    memory_event_runs={m: sum(any(r.get("memory_" + k) for k in slots.MEMORY_EVENTS)
-                                             for r in rows if r["model"] == m)
-                                      for m in dict.fromkeys(r["model"] for r in rows)})
+                                             for r in every if r["model"] == m)
+                                      for m in dict.fromkeys(r["model"] for r in every)})
     lines = [
         f"# {read(out / 'batch.json')['version'].upper()} 開發紀錄",
         "",
@@ -394,6 +429,14 @@ def export(out, rows):
         cells.append("/".join(f"{v:.1f}" for v in peak) if peak else "—")
         lines.append("| " + " | ".join(str(round(v, 3) if isinstance(v, float) else v) for v in cells) + " |")
     lines.extend(f"\n- {label}　{why}" for label, why in summary["problems"].items())
+    if history:
+        summary["resumes"] = history
+        lines.extend(["", "續跑紀錄（移開的組保留在 `aside/`，不計分）：", ""])
+        for entry in summary["resumes"]:
+            when = datetime.fromtimestamp(entry["time"], timezone.utc).isoformat(timespec="seconds")
+            lines.append(f"- {when}　沿用 {len(entry['completed'])} 組，重跑 {len(entry['rerun'])} 組，"
+                         f"首次派發 {len(entry['unstarted'])} 組")
+            lines.extend(f"  - {item['label']}　{' '.join(item['reason'].split())}" for item in entry["rerun"])
     report = "\n".join(lines) + "\n"
     for filename, data in (("summary.md", report), ("summary.json", summary),
                            ("usage.json", rows), ("usage.csv", None)):

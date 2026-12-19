@@ -112,6 +112,21 @@ def gpu_status(*, timeout=None):
 
 
 @contextmanager
+def batch_lock(root, kind, *, shared=False):
+    """The dispatcher holds "dispatch" exclusively; each run worker holds "workers" shared."""
+    LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(LOCK_ROOT / f"batch-{root.name}.{kind}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f"batch {kind} still running") from error
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def reserve(profile, cpuset):
     """Keep one host lock per logical CPU until container cleanup."""
     validate_slots(profile, [cpuset])
