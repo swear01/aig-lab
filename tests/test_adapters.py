@@ -82,6 +82,22 @@ class AdapterTests(unittest.TestCase):
             adapters.capture(dict(type="system", subtype="init", model="test", tools=["shell"]),
                              self.cfg, report)
 
+    def test_claude_init_must_show_no_outside_context(self):
+        self.spec["adapter"] = "claude"
+        report = dict(messages=[], child=True)
+        builtin = dict(name="cc-plugin-x", path="builtin", source="cc-plugin-x@builtin")
+        init = dict(type="system", subtype="init", model="test",
+                    tools=["mcp__lab__" + t for t in adapters.tool_names(self.cfg, True)],
+                    skills=[], slash_commands=[], plugins=[builtin], agents=["claude"],
+                    additional_directories=[])
+        adapters.capture(init, self.cfg, report)
+        self.assertEqual(report["isolation"]["plugins"], [builtin])
+        user = dict(name="mine", path="/home/x/.claude/plugins/mine", source="mine@market")
+        for fields in (dict(skills=["s"]), dict(slash_commands=["c"]), dict(plugins=[builtin, user]),
+                       dict(skills=None), dict(plugins=None)):
+            with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "outside context"):
+                adapters.capture(dict(init, **fields), self.cfg, dict(messages=[], child=True))
+
     def retry_events(self, *steps):
         """Feed pi events: "blocked"/"other" end a request with that error, "ok" succeeds,
         "retry" starts a retry, "retried"/"gave_up" end one."""

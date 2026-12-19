@@ -23,6 +23,10 @@ PI_CARRIED_SETTINGS = ("transport", "httpIdleTimeoutMs")
 # pi treats a Codex "Request blocked." as final; harness/pi.ts marks it retryable with this suffix.
 PI_RETRY_MARK = " [aig-lab: provider temporarily unavailable]"
 
+# Init fields that show what outside context the Claude CLI loaded; skills, slash commands and
+# non-builtin plugins must be absent.
+ISOLATION_FIELDS = ("skills", "slash_commands", "plugins", "agents", "additional_directories")
+
 
 def tool_names(cfg, child):
     names = ["run_python", "submit"]
@@ -99,9 +103,16 @@ def capture(obj, cfg, report):
     if spec["adapter"] == "claude":
         if kind == "system" and obj.get("subtype") == "init":
             report.update(model=obj["model"], tools=obj["tools"], effort=obj.get("effort"),
-                          mcp=obj.get("mcp_servers"))
+                          mcp=obj.get("mcp_servers"),
+                          isolation={k: obj.get(k) for k in ISOLATION_FIELDS})
             if obj["model"] != spec["model"] or set(obj["tools"]) != {"mcp__lab__" + t for t in names}:
                 raise RuntimeError(f"unexpected model or tools: {obj['model']!r} {sorted(obj['tools'])!r}")
+            plugins = obj.get("plugins")
+            if (obj.get("skills") != [] or obj.get("slash_commands") != [] or type(plugins) is not list
+                    or any(p.get("path") != "builtin" or not p.get("source", "").endswith("@builtin")
+                           for p in plugins)):
+                raise RuntimeError(f"outside context loaded: skills {obj.get('skills')!r} slash commands "
+                                   f"{obj.get('slash_commands')!r} plugins {plugins!r}")
         elif kind == "assistant":
             msg = obj["message"]
             if report.pop("retrying", None):
