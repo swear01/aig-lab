@@ -83,7 +83,6 @@ class Search:
         self.start = self.best
         self.best_path = work / "best.aig"
         shutil.copy(source, self.best_path)
-        self.counts = Counter()
         self.wins = Counter()
         self.runs = 0
         self.aig_failed = False
@@ -174,7 +173,6 @@ class Search:
             size = measure(trial, max(1.0, self.left()))
             with self.lock:
                 self.runs += 1
-                self.counts[flow] += 1
             if size is None:
                 continue
             if size[1] > self.limit and not flow.startswith("aig:"):
@@ -221,14 +219,23 @@ class Search:
         return 0 if ok else 1
 
 
+def positive(kind):
+    def parse(text):
+        value = kind(text)
+        if not 0 < value < float("inf"):
+            raise argparse.ArgumentTypeError(f"must be positive: {text}")
+        return value
+    return parse
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("source", type=Path, help="binary AIGER input")
     parser.add_argument("out", type=Path, help="where to write the best graph")
-    parser.add_argument("--max-depth", type=int, required=True, help="depth limit L of the result")
-    parser.add_argument("--time", type=float, required=True, help="seconds of search")
+    parser.add_argument("--max-depth", type=positive(int), required=True, help="depth limit L of the result")
+    parser.add_argument("--time", type=positive(float), required=True, help="seconds of search")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--jobs", type=int, help="parallel workers (default: usable cores)")
+    parser.add_argument("--jobs", type=positive(int), help="parallel workers (default: usable cores)")
     parser.add_argument("--aig", action="store_true", help="also use the GPU aig flows")
     args = parser.parse_args(argv)
     jobs = args.jobs or len(os.sched_getaffinity(0))

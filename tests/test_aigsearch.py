@@ -143,5 +143,14 @@ class SearchTest(unittest.TestCase):
         self.assertTrue(all(not search.flow(rng, (100, 5)).startswith("aig:") for _ in range(200)))
 
 
+    def test_cli_rejects_nonpositive_or_infinite_numbers(self):
+        for extra in (["--time", "0"], ["--time", "-1"], ["--time", "inf"], ["--time", "nan"],
+                      ["--time", "5", "--jobs", "0"], ["--time", "5", "--max-depth", "0"]):
+            argv = ["in.aig", "out.aig", "--max-depth", "5", *extra]
+            with self.subTest(extra=extra), patch("sys.stderr"), self.assertRaises(SystemExit) as stop:
+                aigsearch.main(argv)
+            self.assertEqual(stop.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
