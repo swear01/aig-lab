@@ -79,6 +79,13 @@ class BillingTests(unittest.TestCase):
         self.assertEqual((usd, exhausted), (0, True))
         entry = json.loads(Path(self.cfg["ledger"]).read_text())
         self.assertEqual((entry["account"], entry["run"], entry["credit_exhausted"]), ("anthropic", "batch/run", True))
+        (out / "root" / "metrics.json").write_text(json.dumps(dict(
+            model="unpriced", text="request 402 done", messages=[dict(usage=dict(input=1))])))
+        usd, exhausted = billing.settle(out, dict(self.spec, adapter="pi"), dict(account="openai"), "batch/run2")
+        self.assertEqual((usd, exhausted), (None, False))
+        entry = json.loads(Path(self.cfg["ledger"]).read_text().splitlines()[-1])
+        self.assertIsNone(entry["usd"])
+        self.assertIn("cost_error", entry)
 
 
 if __name__ == "__main__":

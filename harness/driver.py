@@ -145,7 +145,9 @@ def record_run(root, key, case, cpuset, truth_dir):
     if report.get("billing", {}).get("effective") == "api":
         try:
             usd, exhausted = billing.settle(out, model, report["billing"], f"{batch['id']}/{out.name}")
-            report["billing"]["estimated_usd"] = round(usd, 6)
+            report["billing"]["estimated_usd"] = None if usd is None else round(usd, 6)
+            if usd is None:
+                report["infrastructure_errors"].append("billing: cost could not be estimated")
             if exhausted:
                 report["infrastructure_errors"].append("API credit exhausted")
         except Exception as error:

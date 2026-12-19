@@ -94,7 +94,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(report["isolation"]["plugins"], [builtin])
         user = dict(name="mine", path="/home/x/.claude/plugins/mine", source="mine@market")
         for fields in (dict(skills=["s"]), dict(slash_commands=["c"]), dict(plugins=[builtin, user]),
-                       dict(skills=None), dict(plugins=None)):
+                       dict(skills=None), dict(slash_commands=None), dict(plugins=None), dict(plugins=["x"]),
+                       dict(plugins=[dict(builtin, source=None)])):
             with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "outside context"):
                 adapters.capture(dict(init, **fields), self.cfg, dict(messages=[], child=True))
 

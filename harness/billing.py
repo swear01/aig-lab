@@ -20,8 +20,8 @@ MODELS_URL = {"anthropic": "https://api.anthropic.com/v1/models?limit=1",
               "openai": "https://api.openai.com/v1/models?limit=1"}
 ORG_HEADER = {"anthropic": "anthropic-organization-id", "openai": "openai-organization"}
 # Provider messages that mean the account has no credit left.
-CREDIT_ERROR = re.compile(r"credit balance is too low|insufficient_quota|exceeded your current quota|"
-                          r"billing_error|payment required|\b402\b", re.IGNORECASE)
+# The flag is sticky: remove the ledger line to use the account again after adding credit.
+CREDIT_ERROR = re.compile(r"credit balance is too low|insufficient_quota|exceeded your current quota", re.IGNORECASE)
 
 
 def load():
@@ -147,11 +147,16 @@ def settle(out, spec, billing, label):
     """Add a finished API run to the ledger. Returns (estimated USD, whether the credit ran out)."""
     cfg = load()
     calls = [read(p) for p in [out / "root" / "metrics.json", *sorted(out.glob("child-*/metrics.json"))] if p.exists()]
-    usd = sum(call_cost(cfg, call, spec["adapter"]) for call in calls)
+    try:
+        usd, failure = sum(call_cost(cfg, call, spec["adapter"]) for call in calls), None
+    except (KeyError, TypeError) as error:
+        # Keep the run visible in the ledger even when its cost cannot be estimated.
+        usd, failure = None, repr(error)[:200]
     exhausted = any(CREDIT_ERROR.search(str(call.get("error") or (call.get("text") if call.get("is_error") else "") or ""))
                     for call in calls)
     entry = dict(time=time.time(), account=billing["account"], model=spec["model"], run=label,
-                 usd=round(usd, 6), credit_exhausted=exhausted)
+                 usd=None if usd is None else round(usd, 6), credit_exhausted=exhausted,
+                 **({"cost_error": failure} if failure else {}))
     with locked(ledger(cfg)) as handle:
         handle.seek(0, os.SEEK_END)
         handle.write(json.dumps(entry) + "\n")

@@ -138,7 +138,8 @@ def capture(obj, cfg, report):
                 raise RuntimeError(f"unexpected API key source: {obj.get('apiKeySource')!r}, expected {expected!r}")
             plugins = obj.get("plugins")
             if (obj.get("skills") != [] or obj.get("slash_commands") != [] or type(plugins) is not list
-                    or any(p.get("path") != "builtin" or not p.get("source", "").endswith("@builtin")
+                    or any(not isinstance(p, dict) or p.get("path") != "builtin"
+                           or not isinstance(p.get("source"), str) or not p["source"].endswith("@builtin")
                            for p in plugins)):
                 raise RuntimeError(f"outside context loaded: skills {obj.get('skills')!r} slash commands "
                                    f"{obj.get('slash_commands')!r} plugins {plugins!r}")
