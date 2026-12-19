@@ -116,6 +116,11 @@ def solve(out, batch, key, case, cpuset, truth, report):
 
 
 def execute(root, key, case, cpuset, truth_dir):
+    with slots.batch_lock(root, "workers", shared=True):
+        return record_run(root, key, case, cpuset, truth_dir)
+
+
+def record_run(root, key, case, cpuset, truth_dir):
     batch = read(root / "batch.json")
     model = batch["models"][key]
     out = root / label(batch, key, case)

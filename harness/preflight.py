@@ -143,13 +143,13 @@ def check_image(root, batch, records, profile):
     return checks
 
 
-def prepare(args, cfg, profile):
-    root = args.out
+def freeze(args, cfg, work):
+    """Build the batch record from the current code and inputs, staging cases under work."""
     if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--", "bench", "harness", "configs"],
                                text=True):
         raise ValueError("uncommitted changes in bench, harness or configs")
     batch = dict(cfg, mode="smoke" if args.smoke else "development",
-                 id=root.name, config=str(args.config.resolve().relative_to(ROOT)),
+                 id=args.out.name, config=str(args.config.resolve().relative_to(ROOT)),
                  references=REFERENCES, source=fingerprint(args.config, cfg),
                  gpu_status=slots.gpu_status(timeout=cfg["gpu_query_seconds"]), host_verifier_python=sys.version,
                  cpu=platform.machine(), argv=sys.argv)
@@ -166,14 +166,20 @@ def prepare(args, cfg, profile):
     refs = read(args.references)
     batch["reference_areas"] = dict(sha256=run.digest(args.references.read_bytes()),
                                     rule=refs["rule"], source=refs["source"])
-    records = freeze_cases(root, batch, args.inputs, args.truth_dir, refs["references"])
-    batch["cases_sha256"] = run.digest((root / "cases.jsonl").read_bytes())
+    records = freeze_cases(work, batch, args.inputs, args.truth_dir, refs["references"])
+    batch["cases_sha256"] = run.digest((work / "cases.jsonl").read_bytes())
     batch["tool_manifest"] = read(args.manifest)
-    docker = ["docker", "--config", str(root / ".docker"), "--host", run.docker_endpoint()]
+    docker = ["docker", "--config", str(work / ".docker"), "--host", run.docker_endpoint()]
     batch["identity"] = identity.verify_image(docker, cfg["image"])
     manifest = batch["tool_manifest"]
     if manifest.get("id", manifest.get("image")) not in cfg["image"]["daemon_ids"]:
         raise ValueError("tool manifest image mismatch")
+    return batch, records
+
+
+def prepare(args, cfg, profile):
+    root = args.out
+    batch, records = freeze(args, cfg, root)
     dump(root / "batch.json", batch)
     checks = check_image(root, batch, records, profile)
     checks["batch"] = run.digest((root / "batch.json").read_bytes())
