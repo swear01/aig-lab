@@ -92,7 +92,7 @@ def solve(out, batch, key, case, cpuset, truth, report):
                  children=batch["children"], environment=batch["environment"],
                  provider_retry=batch["provider_retry"], smoke=batch["mode"] == "smoke", case=spec,
                  truth=str(truth), docker=docker, name=name))
-            with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"]):
+            with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"], batch["gpu_query_seconds"]):
                 metrics = adapters.harness(out, prompt, deadline)
                 report["elapsed"] = time.monotonic() - start
                 cleanup = time.monotonic() + batch["archive_seconds"]

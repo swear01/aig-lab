@@ -45,6 +45,7 @@
   "resources": "configs/resources/e0-gpu.json",
   "gpu": "shared",
   "sample_seconds": 5,
+  "gpu_query_seconds": 30,
   "machines": [
     {
       "host": "${AIG_HOST_1}",

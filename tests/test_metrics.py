@@ -34,7 +34,7 @@ class MetricsTests(unittest.TestCase):
     def test_samples_preserve_raw_queries_and_peaks(self, query):
         query.side_effect = [sample(3, 900, 75), sample(1, 1024, 12)]
         report = {"cgroup_start": {"usage_usec": 100}}
-        with metrics.monitor(report, {"gpus": ["0"]}, "0", 60) as stats:
+        with metrics.monitor(report, {"gpus": ["0"]}, "0", 60, 30) as stats:
             metrics.sample_gpu(stats, ["0"])
             report["cgroup"] = {"usage_usec": 200}
         json.dumps(report)
@@ -44,13 +44,13 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(stats["peak_memory_mib"], 1024)
         self.assertEqual(stats["peak_utilization_percent"], 75)
         self.assertEqual(report["cpu_interference"]["container_seconds"], .0001)
-        query.assert_called_with(timeout=60)
+        query.assert_called_with(timeout=30)
 
     @patch("harness.metrics.slots.gpu_status")
     def test_missing_requested_gpu_blocks_start(self, query):
         query.return_value = sample(1, 12, 0)
         with self.assertRaisesRegex(RuntimeError, "GPU unavailable"):
-            with metrics.monitor({}, {"gpus": ["1"]}, "0", 60):
+            with metrics.monitor({}, {"gpus": ["1"]}, "0", 60, 30):
                 self.fail("started despite missing GPU")
 
     @patch("harness.metrics.slots.gpu_status")
@@ -62,7 +62,7 @@ class MetricsTests(unittest.TestCase):
         error.queries = [{"returncode": 1}]
         query.side_effect = [sample(1, 800, 45), error]
         with self.assertRaisesRegex(RuntimeError, "GPU sampling failed"):
-            with metrics.monitor(report, {"gpus": ["0"]}, "0", .02):
+            with metrics.monitor(report, {"gpus": ["0"]}, "0", .02, 1):
                 threading.Event().wait(5)
                 self.fail("sampling failure did not interrupt driver")
         self.assertEqual(signal.getsignal(signal.SIGUSR1), previous)

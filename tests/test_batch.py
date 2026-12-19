@@ -34,6 +34,15 @@ class BatchTest(unittest.TestCase):
         with self.raw_config(self.raw), self.assertRaises(ValueError):
             load_config(self.config)
 
+    def test_gpu_query_timeout_required_and_positive(self):
+        cfg = {k: v for k, v in self.raw.items() if k != "gpu_query_seconds"}
+        with self.raw_config(cfg), self.assertRaises(ValueError):
+            load_config(self.config)
+        for value in (0, -1, 2.5, True, None):
+            with self.subTest(value=value), self.raw_config({**self.raw, "gpu_query_seconds": value}), \
+                    self.assertRaises(ValueError):
+                load_config(self.config)
+
     def test_provider_retry_required(self):
         cfg = {k: v for k, v in self.raw.items() if k != "provider_retry"}
         with self.raw_config(cfg), self.assertRaises(ValueError):
@@ -52,6 +61,16 @@ class BatchTest(unittest.TestCase):
     def test_smoke_required(self):
         with self.assertRaises(FileNotFoundError):
             batch.require_smoke(self.root, self.root, self.config, self.cfg, self.root)
+
+    def test_old_smoke_without_gpu_query_key_is_rejected(self):
+        old = {k: v for k, v in self.cfg.items() if k != "order"}
+        old.update(mode="smoke", order=[self.cfg["smoke_case"]], source="x", reference_areas={"sha256": "x"})
+        del old["gpu_query_seconds"]
+        refs = self.root / "refs.json"
+        refs.write_text("{}")
+        with patch("harness.batch.read", return_value=old), patch("harness.batch.fingerprint", return_value="x"), \
+                patch("harness.batch.run.digest", return_value="x"), self.assertRaisesRegex(ValueError, "smoke does not cover"):
+            batch.require_smoke(self.root, self.root, self.config, self.cfg, refs)
 
     def test_prompt_follows_config(self):
         for f in driver.run.PUBLIC_FILES:
