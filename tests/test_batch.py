@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import Future
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import unittest
@@ -71,6 +72,31 @@ class BatchTest(unittest.TestCase):
         with patch("harness.batch.read", return_value=old), patch("harness.batch.fingerprint", return_value="x"), \
                 patch("harness.batch.run.digest", return_value="x"), self.assertRaisesRegex(ValueError, "smoke does not cover"):
             batch.require_smoke(self.root, self.root, self.config, self.cfg, refs)
+
+    def test_slow_sampler_shutdown_does_not_spend_archive_budget(self):
+        clock = [100.0]
+        calls = {}
+
+        @contextmanager
+        def slow_monitor(*args):
+            yield
+            clock[0] += 3 * self.cfg["archive_seconds"]
+
+        def measure(docker, name, deadline, profile, cpuset):
+            calls["measure"] = deadline
+            return {"usage_usec": 1}
+
+        report = {"cgroup_start": {"usage_usec": 0}}
+        with patch("harness.driver.monitoring.monitor", slow_monitor), \
+                patch("harness.driver.adapters.harness", return_value={"finish": "stop"}), \
+                patch("harness.driver.slots.measure", measure), \
+                patch("harness.driver.slots.memory_events", return_value={}), \
+                patch("harness.driver.time.monotonic", lambda: clock[0]):
+            metrics, cleanup = driver.monitored(self.root, self.cfg, report, [], "n", {}, "0", "p", 1e9, 90.0)
+        self.assertEqual(calls["measure"], 100.0 + self.cfg["archive_seconds"])
+        self.assertEqual(cleanup, clock[0] + self.cfg["archive_seconds"])
+        self.assertGreater(cleanup - clock[0], 0)
+        self.assertEqual(report["elapsed"], 10.0)
 
     def test_prompt_follows_config(self):
         for f in driver.run.PUBLIC_FILES:

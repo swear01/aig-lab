@@ -56,6 +56,17 @@ def archive(out, report, docker, name, deadline):
     report["snapshot_ok"] = True
 
 
+def monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start):
+    """Run the model, then return its metrics and the archive deadline, counted after sampling has stopped."""
+    with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"], batch["gpu_query_seconds"]):
+        metrics = adapters.harness(out, prompt, deadline)
+        report["elapsed"] = time.monotonic() - start
+        measure_deadline = time.monotonic() + batch["archive_seconds"]
+        report["cgroup"] = slots.measure(docker, name, measure_deadline, profile, cpuset)
+        report["memory_events"] = slots.memory_events(report["cgroup_start"], report["cgroup"])
+    return metrics, time.monotonic() + batch["archive_seconds"]
+
+
 def solve(out, batch, key, case, cpuset, truth, report):
     root = out.parent
     if (fingerprint(ROOT / batch["config"], batch) != batch["source"]
@@ -92,12 +103,7 @@ def solve(out, batch, key, case, cpuset, truth, report):
                  children=batch["children"], environment=batch["environment"],
                  provider_retry=batch["provider_retry"], smoke=batch["mode"] == "smoke", case=spec,
                  truth=str(truth), docker=docker, name=name))
-            with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"], batch["gpu_query_seconds"]):
-                metrics = adapters.harness(out, prompt, deadline)
-                report["elapsed"] = time.monotonic() - start
-                cleanup = time.monotonic() + batch["archive_seconds"]
-                report["cgroup"] = slots.measure(docker, name, cleanup, profile, cpuset)
-                report["memory_events"] = slots.memory_events(report["cgroup_start"], report["cgroup"])
+            metrics, cleanup = monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start)
             if metrics.get("timeout"):
                 stop = "timeout"
             elif metrics.get("finish") in ("stop", "success") and not metrics.get("failure"):
