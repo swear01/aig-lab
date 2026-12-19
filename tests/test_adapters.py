@@ -167,6 +167,31 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in dest.iterdir()), ["auth.json", "settings.json"])
         self.assertEqual((dest / "auth.json").readlink(), self.agent / "auth.json")
 
+    def test_auto_compact_limit(self):
+        self.assertIsNone(adapters.auto_compact(None, self.spec))
+        self.assertEqual(adapters.auto_compact(400000, dict(context_window=1000000)),
+                         dict(limit=400000, context_window=1000000, override=True))
+        self.assertEqual(adapters.auto_compact(400000, dict(context_window=272000)),
+                         dict(limit=272000, context_window=272000, override=False))
+        dest = Path(tempfile.mkdtemp(dir=self.out.parent))
+        cfg = dict(self.cfg, auto_compact_tokens=400000, model=dict(self.spec, context_window=1000000))
+        self.assertEqual(adapters.pi_agent_dir(cfg, dest)["compaction"], dict(enabled=True, reserveTokens=600000))
+        dest = Path(tempfile.mkdtemp(dir=self.out.parent))
+        cfg = dict(cfg, model=dict(self.spec, context_window=272000))
+        self.assertNotIn("compaction", adapters.pi_agent_dir(cfg, dest))
+
+    def test_claude_compact_window_env(self):
+        self.spec.update(adapter="claude", context_window=1000000)
+        dump(self.out / "config.json", dict(self.cfg, auto_compact_tokens=400000))
+        script = ("import os, sys; print(__import__('json').dumps(dict(type='result', subtype='success', "
+                  "result=os.environ.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW', ''))))")
+        with patch.dict(os.environ, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="50"), \
+                patch.object(adapters, "command", return_value=[sys.executable, "-c", script]):
+            result = adapters.harness(self.out, "public", self.cfg["deadline"])
+        self.assertEqual(result["text"], "400000")
+        self.assertEqual(result["client_env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "400000")
+        self.assertNotIn("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", result["client_env"])
+
     def test_pi_run_uses_private_agent_dir(self):
         dump(self.out / "config.json", self.cfg)
         script = ("import json, os, pathlib, sys; d = pathlib.Path(os.environ['PI_CODING_AGENT_DIR']);"

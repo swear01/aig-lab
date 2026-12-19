@@ -22,6 +22,8 @@ PI_AGENT_FILES = ("auth.json", "models.json")
 PI_CARRIED_SETTINGS = ("transport", "httpIdleTimeoutMs")
 # pi treats a Codex "Request blocked." as final; harness/pi.ts marks it retryable with this suffix.
 PI_RETRY_MARK = " [aig-lab: provider temporarily unavailable]"
+# Environment the harness sets for the Claude CLI, recorded in each call's metrics.
+CLAUDE_CLIENT_ENV = ("CLAUDE_CODE_MAX_RETRIES", "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
 
 # Init fields that show what outside context the Claude CLI loaded; skills, slash commands and
 # non-builtin plugins must be absent.
@@ -81,6 +83,10 @@ def pi_agent_dir(cfg, dest, source=None):
     base = read_json(source / "settings.json")
     provider = {k: v for k, v in base.get("retry", {}).get("provider", {}).items() if k == "timeoutMs"}
     settings = {k: base[k] for k in PI_CARRIED_SETTINGS if k in base}
+    compact = auto_compact(cfg.get("auto_compact_tokens"), cfg["model"])
+    if compact and compact["override"]:
+        # pi compacts once context tokens exceed contextWindow - reserveTokens.
+        settings["compaction"] = dict(enabled=True, reserveTokens=compact["context_window"] - compact["limit"])
     # Provider-level retries are invisible in the event stream, so every retry is an agent retry.
     settings["retry"] = dict(enabled=True, maxRetries=policy["max_retries"],
                              baseDelayMs=policy["base_delay_ms"], provider=dict(provider, maxRetries=0))
@@ -89,6 +95,14 @@ def pi_agent_dir(cfg, dest, source=None):
             (dest / name).symlink_to(source / name)
     (dest / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     return settings
+
+
+def auto_compact(limit, spec):
+    """Where the client compacts: the configured limit, or the model's own window when that is smaller."""
+    if limit is None:
+        return None
+    window = spec["context_window"]
+    return dict(limit=min(limit, window), context_window=window, override=limit < window)
 
 
 def read_json(path):
@@ -204,7 +218,9 @@ def harness(out, prompt, deadline, child=False):
     env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
                CLAUDE_CODE_MAX_RETRIES=str(cfg["provider_retry"]["max_retries"]),
                **tools_env(cfg, out, child))
-    env.pop("ANTHROPIC_API_KEY", None)
+    for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+                 "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"):
+        env.pop(name, None)
     (path / "prompt.txt").write_text(prompt)
     report = dict(start=time.time(), key=cfg["key"], messages=[], child=child,
                   requested_effort=cfg["model"]["effort"], provider_retry=cfg["provider_retry"],
@@ -225,7 +241,11 @@ def harness(out, prompt, deadline, child=False):
                 report["pi_settings"] = pi_agent_dir(cfg, Path(agent))
                 env["PI_CODING_AGENT_DIR"] = agent
             else:
-                report["client_env"] = dict(CLAUDE_CODE_MAX_RETRIES=env["CLAUDE_CODE_MAX_RETRIES"])
+                compact = auto_compact(cfg.get("auto_compact_tokens"), cfg["model"])
+                if compact and compact["override"]:
+                    # The CLI compacts once the context reaches this many tokens.
+                    env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(compact["limit"])
+                report["client_env"] = {k: env[k] for k in CLAUDE_CLIENT_ENV if k in env}
             with subprocess.Popen(command(cfg, out, child), cwd=cwd, env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=log, start_new_session=not child) as proc:
                 try:

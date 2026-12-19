@@ -7,7 +7,8 @@
       "effort": "high",
       "allowed_responses": [
         "gpt-6-luna"
-      ]
+      ],
+      "context_window": 272000
     },
     "sonnet": {
       "adapter": "claude",
@@ -16,7 +17,8 @@
       "effort": "high",
       "allowed_responses": [
         "claude-sonnet-5-5"
-      ]
+      ],
+      "context_window": 1000000
     },
     "haiku": {
       "adapter": "claude",
@@ -25,7 +27,8 @@
       "effort": "high",
       "allowed_responses": [
         "claude-haiku-5-5"
-      ]
+      ],
+      "context_window": 1000000
     }
   },
   "duration": 1200,
@@ -39,6 +42,7 @@
     "max_retries": 3,
     "base_delay_ms": 2000
   },
+  "auto_compact_tokens": 400000,
   "order": [
     "ex258",
     "ex245",

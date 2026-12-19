@@ -103,6 +103,12 @@ def render_prompt(env, task_text, seconds, children, public):
         "public": public})
 
 
+MODEL_KEYS = {"adapter", "provider", "model", "effort", "allowed_responses"}
+# Absent in configs written before these existed; those batches ran with the clients' own defaults.
+OPTIONAL_KEYS = {"auto_compact_tokens"}
+OPTIONAL_MODEL_KEYS = {"context_window"}
+
+
 def load_config(path):
     if path.resolve().parent != ROOT / "configs/batches":
         raise ValueError("expected a repository batch config")
@@ -112,8 +118,11 @@ def load_config(path):
                 "machines", "sample_seconds", "gpu_query_seconds", "gpu", "provider_retry"}
     if not isinstance(cfg, dict):
         raise ValueError("expected a batch object")
-    if cfg.keys() != required:
-        raise ValueError(f"missing or unexpected config keys: {required ^ cfg.keys()}")
+    if not required <= cfg.keys() or cfg.keys() - required - OPTIONAL_KEYS:
+        raise ValueError(f"missing or unexpected config keys: {required ^ (cfg.keys() - OPTIONAL_KEYS)}")
+    compact = cfg.get("auto_compact_tokens")
+    if "auto_compact_tokens" in cfg and (type(compact) is not int or compact < 100000):
+        raise ValueError("invalid auto_compact_tokens")
     for field in ("sample_seconds", "gpu_query_seconds", "children", "duration", "archive_seconds", "preflight_seconds", "depth"):
         minimum = 0 if field in ("depth", "children") else 1
         if type(cfg[field]) is not int or cfg[field] < minimum:
@@ -142,8 +151,12 @@ def load_config(path):
     if not isinstance(cfg["models"], dict) or not cfg["models"]:
         raise ValueError("expected named models")
     for key, model in cfg["models"].items():
-        if not isinstance(model, dict) or model.keys() != {"adapter", "provider", "model", "effort", "allowed_responses"}:
+        if (not isinstance(model, dict) or not MODEL_KEYS <= model.keys()
+                or model.keys() - MODEL_KEYS - OPTIONAL_MODEL_KEYS):
             raise ValueError("incomplete model configuration")
+        window = model.get("context_window")
+        if ("context_window" in model or compact is not None) and (type(window) is not int or window < 1):
+            raise ValueError("auto_compact_tokens needs each model's context_window")
         if model["adapter"] not in ("pi", "claude") or "fable" in json.dumps(model).lower():
             raise ValueError("disallowed model or adapter")
         ids = model["allowed_responses"]

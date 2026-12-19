@@ -7,7 +7,8 @@
       "effort": "high",
       "allowed_responses": [
         "claude-haiku-5-5"
-      ]
+      ],
+      "context_window": 1000000
     }
   },
   "duration": 1200,
@@ -21,6 +22,7 @@
     "max_retries": 3,
     "base_delay_ms": 2000
   },
+  "auto_compact_tokens": 400000,
   "order": [
     "ex258",
     "ex245",
