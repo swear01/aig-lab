@@ -20,6 +20,14 @@ class PreflightTests(unittest.TestCase):
             with self.subTest(incomplete=incomplete), self.assertRaises(ValueError):
                 audit.smoke_evidence({**evidence, **incomplete})
 
+    def test_manifest_ids_cover_store_and_archive_builds(self):
+        store = dict(id="sha256:a", image=dict(daemon_ids=["sha256:a", "sha256:b"]))
+        archive = dict(archive="image.tar", image=dict(daemon_ids=["sha256:a", "sha256:b"]))
+        self.assertEqual(preflight.manifest_ids(store), ["sha256:a"])
+        self.assertEqual(preflight.manifest_ids(archive), ["sha256:a", "sha256:b"])
+        with self.assertRaises(ValueError):
+            preflight.manifest_ids(dict(image=dict(daemon_ids=[])))
+
     def test_gpu_probe_uses_profile(self):
         cpu = preflight.tool_probe({"gpus": []})
         gpu = preflight.tool_probe({"gpus": ["0", "1"]})

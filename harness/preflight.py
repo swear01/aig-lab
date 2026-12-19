@@ -83,6 +83,14 @@ def tool_probe(profile):
     return code + f"sys.stdout.buffer.write(Path({graph!r}).read_bytes())"
 
 
+def manifest_ids(manifest):
+    """Image IDs a build manifest names: the local ID of a store build, or both IDs of an archive build."""
+    ids = [manifest["id"]] if "id" in manifest else manifest["image"]["daemon_ids"]
+    if not ids:
+        raise ValueError("tool manifest names no image")
+    return ids
+
+
 def freeze_cases(root, cfg, source, truth_dir, refs):
     cases = {c["id"]: c for c in map(json.loads, (source / "cases.jsonl").read_text().splitlines())}
     records = []
@@ -171,8 +179,7 @@ def freeze(args, cfg, work):
     batch["tool_manifest"] = read(args.manifest)
     docker = ["docker", "--config", str(work / ".docker"), "--host", run.docker_endpoint()]
     batch["identity"] = identity.verify_image(docker, cfg["image"])
-    manifest = batch["tool_manifest"]
-    if manifest.get("id", manifest.get("image")) not in cfg["image"]["daemon_ids"]:
+    if not set(manifest_ids(batch["tool_manifest"])) <= set(cfg["image"]["daemon_ids"]):
         raise ValueError("tool manifest image mismatch")
     return batch, records
 
