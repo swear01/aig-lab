@@ -93,6 +93,27 @@ Later, in another run_python call
 The log shows the best And and Lev so far. The output file appears when the
 search ends. Measure it with abc -c "read_aiger /work/best1.aig; print_stats".
 
+To search for the smallest graph within a depth limit, run aigsearch. It
+applies random ABC flows (the area and depth flows above, plus short
+&deepsyn runs) in parallel workers to the best graph found, keeps a result
+only when its depth is at most L, and accepts a new best only after ABC
+cec proves it equivalent to the input. The output is rewritten at every
+improvement, so it is safe to stop early. Run it detached and read the log:
+
+    python3 -m aigsearch /work/in.aig /work/out.aig --max-depth 24 --time 60
+    python3 -m aigsearch /work/in.aig /work/out.aig --max-depth 24 --time 600 --seed 2 --jobs 4 --aig
+
+--jobs defaults to the usable cores, --seed changes the random choices and
+--aig adds the GPU kick3, polish and qualrs flows. stderr shows each new
+best; the last stdout line is a JSON summary with the start and final ANDs
+and depth, and with --aig the number of GPU runs and failures (aig_failures,
+aig_error); after a GPU failure the search stops using aig flows. An input
+deeper than L is first pulled down with the depth flows. The exit status is 1
+when no graph within L was found (out.aig then holds the shallowest graph
+seen) and 2 when the input or a tool cannot be used or no flow completed.
+Input and output are binary AIGER; the result
+still needs the aigtools check against the task.
+
 For shared CUDA, write commands to a file and run aig -f flow.txt.
 aig help lists every command and named flow, and aig help NAME shows
 the options of one command or the steps of one flow; help and help NAME
