@@ -88,7 +88,7 @@ class AdapterTests(unittest.TestCase):
         builtin = dict(name="cc-plugin-x", path="builtin", source="cc-plugin-x@builtin")
         init = dict(type="system", subtype="init", model="test",
                     tools=["mcp__lab__" + t for t in adapters.tool_names(self.cfg, True)],
-                    skills=[], slash_commands=[], plugins=[builtin], agents=["claude"],
+                    skills=[], slash_commands=[], plugins=[builtin], agents=["claude"], apiKeySource="none",
                     additional_directories=[])
         adapters.capture(init, self.cfg, report)
         self.assertEqual(report["isolation"]["plugins"], [builtin])
@@ -97,6 +97,33 @@ class AdapterTests(unittest.TestCase):
                        dict(skills=None), dict(plugins=None)):
             with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "outside context"):
                 adapters.capture(dict(init, **fields), self.cfg, dict(messages=[], child=True))
+
+    def test_api_billing_uses_key_helper(self):
+        self.spec.update(adapter="claude", billing="api", billing_effective="api",
+                         api=dict(key_env="KEY_ENV", expected_org="org"))
+        args = adapters.command(self.cfg, self.out)
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings, {"apiKeyHelper": "printenv KEY_ENV"})
+        init = dict(type="system", subtype="init", model="test",
+                    tools=["mcp__lab__" + t for t in adapters.tool_names(self.cfg, True)],
+                    skills=[], slash_commands=[], plugins=[], apiKeySource="none")
+        with self.assertRaisesRegex(RuntimeError, "API key source"):
+            adapters.capture(init, self.cfg, dict(messages=[], child=True))
+        report = dict(messages=[], child=True)
+        adapters.capture(dict(init, apiKeySource="apiKeyHelper"), self.cfg, report)
+        self.assertEqual(report["api_key_source"], "apiKeyHelper")
+        self.spec["billing_effective"] = "subscription"
+        self.assertNotIn("--settings", adapters.command(self.cfg, self.out))
+
+    def test_pi_api_billing_uses_api_provider_and_key_command(self):
+        self.spec.update(billing="api", billing_effective="api",
+                         api=dict(provider="openai", key_env="KEY_ENV", expected_org="org"))
+        args = adapters.command(self.cfg, self.out)
+        self.assertEqual(args[args.index("--provider") + 1], "openai")
+        dest = Path(tempfile.mkdtemp(dir=self.out.parent))
+        adapters.pi_agent_dir(self.cfg, dest)
+        self.assertFalse((dest / "auth.json").is_symlink())
+        self.assertEqual(read(dest / "auth.json"), {"openai": dict(type="api_key", key="!printenv KEY_ENV")})
 
     def retry_events(self, *steps):
         """Feed pi events: "blocked"/"other" end a request with that error, "ok" succeeds,

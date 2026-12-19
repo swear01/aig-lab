@@ -12,7 +12,8 @@ from harness.common import dump, label, read
 HISTORY = "resume.json"
 ASIDE = "aside"
 # Live measurements and the command line differ between invocations; everything else must not.
-VOLATILE = ("gpu_status", "argv")
+# Billing is chosen again for every run; its preflight snapshot (spend so far) may change.
+VOLATILE = ("gpu_status", "argv", "billing")
 
 
 def devices(batch):

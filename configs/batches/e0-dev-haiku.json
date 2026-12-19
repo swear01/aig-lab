@@ -8,7 +8,12 @@
       "allowed_responses": [
         "claude-haiku-5-5"
       ],
-      "context_window": 1000000
+      "context_window": 1000000,
+      "billing": "api",
+      "api": {
+        "key_env": "ANTHROPIC_API_KEY_SWEAR",
+        "expected_org": "4bc2cfe7-c1bf-4f2e-a3a9-b6996acd3731"
+      }
     }
   },
   "duration": 1200,

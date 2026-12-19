@@ -106,7 +106,20 @@ def render_prompt(env, task_text, seconds, children, public):
 MODEL_KEYS = {"adapter", "provider", "model", "effort", "allowed_responses"}
 # Absent in configs written before these existed; those batches ran with the clients' own defaults.
 OPTIONAL_KEYS = {"auto_compact_tokens"}
-OPTIONAL_MODEL_KEYS = {"context_window"}
+OPTIONAL_MODEL_KEYS = {"context_window", "billing", "api"}
+
+
+def validate_billing(model):
+    """billing is "subscription" or "api"; api billing names the key's environment variable and expected organization."""
+    if "billing" not in model:
+        if "api" in model:
+            raise ValueError("api settings without billing")
+        return
+    api = model.get("api")
+    fields = {"key_env", "expected_org"} | ({"provider"} if model["adapter"] == "pi" else set())
+    if (model["billing"] not in ("subscription", "api") or not isinstance(api, dict) or api.keys() != fields
+            or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", v) for v in api.values())):
+        raise ValueError("invalid billing settings")
 
 
 def load_config(path):
@@ -157,6 +170,7 @@ def load_config(path):
         window = model.get("context_window")
         if ("context_window" in model or compact is not None) and (type(window) is not int or window < 1):
             raise ValueError("auto_compact_tokens needs each model's context_window")
+        validate_billing(model)
         if model["adapter"] not in ("pi", "claude") or "fable" in json.dumps(model).lower():
             raise ValueError("disallowed model or adapter")
         ids = model["allowed_responses"]

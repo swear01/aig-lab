@@ -19,7 +19,7 @@
 
 [e0-dev-haiku.json](../configs/batches/e0-dev-haiku.json) 與 e0-dev.json 只差模型：只含 haiku（`claude-haiku-5-5`，強度 high），用來在各主機補 haiku 的 E0 基準，和同主機的 E3 以後各版配對。
 
-[e0-dev-flash.json](../configs/batches/e0-dev-flash.json) 與 e0-dev.json 只差模型：只含 DeepSeek Flash（pi 串流，`opencode-go` provider）。Flash 自成一條進度線，在槽位空檔插入，可以落後；sonnet 與 luna 不等它。Flash 的某一輪跑完後照常 audit，並和 sonnet、luna 同版本的結果配對。Flash 的 E0 與 E1 兩臂須在同一台主機上跑。
+[e0-dev-flash.json](../configs/batches/e0-dev-flash.json) 與 e0-dev.json 只差模型與時間：只含 DeepSeek Flash（pi 串流，`opencode-go` provider，強度 high），每組上限 1 小時。[e3-explore-flash.json](../configs/batches/e3-explore-flash.json) 是同一設定的 E3 版。Flash 自成一條進度線，在槽位空檔插入，可以落後；其他模型不等它。Flash 只和 Flash 自己的前後版本配對，兩臂須在同一台主機、用相同時間設定。改成 1 小時之前的 Flash 批次（20 分鐘）不和之後的配對。
 
 ## 試跑與核對
 
