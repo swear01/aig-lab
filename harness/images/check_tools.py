@@ -179,6 +179,8 @@ def check_search():
     found = json.loads(result.stdout.splitlines()[-1])
     if found["ands"] > ands or found["depth"] > depth or abc_stats("found.aig") != (found["ands"], found["depth"]):
         raise RuntimeError(f"aigsearch result is inconsistent: {found}")
+    if not found["runs"] or found["aig_failed"]:
+        raise RuntimeError(f"aigsearch ran no flows or the aig flows failed: {found}")
     equivalent("in.aig", "found.aig")
     print("AIGSEARCH", ands, "->", found["ands"], file=sys.stderr, flush=True)
 

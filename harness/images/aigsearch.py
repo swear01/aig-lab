@@ -11,8 +11,8 @@ so stopping the search early still leaves the best graph found.
 
 Run it detached for long searches (see the background-search section of
 README.txt) and read the log. It prints one JSON line when it ends. The exit
-status is 1 when no graph within the depth limit was found; out.aig then holds
-the shallowest graph seen. The input must be a binary AIGER file (.aig).
+status is 1 when no graph within the depth limit was found (out.aig then holds
+the shallowest graph seen) and 2 when the input or a tool cannot be used. The input must be a binary AIGER file (.aig).
 """
 
 import argparse
@@ -62,9 +62,9 @@ def measure(path):
     return (int(found[1]), int(found[2])) if found else None
 
 
-def equivalent(first, second):
+def equivalent(first, second, seconds=CEC_SECONDS):
     try:
-        return "are equivalent" in abc(f"cec {first} {second}", CEC_SECONDS)
+        return "are equivalent" in abc(f"cec {first} {second}", seconds)
     except subprocess.TimeoutExpired:
         return False
 
@@ -124,17 +124,21 @@ class Search:
         with self.lock:
             if self.score(size) >= self.score(self.best):
                 return False
-        if not equivalent(self.source, path):
+        if not equivalent(self.source, path, min(CEC_SECONDS, max(5.0, self.left()))):
             return False
         with self.lock:
             if self.score(size) >= self.score(self.best):
                 return False
             self.best = size
             shutil.copy(path, self.best_path)
-            shutil.copy(path, self.out.with_name(self.out.name + ".tmp"))
-            os.replace(self.out.with_name(self.out.name + ".tmp"), self.out)
+            self.write_out(path)
         print(f"best ands={size[0]} depth={size[1]} t={time.monotonic() - self.t0:.0f}s", file=sys.stderr, flush=True)
         return True
+
+    def write_out(self, path):
+        temporary = self.out.with_name(self.out.name + ".tmp")
+        shutil.copy(path, temporary)
+        os.replace(temporary, self.out)
 
     def worker(self, index):
         rng = random.Random(self.seed * 1000 + index)
@@ -151,7 +155,7 @@ class Search:
             size = measure(trial)
             with self.lock:
                 self.runs += 1
-                self.counts[flow.split(";")[0][:40]] += 1
+                self.counts[flow] += 1
             if size is None:
                 continue
             if size[1] > self.limit and not flow.startswith("aig:"):
@@ -163,7 +167,7 @@ class Search:
                         size = other
             if self.offer(trial, size):
                 with self.lock:
-                    self.wins[flow.split(";")[0][:40]] += 1
+                    self.wins[flow] += 1
             slack = max(2, current[0] // 100)
             if self.score(size)[0] < self.score(current)[0] or (
                     self.score(size)[0] == self.score(current)[0] and size[0] <= current[0] + slack):
@@ -178,18 +182,17 @@ class Search:
         self.t0 = time.monotonic()
         self.out.parent.mkdir(parents=True, exist_ok=True)
         if self.score(self.start)[0] == 0:
-            shutil.copy(self.source, self.out)
+            self.write_out(self.source)
         threads = [threading.Thread(target=self.worker, args=(i,)) for i in range(self.jobs)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
-        if not self.out.exists():
-            shutil.copy(self.best_path, self.out)
+        self.write_out(self.best_path)
         ok = self.best[1] <= self.limit
         summary = dict(start_ands=self.start[0], start_depth=self.start[1], ands=self.best[0],
                        depth=self.best[1], max_depth=self.limit, within_limit=ok, runs=self.runs,
-                       seconds=round(time.monotonic() - self.t0, 1), improvements=dict(self.wins))
+                       seconds=round(time.monotonic() - self.t0, 1), improvements=dict(self.wins), aig_failed=self.aig_failed)
         print(json.dumps(summary), flush=True)
         return 0 if ok else 1
 
@@ -205,10 +208,14 @@ def main(argv=None):
     parser.add_argument("--aig", action="store_true", help="also use the GPU aig flows")
     args = parser.parse_args(argv)
     jobs = args.jobs or len(os.sched_getaffinity(0))
-    with tempfile.TemporaryDirectory(prefix="aigsearch-") as work:
-        search = Search(args.source.resolve(), args.out.resolve(), args.max_depth, args.time,
-                        args.seed, jobs, args.aig, Path(work))
-        return search.run()
+    try:
+        with tempfile.TemporaryDirectory(prefix="aigsearch-") as work:
+            search = Search(args.source.resolve(), args.out.resolve(), args.max_depth, args.time,
+                            args.seed, jobs, args.aig, Path(work))
+            return search.run()
+    except (ValueError, OSError) as error:
+        print(f"aigsearch: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
