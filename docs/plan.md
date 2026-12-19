@@ -11,5 +11,5 @@
 2. E2, developed by the exploration session on the newest version ([e2-explore.json](../configs/batches/e2-explore.json)):
    - First priority: keep the build trees of ABC, Yosys and aig in the image so that a one-file change rebuilds in seconds, and document the sources, the copy step, the rebuild time and a worked example. Exploration rounds count rebuild attempts per model.
    - A depth-budgeted area search tool, then generic word-level component generators (no case-specific examples).
-   - Strategy text in the E2 environment, for example that depth is an upper bound and area is the score.
+   - Strategy text in the E2 prompt: the AND count is the score and the depth limit only a ceiling, build from the function's word-level structure where it has one, run long searches in the background (`aigsearch`), and change a tool when it lacks something. Generic, with no case-specific content.
 3. E1 phase C (E1-6): waits on a user decision.
