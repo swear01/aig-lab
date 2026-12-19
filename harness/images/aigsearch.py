@@ -1,18 +1,32 @@
-"""Search for the smallest equivalent AIG within a depth limit.
+"""Example search built only from aigblocks: copy this script and make it your own.
 
-Several workers apply randomly chosen ABC flows (and, with --aig, GPU aig
-flows) to the best graph they hold. A result is kept only when its depth is
-at most the limit, and a new best is accepted only after ABC cec proves it
-equivalent to the input. The output file is rewritten at every improvement,
-so stopping the search early still leaves the best graph found.
+Several workers each keep a graph, apply one step at a time (an ABC recipe,
+&deepsyn or a GPU aig flow) and move to the result when the acceptance rule
+says so. The best graph within the depth limit is written to the output as soon
+as it passes the equivalence check, so stopping early still leaves a result.
 
     python3 -m aigsearch in.aig out.aig --max-depth 24 --time 60
-    python3 -m aigsearch in.aig out.aig --max-depth 24 --time 60 --seed 3 --jobs 4 --aig
 
-Run it detached for long searches (see the background-search section of
-README.txt) and read the log. It prints one JSON line when it ends. The exit
-status is 1 when no graph within the depth limit was found (out.aig then holds
-the shallowest graph seen) and 2 when the input or a tool cannot be used or no flow completed. The input must be a binary AIGER file (.aig).
+Everything about the strategy can be changed from the command line:
+
+    --step S           the steps to draw from, repeatable (recipe name, abc:CMDS,
+                       gpu:CMDS, deepsyn:SECONDS); --aig adds the GPU flows
+    --pick weighted    favour steps that have found improvements
+    --accept RULE      strict, equal or slack:K
+    --return-to HOW    best, random, pareto or latest snapshot, taken with
+    --return-probability P
+    --check WHEN       equivalence check on each new best, at the end, or never
+    --pool DIR         keep snapshots; --keep accepted stores every move
+    --resume ID        start the workers from snapshot ID of --pool
+    --config FILE      JSON object with any of these options, e.g. {"time": 60,
+                       "max-depth": 24, "step": ["compress", "dsd"], "aig": true}
+
+For anything else, copy this file and /opt/python/aigblocks to your work
+directory, edit them and run them there with the same command.
+
+It prints one JSON line when it ends. The exit status is 1 when no graph within
+the depth limit was found (out.aig then holds the best graph seen) and 2 when
+the input or a tool cannot be used or no step completed.
 """
 
 import argparse
@@ -21,202 +35,193 @@ import json
 import os
 from pathlib import Path
 import random
-import re
-import shutil
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 
-AREA_FLOWS = (
-    "resyn2; compress2rs",
-    "compress2rs; compress2rs",
-    "resyn2rs; dc2",
-    "dc2; dch -f; if -K 6 -a; mfs2 -W 20; strash; dc2",
-    "dch -f; if -K 4 -a; mfs2; strash; compress2rs",
-    "&get; &dch -f; &if -a -K 6; &mfs -e; &st; &put; compress2rs",
-    "&get; &dch -f; &if -a -K 4; &mfs -e; &st; &put; compress2rs; balance",
-    "refactor -z; rewrite -z; resub -K 8 -N 2; rewrite -z; balance",
-    "&get; &deepsyn -T {t}; &put",
-)
-DEPTH_FLOWS = (
-    "dch -f; if -g -K 6; strash; balance",
-    "&get; &sopb; &dsdb; &st; &b -d; &put",
-    "&get; &dch -f; &if -g -K 6; &st; &put",
-    "dch -f; if -K 4 -a; strash; balance; compress2rs",
-    "balance; rewrite -l; refactor -l; balance",
-)
-AIG_FLOWS = ("kick3 --max-depth {L}", "polish --max-depth {L}", "qualrs --max-depth {L}")
+from aigblocks import AREA, DEPTH, GPU_FLOWS, RECIPES, Budget, Pool, ToolError, accept, apply, check, load, parallel, score, select, weighted
+
+DEFAULT_STEPS = (*AREA, *DEPTH, "deepsyn:5")
+GPU_STEPS = tuple(f"gpu:{flow}" for flow in GPU_FLOWS[:3])
 
 
-def abc(commands, timeout=None):
-    result = subprocess.run(["abc", "-c", commands], capture_output=True, text=True, timeout=timeout)
-    return result.stdout + result.stderr
-
-
-def measure(path, seconds):
-    """Return (ANDs, levels) as ABC reports them, or None when the file cannot be read in time."""
-    try:
-        found = re.search(r"and =\s*(\d+)\s+lev =\s*(\d+)", abc(f"read_aiger {path}; print_stats", seconds))
-    except subprocess.TimeoutExpired:
-        return None
-    return (int(found[1]), int(found[2])) if found else None
-
-
-def equivalent(first, second, seconds):
-    try:
-        return "are equivalent" in abc(f"cec {first} {second}", seconds)
-    except subprocess.TimeoutExpired:
-        return False
+def check_step(step):
+    """Reject a mistyped step before the search starts."""
+    kind, colon, body = step.partition(":")
+    known = body and (kind in ("abc", "gpu") or kind == "deepsyn" and body.isdigit()) if colon else step in RECIPES
+    if not known:
+        raise ValueError(f"unknown step {step!r}")
 
 
 class Search:
-    def __init__(self, source, out, limit, seconds, seed, jobs, use_aig, work):
-        self.source, self.out, self.limit = source, out, limit
-        self.deadline = time.monotonic() + seconds
-        self.seed, self.jobs, self.use_aig, self.work = seed, jobs, use_aig, work
+    def __init__(self, source, out, max_depth, seconds, pool, *, seed=1, jobs=None, steps=None, aig=False,
+                 pick="uniform", rule="slack", return_to="best", return_probability=0.1, checking="best",
+                 keep="best", resume=None):
+        self.source, self.out = load(source), Path(out)
+        self.limit, self.seconds, self.pool = max_depth, seconds, pool
+        self.seed, self.jobs = seed, jobs or len(os.sched_getaffinity(0))
+        self.custom = bool(steps)
+        for step in steps or ():
+            check_step(step)
+        self.steps = list(steps or DEFAULT_STEPS) + (list(GPU_STEPS) if aig else [])
+        self.pick, self.rule, self.return_to = pick, rule, return_to
+        self.return_probability, self.checking, self.keep = return_probability, checking, keep
+        accept(rule, self.source, self.source, max_depth)  # reject a bad rule before searching
         self.lock = threading.Lock()
-        self.best = measure(source, max(1.0, seconds))
-        if self.best is None:
-            raise ValueError(f"ABC cannot read {source} in time: it must be a binary AIGER file")
-        self.start = self.best
-        self.best_path = work / "best.aig"
-        shutil.copy(source, self.best_path)
+        self.first = self.source
+        if resume is not None:
+            self.first = pool.get(resume)
+            if not check(self.first, self.source)["equivalent"]:
+                raise ValueError(f"snapshot {resume} is not equivalent to the input")
+        start_id = pool.add(self.source, "input", checked=True) if resume is None else resume
+        self.first_id = start_id
+        self.best, self.best_id = self.source, start_id if resume is None else None
+        if score(self.first, max_depth) < score(self.source, max_depth):
+            self.best, self.best_id = self.first, start_id
+        self.improved = [self.best]
+        self.history = {}
         self.wins = Counter()
         self.runs = 0
-        self.aig_failed = False
-        self.aig_runs = self.aig_failures = 0
-        self.aig_error = ""
-        self.errors = []
-        self.failed = threading.Event()
+        self.gpu_failed = False
+        self.gpu_runs = self.gpu_failures = 0
+        self.gpu_error = self.error = ""
 
-    def score(self, size):
-        ands, depth = size
-        return (max(0, depth - self.limit), ands)
+    # The strategy: change these four methods to search differently.
 
-    def left(self):
-        return self.deadline - time.monotonic()
+    def choose(self, rng, current):
+        """The next step for a worker that holds current, or None when no step is left."""
+        steps = [s for s in self.steps if not (self.gpu_failed and s.startswith("gpu:"))]
+        if not steps:
+            return None
+        deep = [s for s in steps if s in DEPTH]
+        if current.depth > self.limit and deep:
+            steps = deep
+        elif not self.custom:
+            gpu = [s for s in steps if s.startswith("gpu:")]
+            area = [s for s in steps if s not in deep and s not in gpu]
+            draw = rng.random()
+            steps = gpu if gpu and draw < 0.15 else deep if draw < 0.3 else area
+        if self.pick == "weighted":
+            return weighted(steps, self.history, rng)
+        return rng.choice(steps)
 
-    def flow(self, rng, current):
-        """Return the ABC commands or aig script for one random step."""
-        if self.score(current)[0]:
-            return rng.choice(DEPTH_FLOWS)
-        if self.use_aig and not self.aig_failed and rng.random() < 0.15:
-            return "aig:" + rng.choice(AIG_FLOWS).format(L=self.limit)
-        pool = DEPTH_FLOWS if rng.random() < 0.15 else AREA_FLOWS
-        return rng.choice(pool).format(t=max(1, min(5, int(self.left()))))
-
-    def apply(self, flow, source, target):
-        """Run one flow from source into target. Return True when target was written."""
-        budget = max(1.0, self.left())
-        target.unlink(missing_ok=True)
+    def repair(self, rng, candidate, budget):
+        """One depth recipe on a result that is over the limit."""
         try:
-            if flow.startswith("aig:"):
-                script = target.with_suffix(".txt")
-                script.write_text(f"read {source}\n{flow[4:]}\nwrite {target}\n")
-                result = subprocess.run(["aig", "-f", str(script)], capture_output=True, timeout=budget)
-                with self.lock:
-                    self.aig_runs += 1
-                    if not target.exists():
-                        self.aig_failed = True
-                        self.aig_failures += 1
-                        lines = (result.stderr + result.stdout).decode(errors="replace").strip().splitlines()
-                        self.aig_error = lines[-1] if lines else f"exit {result.returncode} with no output"
-            else:
-                abc(f"read_aiger {source}; {flow}; write_aiger {target}", budget)
-        except subprocess.TimeoutExpired:
-            return False
-        return target.exists()
+            fixed = apply(candidate, rng.choice(DEPTH), timeout=budget.left())
+        except ToolError:
+            return candidate
+        return fixed if score(fixed, self.limit) < score(candidate, self.limit) else candidate
 
-    def offer(self, path, size):
-        """Make path the global best if it is better and ABC proves it equivalent to the input."""
-        with self.lock:
-            if self.score(size) >= self.score(self.best):
-                return False
-        if not equivalent(self.source, path, max(1.0, self.left())):
-            return False
-        with self.lock:
-            if self.score(size) >= self.score(self.best):
-                return False
-            self.best = size
-            shutil.copy(path, self.best_path)
-            self.write_out(path)
-        print(f"best ands={size[0]} depth={size[1]} t={time.monotonic() - self.t0:.0f}s", file=sys.stderr, flush=True)
-        return True
+    def moves(self, candidate, current):
+        """Whether a worker continues from candidate."""
+        return accept(self.rule, candidate, current, self.limit)
 
-    def write_out(self, path):
-        temporary = self.out.with_name(self.out.name + ".tmp")
-        shutil.copy(path, temporary)
+    def restart(self, rng, current, current_id):
+        """Sometimes go back to an earlier snapshot."""
+        if rng.random() >= self.return_probability:
+            return current, current_id
+        if self.return_to == "best":
+            with self.lock:
+                return self.best, self.best_id
+        number = select(self.pool, self.return_to, rng, self.limit)["id"]
+        graph = self.pool.get(number)
+        # snapshots stored without a check are only used once proven equivalent
+        return (graph, number) if check(graph, self.source)["equivalent"] else (current, current_id)
+
+    # Bookkeeping.
+
+    def offer(self, candidate, step, parent):
+        """Make candidate the best if it is better (and equivalent). Return its snapshot id or None."""
+        with self.lock:
+            if score(candidate, self.limit) >= score(self.best, self.limit):
+                return None
+        if self.checking == "best" and not check(candidate, self.source)["equivalent"]:
+            return None
+        with self.lock:
+            if score(candidate, self.limit) >= score(self.best, self.limit):
+                return None
+            self.best = candidate
+            self.best_id = self.pool.add(candidate, step, parent, self.checking == "best")
+            self.improved.append(candidate)
+            self.wins[step] += 1
+            if self.checking != "end":
+                self.write_out(candidate)
+            print(f"best ands={candidate.ands} depth={candidate.depth} id={self.best_id} "
+                  f"t={time.monotonic() - self.t0:.0f}s", file=sys.stderr, flush=True)
+            return self.best_id
+
+    def write_out(self, graph):
+        temporary = self.out.with_name(f"{self.out.stem}.tmp{self.out.suffix}")
+        graph.write(temporary)
         os.replace(temporary, self.out)
 
-    def guarded(self, index):
+    def step(self, name, graph, budget, rng):
+        """Apply one step, or return None. A GPU step that fails turns the GPU steps off."""
+        gpu = name.startswith("gpu:")
         try:
-            self.worker(index)
-        except Exception as error:
-            with self.lock:
-                self.errors.append(error)
-            self.failed.set()
-
-    def worker(self, index):
-        rng = random.Random(self.seed * 1000 + index)
-        folder = self.work / f"w{index}"
-        folder.mkdir()
-        current_path, trial = folder / "cur.aig", folder / "trial.aig"
+            result = apply(graph, name, self.limit, max(1.0, budget.left()), rng.randrange(101))
+        except ToolError as error:
+            if "timed out" not in str(error):
+                with self.lock:
+                    self.error = str(error)
+                    if gpu:
+                        self.gpu_runs += 1
+                        self.gpu_failures += 1
+                        self.gpu_failed = True
+                        lines = str(error).strip().splitlines()
+                        self.gpu_error = lines[-1]
+            return None
         with self.lock:
-            shutil.copy(self.best_path, current_path)
-            current = self.best
-        while self.left() > 1 and not self.failed.is_set():
-            flow = self.flow(rng, current)
-            if not self.apply(flow, current_path, trial):
+            self.runs += 1
+            self.gpu_runs += gpu
+        return result
+
+    def worker(self, index, budget):
+        rng = random.Random(self.seed * 1000 + index)
+        current, current_id = self.first, self.first_id
+        while budget.left() > 1:
+            name = self.choose(rng, current)
+            if name is None:
+                break
+            candidate = self.step(name, current, budget, rng)
+            if candidate is None:
+                time.sleep(0.05)  # do not spin on a step that fails at once
                 continue
-            size = measure(trial, max(1.0, self.left()))
+            if candidate.depth > self.limit and not name.startswith("gpu:"):
+                candidate = self.repair(rng, candidate, budget)
+            new_id = self.offer(candidate, name, current_id)
             with self.lock:
-                self.runs += 1
-            if size is None:
-                continue
-            if size[1] > self.limit and not flow.startswith("aig:"):
-                repaired = folder / "repair.aig"
-                if self.apply(rng.choice(DEPTH_FLOWS), trial, repaired):
-                    other = measure(repaired, max(1.0, self.left()))
-                    if other is not None and self.score(other) < self.score(size):
-                        shutil.copy(repaired, trial)
-                        size = other
-            if self.offer(trial, size):
-                with self.lock:
-                    self.wins[flow] += 1
-            slack = max(2, current[0] // 100)
-            if self.score(size)[0] < self.score(current)[0] or (
-                    self.score(size)[0] == self.score(current)[0] and size[0] <= current[0] + slack):
-                shutil.copy(trial, current_path)
-                current = size
-            if rng.random() < 0.1:
-                with self.lock:
-                    shutil.copy(self.best_path, current_path)
-                    current = self.best
+                wins, runs = self.history.get(name, (0, 0))
+                self.history[name] = (wins + (new_id is not None), runs + 1)
+            if self.moves(candidate, current):
+                if new_id is None and self.keep == "accepted":
+                    new_id = self.pool.add(candidate, name, current_id)
+                current, current_id = candidate, current_id if new_id is None else new_id
+            current, current_id = self.restart(rng, current, current_id)
 
     def run(self):
+        """Search and return the summary. The output file holds the best verified graph."""
         self.t0 = time.monotonic()
+        budget = Budget(self.seconds)
         self.out.parent.mkdir(parents=True, exist_ok=True)
-        if self.score(self.start)[0] == 0:
-            self.write_out(self.source)
-        threads = [threading.Thread(target=self.guarded, args=(i,)) for i in range(self.jobs)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        if self.errors:
-            raise self.errors[0]
+        if self.best.depth <= self.limit:
+            self.write_out(self.best)
+        for _, error in parallel(lambda i: self.worker(i, budget), range(self.jobs), self.jobs):
+            if error is not None:
+                raise error
         if not self.runs:
-            raise RuntimeError("no flow completed")
-        self.write_out(self.best_path)
-        ok = self.best[1] <= self.limit
-        summary = dict(start_ands=self.start[0], start_depth=self.start[1], ands=self.best[0],
-                       depth=self.best[1], max_depth=self.limit, within_limit=ok, runs=self.runs,
-                       seconds=round(time.monotonic() - self.t0, 1), improvements=dict(self.wins), aig_failed=self.aig_failed,
-                       aig_runs=self.aig_runs, aig_failures=self.aig_failures, aig_error=self.aig_error)
-        print(json.dumps(summary), flush=True)
-        return 0 if ok else 1
+            raise RuntimeError(f"no step completed: {self.error or 'out of time'}")
+        if self.checking == "end":
+            self.best = next(g for g in reversed(self.improved)
+                             if g is self.source or check(g, self.source)["equivalent"])
+        self.write_out(self.best)
+        return dict(start_ands=self.source.ands, start_depth=self.source.depth, ands=self.best.ands,
+                    depth=self.best.depth, max_depth=self.limit, within_limit=self.best.depth <= self.limit,
+                    runs=self.runs, seconds=round(time.monotonic() - self.t0, 1), improvements=dict(self.wins),
+                    checked=self.checking, snapshots=len(self.pool.entries()), aig_failed=self.gpu_failed,
+                    aig_runs=self.gpu_runs, aig_failures=self.gpu_failures, aig_error=self.gpu_error)
 
 
 def positive(kind):
@@ -228,25 +233,75 @@ def positive(kind):
     return parse
 
 
+def parser():
+    p = argparse.ArgumentParser(prog="aigsearch", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("source", type=Path, help="AIGER input")
+    p.add_argument("out", type=Path, help="where to write the best graph")
+    p.add_argument("--max-depth", type=positive(int), help="depth limit L of the result (required)")
+    p.add_argument("--time", type=positive(float), help="seconds of search (required)")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--jobs", type=positive(int), help="parallel workers (default: usable cores)")
+    p.add_argument("--aig", action="store_true", help="also use the GPU aig flows")
+    p.add_argument("--step", action="append", help="replace the step list, repeatable")
+    p.add_argument("--pick", choices=("uniform", "weighted"), default="uniform")
+    p.add_argument("--accept", default="slack")
+    p.add_argument("--return-to", choices=("best", "random", "pareto", "latest"), default="best")
+    p.add_argument("--return-probability", type=float, default=0.1)
+    p.add_argument("--check", choices=("best", "end", "never"), default="best")
+    p.add_argument("--pool", type=Path, help="snapshot directory (default: temporary)")
+    p.add_argument("--keep", choices=("best", "accepted"), default="best")
+    p.add_argument("--resume", type=int, help="snapshot id of --pool to start from")
+    p.add_argument("--config", type=Path, help="JSON object of options; the command line wins")
+    return p
+
+
+def with_config(argv):
+    """Put the options of --config before the command line."""
+    probe = argparse.ArgumentParser(add_help=False)
+    probe.add_argument("--config", type=Path)
+    probe.add_argument("--step", action="append")
+    known = probe.parse_known_args(argv)[0]
+    if not known.config:
+        return argv
+    options = []
+    for key, value in json.loads(known.config.read_text()).items():
+        flag = "--" + key.replace("_", "-")
+        if flag == "--step":
+            if not known.step:
+                options += [f"--step={item}" for item in value]
+        elif value is True:
+            options.append(flag)
+        elif value is not False:
+            options.append(f"{flag}={value}")
+    return options + argv
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("source", type=Path, help="binary AIGER input")
-    parser.add_argument("out", type=Path, help="where to write the best graph")
-    parser.add_argument("--max-depth", type=positive(int), required=True, help="depth limit L of the result")
-    parser.add_argument("--time", type=positive(float), required=True, help="seconds of search")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--jobs", type=positive(int), help="parallel workers (default: usable cores)")
-    parser.add_argument("--aig", action="store_true", help="also use the GPU aig flows")
-    args = parser.parse_args(argv)
-    jobs = args.jobs or len(os.sched_getaffinity(0))
+    argv = sys.argv[1:] if argv is None else argv
+    p = parser()
     try:
-        with tempfile.TemporaryDirectory(prefix="aigsearch-") as work:
-            search = Search(args.source.resolve(), args.out.resolve(), args.max_depth, args.time,
-                            args.seed, jobs, args.aig, Path(work))
-            return search.run()
+        argv = with_config(argv)
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        p.error(f"--config: {error}")
+    args = p.parse_args(argv)
+    if args.max_depth is None or args.time is None:
+        p.error("--max-depth and --time are required")
+    if args.resume is not None and not args.pool:
+        p.error("--resume needs --pool")
+    try:
+        with tempfile.TemporaryDirectory(prefix="aigsearch-") as temporary:
+            search = Search(args.source, args.out, args.max_depth, args.time, Pool(args.pool or temporary),
+                            seed=args.seed, jobs=args.jobs, steps=args.step, aig=args.aig, pick=args.pick,
+                            rule=args.accept, return_to=args.return_to,
+                            return_probability=args.return_probability, checking=args.check, keep=args.keep,
+                            resume=args.resume)
+            summary = search.run()
     except Exception as error:
         print(f"aigsearch: {error}", file=sys.stderr)
         return 2
+    print(json.dumps(summary), flush=True)
+    return 0 if summary["within_limit"] else 1
 
 
 if __name__ == "__main__":

@@ -1,0 +1,25 @@
+{
+  "prompt": "{goal}\nUse the provided tools. run_python executes Python 3 with standard library in a persistent, isolated /work directory. You can write, edit or replace any tools there. Import the public function with 'from function import f'. The three public files are in /task. Each call starts a new Python process. Files persist.\n{submit}\n{tool_info}\nStrategy notes: The score is the AND count. The depth limit is only a ceiling, and a graph well under it usually has room for fewer ANDs, so spend spare depth on area. Read function.py for structure. When it computes arithmetic or other word-level operations, a circuit generated from that structure (your own generator, or Verilog through Yosys) is often far smaller than one started from truth tables; compare both. Long ABC and aig runs can improve your best graph in the background while you try other ideas. aigblocks gives small building blocks (transforms, constructors, measurements, local rewrites, depth/area tools, snapshot pool and jobs): combine and change them into your own strategy. aigsearch is one example built from them, a Python script you can copy or edit (see the tool guide). If a tool lacks something you need, change it: a copied tool rebuilds in seconds (see \"Changing a tool\" in the tool guide). Submit each improvement so it is kept.\n{delegation}{public}",
+  "tool_info": "The offline image includes Python 3 with NumPy, ABC (abc), Yosys (yosys) with Verilog support, the CUDA AIG optimizer (aig) and its Python driver (aigdriver), and the CaDiCaL SAT solver (cadical). C++ headers include mockturtle, kitty, lorina, bill and percy. The lab_aig Python binding supports graph construction and AIGER output. The Python module aigwords (also python3 -m aigwords) generates word-level blocks into one structurally hashed AIG, with area and depth variants: adders and subtractors, comparators, min/max, abs, multiplexers, decoders, priority encoders, barrel shifters, multipliers and popcount. GCC/G++, CMake, Ninja, CUDA and pybind11 are available for builds. The Python module aigblocks (also python3 -m aigblocks) provides composable blocks on aigtools.Aig graphs: ABC, GPU aig and Yosys steps, constructors from truth tables, checks and statistics, cone and window rewrites, depth/area tools and search parts; aigsearch (also python3 -m aigsearch) is an editable example search made of them. The tool guide is /opt/eda/README.txt. The base image is read-only. You may copy tool sources from /opt/src to /work to modify and rebuild them, or write and use your own tools. Native commands can run via Python subprocess. Keep tool logs separate from graph output.",
+  "delegation": {
+    "one": "Use delegate only if useful. You may ask one helper via task. Helpers share the same model, workspace and deadline. Use distinct file names.\n",
+    "two": "Use delegate only if useful. You may ask one helper via task or two in parallel via task and task2. Helpers share the same model, workspace and deadline. Use distinct file names.\n",
+    "many": "Use delegate only if useful. You may ask one helper via task or up to {children} in parallel via task through task{children}. Helpers share the same model, workspace and deadline. Use distinct file names.\n"
+  },
+  "delegate_tool": {
+    "one": "Delegate task to one same-model helper. Shared time and work directory, no nested delegation.",
+    "two": "Delegate task to one same-model helper. Supply task2 to run two helpers in parallel. Shared time and work directory, no nested delegation.",
+    "many": "Delegate task to one same-model helper. Supply task2 through task{children} to run helpers in parallel. Shared time and work directory, no nested delegation."
+  },
+  "tools": {
+    "pi": {
+      "run_python": "Execute Python in this task's offline /work directory. Files persist. Returns stdout and stderr.",
+      "submit": "Run Python that prints a single AAG to stdout. Get the host verdict, AND count, depth or counterexample."
+    },
+    "claude": {
+      "run_python": "Run Python in the offline /work directory. Files persist. Returns stdout and stderr.",
+      "submit": "Run Python in /work. Print one ASCII AIGER on stdout for independent checking. Returns equivalence, AND count, depth or counterexample."
+    }
+  },
+  "helper_prompt": "You are a same-model helper. Complete only the subtask below and stop when you judge it complete. No further delegation. Share /work with your team. Use distinct filenames for helper {number}. A submission is optional. Remaining time: {remaining}s.\nrun_python executes Python 3 in /work. Files persist. Import f from function. submit runs Python that prints an ASCII AIGER circuit on stdout and returns the host verdict. Use stderr for diagnostics.\n{tool_info}\n{public}\nSubtask:\n{task}"
+}

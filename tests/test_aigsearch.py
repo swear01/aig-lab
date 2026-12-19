@@ -1,37 +1,44 @@
-"""aigsearch keeps the smallest equivalent graph within the depth limit (ABC is faked)."""
+"""The aigsearch example keeps the smallest equivalent graph within the depth limit (steps are faked)."""
 
-import importlib.util
+import contextlib
+import io
+import json
 from pathlib import Path
-import re
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location(
-    "aigsearch", Path(__file__).resolve().parents[1] / "harness/images/aigsearch.py")
-aigsearch = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(aigsearch)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness/images"))
+
+import aigblocks as ab
+import aigsearch
 
 
-def fake_abc(commands, timeout=None):
-    """Graphs are 'ANDs LEVELS [bad]' text; compress2rs trims ANDs but adds a level, 'if -g' cuts levels."""
-    read = re.match(r"read_aiger (\S+);", commands)
-    if commands.startswith("cec "):
-        first, second = commands.split()[1:]
-        return "are equivalent" if "bad" not in Path(second).read_text() else "are NOT equivalent"
-    ands, depth, *flags = Path(read[1]).read_text().split()
-    ands, depth = int(ands), int(depth)
-    if commands.endswith("print_stats"):
-        return f"x: i/o = 2/1  and = {ands} lev = {depth}"
-    flow, target = commands.split("; ", 1)[1].rsplit("; write_aiger ", 1)
-    if "compress2rs" in flow:
-        ands, depth = max(1, ands - 10), depth + 1
-    if "if -g" in flow:
-        depth = max(1, depth - 3)
-    if "&deepsyn" in flow:
-        flags = ["bad"]
-    Path(target).write_text(" ".join([str(ands), str(depth), *flags]))
-    return ""
+def graph(kind):
+    """AND of six inputs: as a chain, a tree, a padded tree, or a smaller but wrong graph."""
+    b = ab.Gates(6)
+    x = b.words[0]
+    if kind == "wrong":
+        out = x[0]
+    elif kind == "chain":
+        out = x[0]
+        for literal in x[1:]:
+            out = b.and_(out, literal)
+    else:
+        out = b.all_(x)
+        if kind == "padded":
+            out = b.and_(out, b.and_(x[0], x[3]))
+    b.output([out])
+    return b.aig()
+
+
+def fake_apply(source, step, max_depth=None, timeout=None, seed=0):
+    if step == "gpu:kick3":
+        raise ab.ToolError("aig exited 1: CUDA init failed\nno device")
+    if step == "abc:fails":
+        raise ab.ToolError("abc exited 1")
+    return graph({"abc:good": "tree", "abc:wrong": "wrong"}.get(step, "tree"))
 
 
 class SearchTest(unittest.TestCase):
@@ -39,113 +46,98 @@ class SearchTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.dir = Path(directory.name)
-        patcher = patch.object(aigsearch, "abc", fake_abc)
+        patcher = patch.object(aigsearch, "apply", fake_apply)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def search(self, ands, depth, limit, seconds=1.5):
-        source = self.dir / "in.aig"
-        source.write_text(f"{ands} {depth}")
-        work = self.dir / "work"
-        work.mkdir(exist_ok=True)
-        return aigsearch.Search(source, self.dir / "out.aig", limit, seconds, 1, 2, False, work)
+    def search(self, start, limit=8, **options):
+        graph(start).write(self.dir / "in.aig")
+        options.setdefault("steps", ["abc:good", "abc:wrong"])
+        return aigsearch.Search(self.dir / "in.aig", self.dir / "out.aig", limit, 1.3, ab.Pool(self.dir / "pool"),
+                                jobs=2, **options)
 
-    def test_improves_within_depth_and_rejects_inequivalent(self):
-        search = self.search(100, 5, 8)
-        self.assertEqual(search.run(), 0)
-        ands, depth = map(int, (self.dir / "out.aig").read_text().split()[:2])
-        self.assertLess(ands, 100)
-        self.assertLessEqual(depth, 8)
-        self.assertNotIn("bad", (self.dir / "out.aig").read_text())
+    def run_search(self, search):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return search.run()
 
-    def test_deep_input_is_pulled_under_the_limit(self):
-        search = self.search(100, 20, 10)
-        self.assertEqual(search.run(), 0)
-        self.assertLessEqual(int((self.dir / "out.aig").read_text().split()[1]), 10)
+    def output(self):
+        return ab.load(self.dir / "out.aig")
 
-    def test_unreachable_limit_exits_with_one(self):
-        search = self.search(100, 20, 0)
-        self.assertEqual(search.run(), 1)
-        self.assertTrue((self.dir / "out.aig").exists())
+    def test_improves_and_rejects_inequivalent(self):
+        summary = self.run_search(self.search("padded"))
+        self.assertEqual((summary["ands"], summary["within_limit"]), (5, True))
+        self.assertEqual(summary["improvements"], {"abc:good": 1})
+        self.assertTrue(ab.check(self.output(), graph("tree"))["equivalent"])
 
-    def test_score_prefers_depth_then_area(self):
-        search = self.search(100, 5, 8)
-        self.assertLess(search.score((200, 8)), search.score((50, 9)))
-        self.assertLess(search.score((50, 9)), search.score((40, 10)))
+    def test_check_at_the_end_falls_back_to_a_verified_graph(self):
+        summary = self.run_search(self.search("padded", checking="end"))
+        self.assertTrue(ab.check(self.output(), graph("tree"))["equivalent"])
+        self.assertEqual(summary["ands"], self.output().ands)
 
-    def test_unreadable_input_is_rejected(self):
-        source = self.dir / "in.aig"
-        source.write_text("")
-        with patch.object(aigsearch, "measure", return_value=None):
-            with self.assertRaises(ValueError):
-                aigsearch.Search(source, self.dir / "o", 5, 1, 1, 1, False, self.dir)
+    def test_check_never_is_the_callers_choice(self):
+        summary = self.run_search(self.search("padded", checking="never"))
+        self.assertEqual(summary["ands"], 0)
 
-    def test_worker_failure_is_not_success(self):
-        search = self.search(100, 5, 8)
-        with patch.object(aigsearch, "abc", side_effect=OSError("abc missing")), \
-                patch.object(search, "apply", side_effect=OSError("aig missing")):
-            with self.assertRaises(OSError):
-                search.run()
-        source = self.dir / "in.aig"
-        with patch.object(aigsearch, "Search") as fake:
-            fake.return_value.run.side_effect = OSError("gone")
-            self.assertEqual(aigsearch.main([str(source), str(self.dir / "o"), "--max-depth", "5", "--time", "1"]), 2)
+    def test_depth_limit(self):
+        self.assertTrue(self.run_search(self.search("chain", 3))["within_limit"])
+        summary = self.run_search(self.search("chain", 1))
+        self.assertEqual((summary["within_limit"], summary["depth"]), (False, 3))
 
-    def test_no_completed_flow_is_not_success(self):
-        search = self.search(100, 5, 8)
-        with patch.object(search, "apply", return_value=False):
-            with self.assertRaises(RuntimeError):
-                search.run()
+    def test_snapshots_and_resume(self):
+        first = self.search("padded", keep="accepted", return_to="random", return_probability=0.5,
+                            pick="weighted", rule="equal")
+        self.run_search(first)
+        entries = first.pool.entries()
+        self.assertEqual(entries[0]["source"], "input")
+        best = first.pool.best(8, checked=True)["id"]
+        summary = self.run_search(self.search("padded", resume=best, steps=["abc:fails", "abc:good"]))
+        self.assertEqual(summary["ands"], 5)
+        wrong = first.pool.add(graph("wrong"))
+        with self.assertRaises(ValueError):
+            self.search("padded", resume=wrong)
 
-    def test_measurement_timeout_rejects_candidate_and_bounds_input(self):
-        def slow(commands, timeout=None):
-            if commands.endswith("print_stats") and "trial" in commands:
-                raise aigsearch.subprocess.TimeoutExpired("abc", timeout)
-            return fake_abc(commands, timeout)
-        seen = []
-        def record(commands, timeout=None):
-            seen.append(timeout)
-            return slow(commands, timeout)
-        with patch.object(aigsearch, "abc", record):
-            search = self.search(100, 5, 8)
-            self.assertIsNotNone(seen[0])
-            self.assertEqual(search.run(), 0)
-        self.assertEqual((self.dir / "out.aig").read_text(), "100 5")
-        source = self.dir / "in.aig"
-        with patch.object(aigsearch, "abc", side_effect=aigsearch.subprocess.TimeoutExpired("abc", 1)):
-            with self.assertRaises(ValueError):
-                aigsearch.Search(source, self.dir / "o", 5, 1, 1, 1, False, self.dir)
+    def test_failed_gpu_step_turns_the_gpu_off(self):
+        summary = self.run_search(self.search("padded", steps=["gpu:kick3", "abc:good"]))
+        self.assertTrue(summary["aig_failed"])
+        self.assertEqual(summary["aig_error"], "no device")
+        self.assertGreaterEqual(summary["aig_failures"], 1)
 
-    def test_cec_timeout_follows_remaining_budget(self):
-        seen = []
-        def record(commands, timeout=None):
-            if commands.startswith("cec "):
-                seen.append(timeout)
-            return fake_abc(commands, timeout)
-        with patch.object(aigsearch, "abc", record):
-            self.assertEqual(self.search(100, 5, 8, seconds=3).run(), 0)
-        self.assertTrue(seen)
-        self.assertFalse(hasattr(aigsearch, "CEC_SECONDS"))
-        self.assertLessEqual(max(seen), 3.0)
+    def test_no_completed_step_is_not_success(self):
+        with self.assertRaisesRegex(RuntimeError, "abc exited 1"):
+            self.run_search(self.search("padded", steps=["abc:fails"]))
 
-    def test_aig_failure_is_counted_and_stops_aig_flows(self):
-        failed = aigsearch.subprocess.CompletedProcess(["aig"], 1, b"", b"CUDA init failed\nno device\n")
-        source = self.dir / "in.aig"
-        source.write_text("100 5")
-        work = self.dir / "work"
-        work.mkdir()
-        search = aigsearch.Search(source, self.dir / "out.aig", 8, 1.5, 1, 2, True, work)
-        with patch.object(aigsearch.subprocess, "run", return_value=failed):
-            self.assertFalse(search.apply("aig:kick3 --max-depth 8", source, work / "t.aig"))
-        self.assertTrue(search.aig_failed)
-        self.assertEqual((search.aig_failures, search.aig_error), (1, "no device"))
+    def test_mistyped_step_is_rejected_at_once(self):
+        for step in ("nope", "deepsyn:x", "abd:dc2", "abc:"):
+            with self.assertRaisesRegex(ValueError, "unknown step"):
+                self.search("padded", steps=[step])
+
+    def test_gpu_only_steps_stop_when_the_gpu_fails(self):
+        search = self.search("padded", steps=["gpu:kick3"])
+        with self.assertRaisesRegex(RuntimeError, "no device"):
+            self.run_search(search)
+
+    def test_default_steps_follow_the_depth_limit(self):
+        search = self.search("chain", 3, steps=None, aig=True)
         rng = aigsearch.random.Random(1)
-        self.assertTrue(all(not search.flow(rng, (100, 5)).startswith("aig:") for _ in range(200)))
+        self.assertTrue(all(search.choose(rng, graph("chain")) in ab.DEPTH for _ in range(100)))
+        chosen = {search.choose(rng, graph("tree")) for _ in range(500)}
+        self.assertTrue({"compress", "deepsyn:5", "gpu:kick3", "dsd"} <= chosen)
 
+    def test_command_line_and_config(self):
+        graph("padded").write(self.dir / "in.aig")
+        (self.dir / "c.json").write_text(json.dumps({"time": 1.2, "max-depth": 8, "step": ["abc:good"], "jobs": 1}))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = aigsearch.main([str(self.dir / "in.aig"), str(self.dir / "out.aig"),
+                                   "--config", str(self.dir / "c.json")])
+            missing = aigsearch.main([str(self.dir / "none.aig"), str(self.dir / "out.aig"),
+                                      "--max-depth", "5", "--time", "1"])
+        self.assertEqual((code, missing), (0, 2))
+        self.assertEqual(json.loads(out.getvalue())["ands"], 5)
 
-    def test_cli_rejects_nonpositive_or_infinite_numbers(self):
-        for extra in (["--time", "0"], ["--time", "-1"], ["--time", "inf"], ["--time", "nan"],
-                      ["--time", "5", "--jobs", "0"], ["--time", "5", "--max-depth", "0"]):
+    def test_command_line_rejects_bad_numbers(self):
+        for extra in (["--time", "0"], ["--time", "inf"], ["--time", "nan"], ["--time", "5", "--jobs", "0"],
+                      ["--time", "5", "--max-depth", "0"], [], ["--time", "5", "--resume", "1"]):
             argv = ["in.aig", "out.aig", "--max-depth", "5", *extra]
             with self.subTest(extra=extra), patch("sys.stderr"), self.assertRaises(SystemExit) as stop:
                 aigsearch.main(argv)

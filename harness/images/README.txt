@@ -93,27 +93,6 @@ Later, in another run_python call
 The log shows the best And and Lev so far. The output file appears when the
 search ends. Measure it with abc -c "read_aiger /work/best1.aig; print_stats".
 
-To search for the smallest graph within a depth limit, run aigsearch. It
-applies random ABC flows (the area and depth flows above, plus short
-&deepsyn runs) in parallel workers to the best graph found, keeps a result
-only when its depth is at most L, and accepts a new best only after ABC
-cec proves it equivalent to the input. The output is rewritten at every
-improvement, so it is safe to stop early. Run it detached and read the log:
-
-    python3 -m aigsearch /work/in.aig /work/out.aig --max-depth 24 --time 60
-    python3 -m aigsearch /work/in.aig /work/out.aig --max-depth 24 --time 600 --seed 2 --jobs 4 --aig
-
---jobs defaults to the usable cores, --seed changes the random choices and
---aig adds the GPU kick3, polish and qualrs flows. stderr shows each new
-best; the last stdout line is a JSON summary with the start and final ANDs
-and depth, and with --aig the number of GPU runs and failures (aig_failures,
-aig_error); after a GPU failure the search stops using aig flows. An input
-deeper than L is first pulled down with the depth flows. The exit status is 1
-when no graph within L was found (out.aig then holds the shallowest graph
-seen) and 2 when the input or a tool cannot be used or no flow completed.
-Input and output are binary AIGER; the result
-still needs the aigtools check against the task.
-
 For shared CUDA, write commands to a file and run aig -f flow.txt.
 aig help lists every command and named flow, and aig help NAME shows
 the options of one command or the steps of one flow; help and help NAME
@@ -161,6 +140,130 @@ To build a tiny graph in Python with the included mockturtle binding
     g.output(g.and_(a, g.not_(b)))
     print(g.ands)
     open("out.aig", "wb").write(g.aiger())
+
+Building blocks and your own search
+
+aigblocks is a set of small blocks that you combine into your own strategy:
+transforms, constructors, measurements, local rewrites, depth/area tools and
+the parts of a search. Nothing is fixed: pick the blocks, order, parameters,
+acceptance rule and time split yourself, and edit any block. Every block takes
+and returns aigtools.Aig graphs, never changes its input, and raises ToolError
+when a tool fails. Most blocks do not check equivalence; call check() when you
+need to. Blocks marked [new] are proposals that no earlier solver has used;
+judge them by their results.
+
+Transforms
+  abc(g, "cmds", timeout)        any ABC commands (&-only commands are wrapped)
+  recipe(g, name)                named flows in the dict RECIPES; add your own
+  deepsyn(g, seconds, seed)
+  gpu(g, "kick3", max_depth)     aig commands or flows, separated by ';'
+  yosys(verilog_or_graph, passes, top)
+  collapse(g, "strash"|"muxes"|"sop")
+  apply(g, step, max_depth, timeout, seed)  step is a recipe name, "abc:...",
+                                 "gpu:...", "deepsyn:SECONDS" or a function
+Building from structure or truth tables (tables_of(g or "task") -> n, rows)
+  from_task(flow)                truth-table graph of /task/function.py
+  from_bdd(n, rows, order)       multiplexer graph
+  from_davio(n, rows, order)     XOR/AND (Reed-Muller) graph
+  from_sop(n, rows)              two-level cover; cubes(n, row) lists it
+  from_shannon(n, rows, v, build)          split on one input
+  from_symmetric(n, rows, group)           count a symmetric input group
+  order_search(build_from_order, n, seconds)  search BDD/Davio input orders
+  Gates(widths...)               the aigwords builder plus embed(graph)
+Measure
+  stats(g); check(g, ref="task" or a graph); score(g, limit)
+  critical(g, limit)             slack of every gate against a depth limit
+Local work
+  cone(g, outputs); replace_outputs(g, outputs, part); merge(graphs, choose)
+  window(g, gate, size) -> part, stitch(new_part or function)
+  rewrite_windows(g, optimize, size, count)
+Depth and area
+  depth_fix(g, L); shrink_under(g, L, steps)
+  critical_depth(g, L)           [new] rebuild only the over-long paths
+Search parts
+  Pool(dir): add, get, best, pareto, entries (every id can be resumed)
+  select(pool, "best"|"random"|"pareto"|"latest", rng); parallel(fn, items, jobs)
+  weighted(steps, history, rng)  [new] favour steps that have helped
+  accept(rule, new, current, L)  [new] "strict", "equal", "slack:K" or a function
+  Budget(seconds).left(), .expired(), .slice(fraction)   [new] slice
+  start(argv, dir) -> Job; Job(dir).status(), .stop()    background commands
+
+From a shell, python3 -m aigblocks list shows every block and recipe and
+python3 -m aigblocks BLOCK -h one block, for example
+
+    python3 -m aigblocks apply in.aig out.aig compress gpu:kick3 --max-depth 24
+    python3 -m aigblocks from-bdd task start.aig --search 30
+    python3 -m aigblocks sweep in.aig outdir --step compress --step remap-k6
+
+Results print as JSON lines, one per result (merge and gates name the output
+file first).
+gpu() cannot bound a graph below its current depth, so it holds a deeper graph
+to its own depth; use depth_fix to get under L.
+
+Three ways to combine blocks (tested; change anything). Several different
+starting graphs, a pool, and more effort on the most promising:
+
+    # begin-recipe starts
+    from aigblocks import *
+    g = load("/work/in.aig")                      # or from_task()
+    n, rows = tables_of(g)
+    pool = Pool("/work/pool")
+    for start_graph in (g, from_bdd(n, rows), from_sop(n, rows)):
+        for step in ("compress", "remap-k6"):
+            pool.add(apply(start_graph, step), step)
+    for entry in sorted(pool.entries(), key=lambda e: e["ands"])[:2]:
+        better = apply(pool.get(entry["id"]), "deepsyn:3")
+        pool.add(better, "deepsyn", entry["id"])
+    best = pool.get(pool.best()["id"])
+    assert check(best, g)["equivalent"]
+    best.write("/work/best.aig")
+    # end-recipe starts
+
+Get under a depth limit first, then recover area in parallel within it:
+
+    # begin-recipe depthfirst
+    from aigblocks import *
+    g = load("/work/in.aig")
+    L = g.depth - 2                               # use the task's limit
+    fixed = depth_fix(g, L)
+    steps = ["compress", "remap-k6", "gpu:kick3", "gpu:polish"]
+    done = parallel(lambda s: shrink_under(fixed, L, [s], timeout=30), steps)
+    best = min((h for _, h in done if not isinstance(h, Exception)), key=lambda h: h.ands)
+    assert best.depth <= L and check(best, g)["equivalent"]
+    best.write("/work/best.aig")
+    # end-recipe depthfirst
+
+Take each output from whichever graph does it best, then rewrite small windows:
+
+    # begin-recipe parts
+    from aigblocks import *
+    g = load("/work/in.aig")
+    h = merge([g, apply(g, "compress"), apply(g, "remap-k6"), from_sop(*tables_of(g))])
+    h = rewrite_windows(h, lambda part: abc(part, "collapse; sop; fx; strash"), size=8, count=30)
+    assert check(h, g)["equivalent"]
+    h.write("/work/best.aig")
+    # end-recipe parts
+
+aigsearch is a complete search written only with these blocks, a Python script
+to copy or edit rather than a black box. Its one-line form keeps the smallest
+verified graph of depth at most L:
+
+    python3 -m aigsearch /work/in.aig /work/out.aig --max-depth 24 --time 60
+
+Change it from the command line: --step (your own step list, repeatable),
+--aig (add GPU flows), --pick weighted, --accept strict|slack:K, --return-to
+and --return-probability, --check best|end|never, --pool DIR with --keep
+accepted and --resume ID (snapshots you can continue from), --seed, --jobs and
+--config file.json. -h explains each. To change more, copy it and the blocks,
+edit them and run from /work, where your copy takes priority:
+
+    cd /work && cp -r /opt/python/aigsearch.py /opt/python/aigblocks . && python3 -m aigsearch -h
+
+Run a long search detached and read its log (stderr shows each new best with
+its snapshot id; the last stdout line is a JSON summary). The exit status is 1
+when no graph within L was found and 2 when the input or a tool cannot be used
+or no step completed. The result still needs the aigtools check against the
+task.
 
 Word-level components
 

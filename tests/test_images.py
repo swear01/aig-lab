@@ -1,9 +1,11 @@
 """Offline tests for the source build command and its evidence."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +28,34 @@ class ImageTest(unittest.TestCase):
 
     def test_index_only_metadata(self):
         self.check_store(False, False)
+
+    def test_builder_writes_an_archive_without_the_image_store(self):
+        config, manifest, layer = ("sha256:" + c * 64 for c in "abc")
+
+        def add(tar, name, value):
+            data = json.dumps(value).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+        def docker(args, **kwargs):
+            self.assertEqual(args[5:9], ["buildx", "build", "--builder", "pinned"])
+            self.assertIn("BUILDX_CONFIG", kwargs["env"])
+            archive = self.out / "image.tar"
+            self.assertIn(f"type=oci,dest={archive}", args)
+            Path(args[args.index("--metadata-file") + 1]).write_text("{}")
+            with tarfile.open(archive, "w") as tar:
+                add(tar, "index.json", {"manifests": [{"digest": manifest}]})
+                add(tar, "blobs/sha256/" + "b" * 64, {"config": {"digest": config}})
+                add(tar, "blobs/sha256/" + "a" * 64, {"rootfs": {"diff_ids": [layer]}})
+
+        with patch.object(build.run, "docker_endpoint", return_value=self.endpoint), \
+                patch.object(build.subprocess, "run", side_effect=docker) as called, patch("builtins.print"), \
+                patch.object(build, "Path", return_value=self.base):
+            build.build(self.out, 2, "pinned")
+        called.assert_called_once()
+        self.assertEqual(build.read(self.out / "manifest.json")["image"],
+                         dict(config_digest=config, layers=[layer], daemon_ids=[manifest, config]))
 
     def check_store(self, use_config, provides_config):
         out = self.base / str(use_config)
