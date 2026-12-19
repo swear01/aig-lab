@@ -39,6 +39,8 @@ MULTIPLIERS = ("array", "wallace", "dadda")
 COMPARATORS = ("ripple", "tree")
 COUNTERS = ("compress", "tree")
 FILLS = ("zero", "sign", "rotate")
+# The AIGER format bounds that aigtools and the verifier accept.
+MAX_INPUTS, MAX_OUTPUTS, MAX_ANDS = 16, 256, 100000
 
 
 def _choice(value, allowed, name):
@@ -316,6 +318,8 @@ class Builder:
 
     def decode(self, select, enable=1):
         """One-hot list of 2^len(select) bits: bit k is 1 when select == k and enable."""
+        if len(select) > MAX_INPUTS:
+            raise ValueError(f"select words are limited to {MAX_INPUTS} bits")
         lines = [enable]
         for bit in select:
             lines = [self.and_(line, bit ^ 1) for line in lines] + [self.and_(line, bit) for line in lines]
@@ -323,6 +327,8 @@ class Builder:
 
     def choose(self, select, choices):
         """choices[select] as a multiplexer tree; select values past the list give zero."""
+        if len(select) > MAX_INPUTS:
+            raise ValueError(f"select words are limited to {MAX_INPUTS} bits")
         if not choices or len(choices) > 1 << len(select):
             raise ValueError("choose needs 1 to 2^len(select) words")
         for word in choices:
@@ -384,7 +390,11 @@ class Builder:
         """The graph as an aigtools.Aig, which measures, checks and writes it."""
         if not self.outputs:
             raise ValueError("call output() before aig()")
-        return aigtools.Aig(list(range(1, self.inputs + 1)), list(self.outputs), dict(self._gates))
+        graph = aigtools.Aig(list(range(1, self.inputs + 1)), list(self.outputs), dict(self._gates))
+        if self.inputs > MAX_INPUTS or len(self.outputs) > MAX_OUTPUTS or graph.ands > MAX_ANDS:
+            raise ValueError(f"over the AIGER limits of {MAX_INPUTS} inputs, {MAX_OUTPUTS} outputs and "
+                             f"{MAX_ANDS} ANDs: {self.inputs}, {len(self.outputs)}, {graph.ands}")
+        return graph
 
 
 def _two(b):
@@ -448,7 +458,8 @@ def main(argv=None):
     parser.add_argument("operation", choices=OPERATIONS)
     parser.add_argument("out", help="output file, binary for .aig and ASCII otherwise")
     parser.add_argument("--widths", type=_widths, required=True, help="input word widths, for example 8,8")
-    parser.add_argument("--arch", help="architecture of the operation")
+    parser.add_argument("--arch", help=f"add, sub, abs, absdiff: {', '.join(ADDERS)}; mul: {', '.join(MULTIPLIERS)}; "
+                             f"compare, min, max: {', '.join(COMPARATORS)}; popcount: {', '.join(COUNTERS)}")
     parser.add_argument("--adder", choices=ADDERS, help="adder used inside mul and popcount")
     parser.add_argument("--signed", action="store_true", default=None)
     parser.add_argument("--lowest", action="store_true", default=None)
