@@ -16,7 +16,7 @@ def require_smoke(root, truth_dir, config, cfg, references):
     if (batch["mode"] != "smoke" or batch["order"] != [cfg["smoke_case"]]
             or batch["source"] != fingerprint(config, cfg)
             or batch["reference_areas"]["sha256"] != run.digest(references.read_bytes())
-            or any(batch[k] != v for k, v in cfg.items() if k != "order")):
+            or any(k not in batch or batch[k] != v for k, v in cfg.items() if k != "order")):
         raise ValueError("smoke does not cover the current configuration")
     rows = audit.audit(root, truth_dir)
     if len(rows) != len(cfg["models"]) or any(row["state"] != "verified" for row in rows):

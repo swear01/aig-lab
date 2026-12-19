@@ -101,6 +101,13 @@ class AuditTests(unittest.TestCase):
         (self.folder / "candidate.aiger").write_bytes(b"broken")
         self.assertIn("hash mismatch", self.replay()["error"])
 
+    def test_reports_slowest_gpu_query(self):
+        self.assertIsNone(self.replay()["gpu_sampling"]["slowest_query_seconds"])
+        self.record["gpu_sampling"]["samples"] = [dict(queries=[dict(seconds=.5), dict(seconds=7.25)]),
+                                                  dict(queries=[dict(seconds=1)])]
+        self.record["gpu_sampling"]["count"] = 2
+        self.assertEqual(self.replay()["gpu_sampling"]["slowest_query_seconds"], 7.25)
+
     def test_counterfeit_or_late_verdict(self):
         event = self.record["calls"][0]
         event["end"] = 20

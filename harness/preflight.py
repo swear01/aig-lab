@@ -151,7 +151,7 @@ def prepare(args, cfg, profile):
     batch = dict(cfg, mode="smoke" if args.smoke else "development",
                  id=root.name, config=str(args.config.resolve().relative_to(ROOT)),
                  references=REFERENCES, source=fingerprint(args.config, cfg),
-                 gpu_status=slots.gpu_status(), host_verifier_python=sys.version,
+                 gpu_status=slots.gpu_status(timeout=cfg["gpu_query_seconds"]), host_verifier_python=sys.version,
                  cpu=platform.machine(), argv=sys.argv)
     batch["harness_commit"] = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                                                       text=True).strip()

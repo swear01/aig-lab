@@ -69,13 +69,17 @@ def check_topology(profile, cpusets):
 def gpu_status(*, timeout=None):
     """Collect the private NVIDIA snapshots without changing device allocation."""
     queries = []
-    deadline = time.monotonic() + timeout if timeout is not None else None
 
     def query(fields):
         args = ["nvidia-smi", fields, "--format=csv,noheader,nounits"]
-        remaining = None if deadline is None else max(0, deadline - time.monotonic())
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=remaining)
-        queries.append(dict(args=args, stdout=proc.stdout, stderr=proc.stderr, returncode=proc.returncode))
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            queries.append(dict(args=args, stdout="", stderr="", returncode=None, seconds=time.monotonic() - started))
+            raise
+        queries.append(dict(args=args, stdout=proc.stdout, stderr=proc.stderr, returncode=proc.returncode,
+                            seconds=time.monotonic() - started))
         proc.check_returncode()
         return csv.reader(proc.stdout.splitlines(), skipinitialspace=True, strict=True)
 

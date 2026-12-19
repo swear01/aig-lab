@@ -42,7 +42,7 @@ def interference(start, end, usage_start, usage_end, elapsed, ticks):
 def sample_gpu(stats, devices):
     timestamp = time.time()
     try:
-        status = slots.gpu_status(timeout=stats["interval_seconds"])
+        status = slots.gpu_status(timeout=stats["query_seconds"])
     except Exception as error:
         stats["error"] = dict(time=timestamp, message=str(error), queries=getattr(error, "queries", []))
         raise
@@ -61,14 +61,16 @@ def sample_gpu(stats, devices):
 
 
 @contextmanager
-def monitor(report, profile, cpuset, interval):
+def monitor(report, profile, cpuset, interval, query_seconds):
     """Run in a driver's main thread, between its starting and ending cgroup reads."""
     if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
         raise ValueError("GPU sampling interval must be finite and positive")
+    if type(query_seconds) not in (int, float) or not math.isfinite(query_seconds) or query_seconds <= 0:
+        raise ValueError("GPU query timeout must be finite and positive")
     cores = slots._cores(cpuset)
     started = time.monotonic()
     before = busy_jiffies(cores)
-    stats = dict(interval_seconds=interval, samples=[], count=0, peak_processes=0,
+    stats = dict(interval_seconds=interval, query_seconds=query_seconds, samples=[], count=0, peak_processes=0,
                  peak_memory_mib=0, peak_utilization_percent=0)
     report["gpu_sampling"] = stats
     sample_gpu(stats, profile["gpus"])

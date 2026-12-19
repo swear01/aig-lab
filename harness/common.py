@@ -109,12 +109,12 @@ def load_config(path):
     cfg = read(path)
     required = {"models", "order", "smoke_case", "duration", "archive_seconds", "children",
                 "depth", "preflight_seconds", "stop", "token_policy", "version", "task", "resources",
-                "machines", "sample_seconds", "gpu", "provider_retry"}
+                "machines", "sample_seconds", "gpu_query_seconds", "gpu", "provider_retry"}
     if not isinstance(cfg, dict):
         raise ValueError("expected a batch object")
     if cfg.keys() != required:
         raise ValueError(f"missing or unexpected config keys: {required ^ cfg.keys()}")
-    for field in ("sample_seconds", "children", "duration", "archive_seconds", "preflight_seconds", "depth"):
+    for field in ("sample_seconds", "gpu_query_seconds", "children", "duration", "archive_seconds", "preflight_seconds", "depth"):
         minimum = 0 if field in ("depth", "children") else 1
         if type(cfg[field]) is not int or cfg[field] < minimum:
             raise ValueError(f"invalid {field}")

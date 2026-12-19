@@ -250,7 +250,9 @@ def audit_run(folder, batch, case, truth, alias):
     return dict(seconds=record["elapsed"], stop=record["stop_class"], cgroup=record["cgroup"],
                 host=record["host"], cpu_model=record["cpu_model"], mode=record["mode"],
                 cpu_interference=record["cpu_interference"],
-                gpu_sampling={k: v for k, v in gpu.items() if k != "samples"},
+                gpu_sampling=dict({k: v for k, v in gpu.items() if k != "samples"},
+                                  slowest_query_seconds=max((q["seconds"] for s in gpu["samples"] for q in s.get("queries", [])
+                                                             if "seconds" in q), default=None)),
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
                 task_sha256=record["task_sha256"], version=record["version"],
                 **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),

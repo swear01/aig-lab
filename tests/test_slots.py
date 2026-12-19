@@ -54,7 +54,8 @@ class SlotTests(unittest.TestCase):
         self.assertEqual([q["args"][1] for q in info["queries"]],
                          ["--query-gpu=index,uuid,name,memory.used,utilization.gpu",
                           "--query-compute-apps=gpu_uuid,pid,used_memory"])
-        self.assertTrue(all(0 < call.kwargs["timeout"] <= 1 for call in command.call_args_list))
+        self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list], [1, 1])
+        self.assertTrue(all(q["seconds"] >= 0 for q in info["queries"]))
 
     @patch("harness.slots.subprocess.run")
     def test_gpu_query_failure_stops_run(self, command):
@@ -67,6 +68,19 @@ class SlotTests(unittest.TestCase):
             with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, "nvidia-smi"):
                 command.side_effect = failure
                 slots.gpu_status()
+
+    @patch("harness.slots.subprocess.run")
+    def test_gpu_query_timeout_is_per_query(self, command):
+        command.side_effect = subprocess.TimeoutExpired("nvidia-smi", 30)
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            slots.gpu_status(timeout=30)
+        self.assertEqual(command.call_args.kwargs["timeout"], 30)
+        try:
+            slots.gpu_status(timeout=30)
+        except RuntimeError as error:
+            self.assertEqual(len(error.queries), 1)
+            self.assertIsNone(error.queries[0]["returncode"])
+            self.assertGreaterEqual(error.queries[0]["seconds"], 0)
 
     def fake_topology(self):
         root = slots.LOCK_ROOT / "sysfs"
