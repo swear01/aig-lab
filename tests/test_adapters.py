@@ -222,13 +222,27 @@ class AdapterTests(unittest.TestCase):
                     self.cfg["docker"] = [sys.executable, "-c", boot + "sys.exit(1)"]
                     payload = dict(name=tool, arguments=dict(code="pass"))
                     state = dict(Running=True, Error="", OOMKilled=False)
-                    with patch.object(bridge.run, "container_state", return_value=state):
+                    with patch.object(bridge.run, "container_state", return_value=state), \
+                            patch.object(bridge, "oom_kills", return_value=0):
                         answer = bridge.dispatch(self.out, self.cfg, payload, child=False)
                     self.assertEqual(answer["status"], status)
                     self.assertEqual(marker.exists(), not started)
                     self.assertNotIn("OCI", json.dumps(answer))
                     event = read(sorted(self.out.glob("call-*/result.json"))[-1])
                     self.assertEqual(event["status"], status)
+
+    def test_oom_kill_count_is_read_from_the_container_cgroup(self):
+        with patch.object(bridge.run, "checked") as checked:
+            checked.return_value.stdout = b"low 0\nmax 4\noom 2\noom_kill 3\n"
+            self.assertEqual(bridge.oom_kills(["docker"], "box", time.monotonic() + 5), 3)
+        self.assertEqual(checked.call_args.args[0],
+                         ["docker", "exec", "box", "cat", "/sys/fs/cgroup/memory.events"])
+
+    def test_unreadable_oom_count_is_recorded_not_raised(self):
+        event = {}
+        with patch.object(bridge, "oom_kills", side_effect=RuntimeError("docker exited 137")):
+            self.assertFalse(bridge.killed_for_memory(["docker"], "box", 0, 0, event))
+        self.assertEqual(event, {"oom_kill_unreadable": True})
 
     def test_memory_exhaustion_is_model_result_outside_smoke(self):
         task = self.out / "task"
@@ -245,25 +259,19 @@ class AdapterTests(unittest.TestCase):
                 marker.unlink(missing_ok=True)
                 self.cfg["smoke"] = smoke
                 state = dict(Running=True, Error="", OOMKilled=oom)
-                with patch.object(bridge.run, "container_state", return_value=state):
+                with patch.object(bridge.run, "container_state", return_value=state), \
+                        patch.object(bridge, "oom_kills", return_value=0):
                     answer = bridge.dispatch(self.out, self.cfg, payload, child=False)
                 self.assertEqual(answer["status"], status)
                 self.assertFalse(marker.exists())
                 event = read(sorted(self.out.glob("call-*/result.json"))[-1])
                 self.assertEqual(event.get("memory_exhausted"), True)
         self.cfg["smoke"] = False
-        # Killed without a diagnostic: marked only when this call died by SIGKILL.
+        # Killed without a diagnostic: marked only if oom_kill rose during this call and it died by SIGKILL.
+        # OOMKilled stays set after an earlier kill, so a later SIGKILL (for example a timeout) is not marked.
         quiet = "import sys; print('solver started', file=sys.stderr); sys.exit({})"
-        for code, marked in [(137, True), (1, None)]:
-            with self.subTest(code=code):
-                self.cfg["docker"] = [sys.executable, "-c", quiet.format(code)]
-                state = dict(Running=True, Error="", OOMKilled=True)
-                with patch.object(bridge.run, "container_state", return_value=state):
-                    self.assertEqual(bridge.dispatch(self.out, self.cfg, payload, child=False)["status"],
-                                     "solver_failed")
-                event = read(sorted(self.out.glob("call-*/result.json"))[-1])
-                self.assertEqual(event.get("memory_exhausted"), marked)
-        # A submit solver killed for memory gets the same mark.
+        state = dict(Running=True, Error="", OOMKilled=True)
+
         def killed(docker, name, folder, case, truth, deadline, event):
             (folder / "candidate.aiger").write_bytes(b"")
             (folder / "solver.stderr").write_bytes(b"solver started\n")
@@ -272,16 +280,25 @@ class AdapterTests(unittest.TestCase):
 
         self.cfg["truth"] = str(self.out / "truth")
         (self.out / "truth").write_bytes(b"")
-        with patch.object(bridge.loop, "submit", killed), patch.object(
-                bridge.run, "container_state", return_value=dict(Running=True, Error="", OOMKilled=True)):
-            bridge.dispatch(self.out, self.cfg, dict(name="submit", arguments=dict(code="pass")), child=False)
-        event = read(sorted(self.out.glob("call-*/result.json"))[-1])
-        self.assertEqual((event["status"], event.get("memory_exhausted")), ("solver_failed", True))
+        for tool, code, counts, marked in [("run_python", 137, (0, 1), True), ("run_python", 137, (1, 1), None),
+                                           ("run_python", 1, (0, 1), None), ("submit", 137, (0, 1), True),
+                                           ("submit", 137, (1, 1), None)]:
+            with self.subTest(tool=tool, code=code, counts=counts):
+                self.cfg["docker"] = [sys.executable, "-c", quiet.format(code)]
+                with patch.object(bridge.run, "container_state", return_value=state), \
+                        patch.object(bridge.loop, "submit", killed), \
+                        patch.object(bridge, "oom_kills", side_effect=counts):
+                    answer = bridge.dispatch(self.out, self.cfg, dict(name=tool, arguments=dict(code="pass")),
+                                             child=False)
+                self.assertEqual(answer["status"], "solver_failed")
+                event = read(sorted(self.out.glob("call-*/result.json"))[-1])
+                self.assertEqual(event.get("memory_exhausted"), marked)
         # A container that is gone is still an infrastructure failure, in the smoke as well.
         for smoke in (False, True):
             self.cfg["smoke"] = smoke
             (self.out / "infra_error").unlink(missing_ok=True)
-            with patch.object(bridge.run, "container_state", return_value=dict(Running=False, Error="", OOMKilled=True)):
+            with patch.object(bridge.run, "container_state", return_value=dict(Running=False, Error="", OOMKilled=True)), \
+                    patch.object(bridge, "oom_kills", return_value=0):
                 self.assertEqual(bridge.dispatch(self.out, self.cfg, payload, child=False)["status"], "infrastructure_error")
 
     def test_live_mcp_pipe(self):
