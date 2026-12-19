@@ -172,8 +172,15 @@ class AdapterTests(unittest.TestCase):
         cli = [sys.executable, "-c", f"print({json.dumps(event)!r})"]
         with patch.object(adapters, "command", return_value=cli):
             result = adapters.harness(self.out, "public", self.cfg["deadline"])
-        self.assertIn("unexpected served model", result["failure"])
+        self.assertIn("unexpected served model: 'unexpected'", result["failure"])
         self.assertTrue((self.out / "infra_error").exists())
+
+    def test_claude_unexpected_assistant_names_model(self):
+        self.spec["adapter"] = "claude"
+        report = dict(messages=[], provider_retries=[], child=False)
+        event = dict(type="assistant", message=dict(model="other-model", content=[]))
+        with self.assertRaisesRegex(RuntimeError, "unexpected assistant: 'other-model'"):
+            adapters.capture(event, self.cfg, report)
 
     def test_claude_background_title_request_disabled(self):
         dump(self.out / "config.json", self.cfg)

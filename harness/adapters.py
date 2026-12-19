@@ -101,13 +101,13 @@ def capture(obj, cfg, report):
             report.update(model=obj["model"], tools=obj["tools"], effort=obj.get("effort"),
                           mcp=obj.get("mcp_servers"))
             if obj["model"] != spec["model"] or set(obj["tools"]) != {"mcp__lab__" + t for t in names}:
-                raise RuntimeError("unexpected model or tools")
+                raise RuntimeError(f"unexpected model or tools: {obj['model']!r} {sorted(obj['tools'])!r}")
         elif kind == "assistant":
             msg = obj["message"]
             if report.pop("retrying", None):
                 report["provider_retries"].append(dict(time=time.time(), event="end", success=True))
             if msg["model"] != "<synthetic>" and msg["model"] not in allowed:
-                raise RuntimeError("unexpected assistant")
+                raise RuntimeError(f"unexpected assistant: {msg['model']!r}")
             report["messages"].append(dict(time=time.time(), id=msg.get("id"), usage=msg.get("usage"),
                                            model=msg["model"]))
             for part in msg.get("content", []):
@@ -122,7 +122,7 @@ def capture(obj, cfg, report):
                           modelUsage=obj.get("modelUsage", {}), finish=obj.get("subtype"),
                           is_error=obj.get("is_error"), denials=len(obj.get("permission_denials", [])))
             if set(report["modelUsage"]) - set(allowed):
-                raise RuntimeError("unexpected model usage")
+                raise RuntimeError(f"unexpected model usage: {sorted(set(report['modelUsage']) - set(allowed))!r}")
         elif kind == "system" and obj.get("subtype") == "api_retry":
             # The CLI retries the request itself. The next assistant message ends the retry;
             # a retry that runs out ends in an error result.
@@ -139,7 +139,7 @@ def capture(obj, cfg, report):
         msg = obj["message"]
         served = msg.get("responseModel") or msg["model"]
         if msg["model"] != spec["model"] or served not in allowed:
-            raise RuntimeError("unexpected served model")
+            raise RuntimeError(f"unexpected served model: {msg['model']!r} {served!r}")
         report.update(model=msg["model"], effort=msg.get("thinkingLevel"), finish=msg["stopReason"])
         report["messages"].append(dict(time=time.time(), usage=msg.get("usage"), model=served,
                                        timestamp=msg.get("timestamp"), durationMs=msg.get("durationMs"),
@@ -164,11 +164,11 @@ def capture(obj, cfg, report):
         if obj["success"] and retried is not None and report.get("error") == retried:
             del report["error"]
     elif kind == "tool_execution_start" and obj["toolName"] not in names:
-        raise RuntimeError("unexpected tool")
+        raise RuntimeError(f"unexpected tool: {obj['toolName']!r}")
     elif kind == "message_update" and obj.get("usage"):
         report["latest_stream_usage"] = obj["usage"]
     if report.get("effort") and report["effort"] != spec["effort"]:
-        raise RuntimeError("unexpected effort")
+        raise RuntimeError(f"unexpected effort: {report['effort']!r}")
 
 
 def stop_session(sid):
