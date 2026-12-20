@@ -2,11 +2,12 @@ import json
 from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness import batch, driver, smoke
+from harness import batch, driver, preflight, smoke
 from harness.common import dump, ROOT, host_config, label, load_config, read
 
 
@@ -52,6 +53,18 @@ class BatchTest(unittest.TestCase):
         retries = {json.dumps(read(path)["provider_retry"], sort_keys=True)
                    for path in (ROOT / "configs/batches").glob("*.json")}
         self.assertEqual(len(retries), 1)
+
+    def test_host_interpreter_required_and_enforced(self):
+        cfg = {k: v for k, v in self.raw.items() if k != "python"}
+        with self.raw_config(cfg), self.assertRaises(ValueError):
+            load_config(self.config)
+        for value in ("python3", "", None):
+            with self.subTest(value=value), self.raw_config({**self.raw, "python": value}), \
+                    self.assertRaises(ValueError):
+                load_config(self.config)
+        preflight.check_interpreter(dict(python=sys.executable))
+        with self.assertRaisesRegex(ValueError, "/elsewhere/python3"):
+            preflight.check_interpreter(dict(python="/elsewhere/python3"))
 
     def test_model_id_types(self):
         model = next(iter(self.raw["models"].values()))

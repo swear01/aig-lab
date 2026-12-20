@@ -83,6 +83,12 @@ def tool_probe(profile):
     return code + f"sys.stdout.buffer.write(Path({graph!r}).read_bytes())"
 
 
+def check_interpreter(cfg):
+    """The harness must run on the configured interpreter, whatever PATH the launcher had."""
+    if sys.executable != cfg["python"]:
+        raise ValueError(f"harness runs on {sys.executable}; start it with {cfg['python']}")
+
+
 def manifest_ids(manifest):
     """Image IDs a build manifest names: the local ID of a store build, or both IDs of an archive build."""
     ids = [manifest["id"]] if "id" in manifest else manifest["image"]["daemon_ids"]
@@ -160,6 +166,7 @@ def freeze(args, cfg, work):
                  id=args.out.name, config=str(args.config.resolve().relative_to(ROOT)),
                  references=REFERENCES, source=fingerprint(args.config, cfg),
                  gpu_status=slots.gpu_status(timeout=cfg["gpu_query_seconds"]), host_verifier_python=sys.version,
+                 host_python=sys.executable,
                  cpu=platform.machine(), argv=sys.argv)
     if "scheduling" in batch:
         batch["references"] = [*REFERENCES, "docs/proposal.md#實驗", "docs/protocol.md#環境與模型",

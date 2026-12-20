@@ -45,6 +45,7 @@
     "ex295",
     "ex299"
   ],
+  "python": "/usr/bin/python3",
   "version": "e0",
   "task": "configs/task.json",
   "resources": "configs/resources/e0-gpu.json",

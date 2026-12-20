@@ -128,7 +128,7 @@ def load_config(path):
     cfg = read(path)
     required = {"models", "order", "duration", "archive_seconds", "children",
                 "depth", "preflight_seconds", "stop", "token_policy", "version", "task", "resources",
-                "machines", "sample_seconds", "gpu_query_seconds", "gpu", "provider_retry"}
+                "machines", "sample_seconds", "gpu_query_seconds", "gpu", "provider_retry", "python"}
     if not isinstance(cfg, dict):
         raise ValueError("expected a batch object")
     if not required <= cfg.keys() or cfg.keys() - required - OPTIONAL_KEYS:
@@ -140,6 +140,9 @@ def load_config(path):
         minimum = 0 if field in ("depth", "children") else 1
         if type(cfg[field]) is not int or cfg[field] < minimum:
             raise ValueError(f"invalid {field}")
+    python = cfg["python"]
+    if not isinstance(python, str) or not os.path.isabs(python):
+        raise ValueError("python must be an absolute interpreter path")
     retry = cfg["provider_retry"]
     if (not isinstance(retry, dict) or retry.keys() != {"max_retries", "base_delay_ms"}
             or type(retry["max_retries"]) is not int or retry["max_retries"] < 0
