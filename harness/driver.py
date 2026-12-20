@@ -4,6 +4,7 @@ from contextlib import ExitStack, nullcontext
 import hashlib
 import json
 import subprocess
+import sys
 import time
 
 from bench import resources, run
@@ -158,6 +159,7 @@ def record_run(root, key, case, cpuset, truth_dir, endpoint=None):
                                                            ensure_ascii=False).encode()),
                   host=batch["host"], cpu_model=batch["cpu_model"], cpuset=cpuset,
                   mode="gpu", gpu=batch["gpu"], identity=batch["identity"],
+                  host_python=sys.executable, host_verifier_python=sys.version,
                   versions={}, artifacts={}, snapshot_ok=False, infrastructure_errors=[],
                   batch_sha256=run.digest((root / "batch.json").read_bytes()))
     if "scheduling" in batch:

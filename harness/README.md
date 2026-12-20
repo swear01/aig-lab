@@ -11,6 +11,8 @@
 - `$INPUTS` 需含 `cases/<id>/{task.txt,function.py,case.json}` 及 `cases.jsonl`。每列包含 `id`、`case`（完整規格）、`input_count`、`artifacts`（以 `task/` 開頭的相對路徑及 SHA-256）、`truth_sha256` 和 `normalized_truth_sha256`（各輸出列以 LF 連接，無末尾換行）。主機會執行已審核的 `function.py`。私有 `$TRUTH_DIR/<id>.truth` 只供主機使用。
 - `$MANIFEST` 為已審核工具映像的 manifest，`id` 或 `image` 必須在允許清單內。核對 config digest 及逐層 RootFS DiffID，另存本機解析的執行 ID。依[原始碼映像](../docs/images.md)建置，保存 `manifest.json` 並核對 `configs/versions/<版本>/image.json`。
 
+- 主機端 harness 一律用批次設定 `python` 指定的直譯器啟動（目前 `/usr/bin/python3`），啟動腳本寫完整路徑。login shell 的 `PATH` 可能先找到 Conda 的 `python3`。`harness.batch` 在直譯器不符時拒絕開批與續跑。`batch.json` 與每組 `run.json` 以 `host_python` 和 `host_verifier_python` 記錄實際路徑與版本。
+
 ## 版本與模型
 
 每批從最新已合併的 main 固定 commit，選用當時最新凍結版的設定（如 [e3-explore.json](../configs/batches/e3-explore.json)）。外圈開發期間照常派題。各機在下一批切換到新凍結版，保留舊版紀錄作比較。環境文字與映像由 `configs/versions/<版本>/` 提供，共用任務敘述在 `configs/task.json`。
@@ -24,12 +26,12 @@ DeepSeek Flash 每組上限 1 小時，排隊照常計時。[獨占模式](../co
 先為批次設定的題單產生私有參考面積 R（見[執行規格](../docs/protocol.md#reward-與正式比較)）。`$VBS` 是 IWLS 2026 官方發布的 `virtual_best_solver.tar.gz`。
 
 ```sh
-taskset -c 0-15 python3 -m harness.refs --config "$BATCH_CONFIG" --archive "$VBS" \
+taskset -c 0-15 /usr/bin/python3 -m harness.refs --config "$BATCH_CONFIG" --archive "$VBS" \
   --out "/var/tmp/aig-lab/refs/$REFS_ID.json"
 ```
 
 ```sh
-taskset -c 16-31 python3 -m harness.batch --config "$BATCH_CONFIG" \
+taskset -c 16-31 /usr/bin/python3 -m harness.batch --config "$BATCH_CONFIG" \
   --inputs "$INPUTS" --truth-dir "$TRUTH_DIR" --manifest "$MANIFEST" \
   --references "/var/tmp/aig-lab/refs/$REFS_ID.json" --out "/var/tmp/aig-lab/$BATCH_ID"
 ```
@@ -41,7 +43,7 @@ taskset -c 16-31 python3 -m harness.batch --config "$BATCH_CONFIG" \
 開發批次中斷後，用同一版程式、設定與輸入續跑。以 `--resume` 取代 `--out`，已正常結束的組不重跑（條件見[環境](../docs/environment.md#執行與驗收)）：
 
 ```sh
-taskset -c 16-31 python3 -m harness.batch --config "$BATCH_CONFIG" \
+taskset -c 16-31 /usr/bin/python3 -m harness.batch --config "$BATCH_CONFIG" \
   --inputs "$INPUTS" --truth-dir "$TRUTH_DIR" --manifest "$MANIFEST" \
   --references "/var/tmp/aig-lab/refs/$REFS_ID.json" --resume "/var/tmp/aig-lab/$BATCH_ID"
 ```
@@ -49,7 +51,7 @@ taskset -c 16-31 python3 -m harness.batch --config "$BATCH_CONFIG" \
 用同一版程式及設定，在主機離線重驗。只讀取候選圖與工具紀錄，無須執行解題程式或解開工作區快照。
 
 ```sh
-taskset -c 0-15 python3 -m harness.audit --out "/var/tmp/aig-lab/$BATCH_ID" --truth-dir "$TRUTH_DIR"
+taskset -c 0-15 /usr/bin/python3 -m harness.audit --out "/var/tmp/aig-lab/$BATCH_ID" --truth-dir "$TRUTH_DIR"
 ```
 
 ## 版本比較
@@ -57,7 +59,7 @@ taskset -c 0-15 python3 -m harness.audit --out "/var/tmp/aig-lab/$BATCH_ID" --tr
 各批稽核完成後，指定兩版的批次設定與新的私有輸出目錄。重複使用 `--extra-e0 目錄` 或 `--extra-e1 目錄` 納入同版其他主機或批次的紀錄。`--e0-config` 是較早的一臂，例如 E0 或前一版；報告列出兩臂的 harness commit：
 
 ```sh
-python3 -m harness.versions "/var/tmp/aig-lab/$E0_ID" "/var/tmp/aig-lab/$E1_ID" \
+/usr/bin/python3 -m harness.versions "/var/tmp/aig-lab/$E0_ID" "/var/tmp/aig-lab/$E1_ID" \
   --e0-config configs/batches/e0-dev.json --e1-config "$E1_CONFIG" --out "/var/tmp/aig-lab/$COMPARE_ID"
 ```
 
@@ -68,7 +70,7 @@ python3 -m harness.versions "/var/tmp/aig-lab/$E0_ID" "/var/tmp/aig-lab/$E1_ID" 
 現行單機設定無須回收。若另行核准多機批次，兩端完成稽核後，使用該批次的設定檔和遠端主機短名稱，在接收端執行下列命令。兩端需有 rsync 及 SSH 連線。
 
 ```sh
-python3 -m harness.collect --config "$BATCH_CONFIG" --batch "$BATCH_ID" --host "$REMOTE_HOST"
+/usr/bin/python3 -m harness.collect --config "$BATCH_CONFIG" --batch "$BATCH_ID" --host "$REMOTE_HOST"
 ```
 
 紀錄放在同批次的 `hosts/<host>/`，旁邊另存逐檔 SHA-256 清冊。檢查本機副本後，重複同一命令加上 `--remove-verified`，只有兩端再次比對一致才會刪除對端紀錄。

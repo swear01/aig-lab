@@ -111,6 +111,7 @@ def main():
     if args.out.parent != Path("/var/tmp/aig-lab"):
         parser.error("use a new directory under /var/tmp/aig-lab/")
     cfg, profile = load_config(args.config)
+    preflight.check_interpreter(cfg)
     cfg = host_config(cfg)
     if args.out != Path(cfg["root"].replace("<batch>", args.out.name)):
         parser.error("output path disagrees with machine configuration")
