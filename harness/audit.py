@@ -6,6 +6,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import tempfile
 
@@ -189,6 +190,42 @@ def replay(folder, record, truth):
                 best_seconds=best["end"] - record["start"])
 
 
+def shared_usage(batch, record, profile):
+    """Replay the lease timeline and verify the container's initial and final CPU limits."""
+    policy = batch["scheduling"]
+    check(record["scheduling_mode"] == policy["mode"] == "shared_compute", "wrong scheduling mode")
+    idle = policy["idle_cpuset"]
+    check(record["resources"]["cpuset"] == record["cpuset"] == idle, "wrong idle CPU slot")
+    idle_profile = dict(profile, cpus=policy["idle_cpus"])
+    slots.validate_cgroup(record["cgroup_start"], idle_profile, idle)
+    leases = record["compute_leases"]
+    check(isinstance(leases, list), "invalid lease list")
+    wait = compute = previous = 0
+    for lease in leases:
+        queued, granted, released = lease["queued"], lease["granted"], lease["released"]
+        start = released if granted is None else granted
+        check(all(type(t) in (int, float) for t in (queued, start, released))
+              and previous <= queued <= start <= released < math.inf, "invalid lease times")
+        check(type(lease["background"]) is bool, "invalid background flag")
+        if granted is None:
+            check(lease["cpuset"] is None and not lease["background"], "invalid cancelled lease")
+        else:
+            check(lease["cpuset"] in batch["cpusets"], "unknown compute slot")
+        wait += start - queued
+        compute += released - start
+        previous = released
+    final = record["final_cpuset"]
+    check(final == idle or (leases and final in batch["cpusets"] and final == leases[-1]["cpuset"]),
+          "wrong final CPU slot")
+    slots.validate_cgroup(record["cgroup"], idle_profile if final == idle else profile, final)
+    cpu = (record["cgroup"]["usage_usec"] - record["cgroup_start"]["usage_usec"]) / 1_000_000
+    totals = dict(queue_wait_seconds=wait, compute_seconds=compute, cpu_seconds=cpu)
+    for name, seconds in totals.items():
+        check(type(record[name]) in (int, float) and 0 <= record[name] < math.inf
+              and math.isclose(record[name], seconds), f"invalid {name}")
+    return dict(scheduling_mode=policy["mode"], **totals)
+
+
 def check_infrastructure(folder, batch, record, alias):
     model = batch["models"][alias]
     check(record["infrastructure_errors"] == [], f"infra errors: {record['infrastructure_errors']}")
@@ -212,9 +249,14 @@ def check_infrastructure(folder, batch, record, alias):
     limits = record["resources"]
     profile, raw = resources.load(run.ROOT / batch["resources"])
     check(profile == limits["profile"] and run.digest(raw) == limits["sha256"], "resource profile drift")
-    check(limits["cpuset"] in batch["cpusets"], "wrong CPU slot")
-    for key in ("cgroup_start", "cgroup"):
-        slots.validate_cgroup(record[key], profile, limits["cpuset"])
+    scheduling = {}
+    if "scheduling" in batch:
+        scheduling = shared_usage(batch, record, profile)
+    else:
+        check(record.get("scheduling_mode", "dedicated") == "dedicated", "wrong scheduling mode")
+        check(limits["cpuset"] in batch["cpusets"], "wrong CPU slot")
+        for key in ("cgroup_start", "cgroup"):
+            slots.validate_cgroup(record[key], profile, limits["cpuset"])
     check(record["memory_events"] == slots.memory_events(record["cgroup_start"], record["cgroup"]),
           "memory events differ from cgroup measurements")
     if "smoke" in batch:
@@ -227,12 +269,13 @@ def check_infrastructure(folder, batch, record, alias):
             check(billing["effective"] == "subscription" and
                   (model.get("billing") != "api" or billing.get("fallback")), "unexpected billing fallback")
         check(record["snapshot_ok"], "missing workspace snapshot")
+    return scheduling
 
 
 def audit_run(folder, batch, case, truth, alias):
     model = batch["models"][alias]
     record = read(folder / "run.json")
-    check_infrastructure(folder, batch, record, alias)
+    scheduling = check_infrastructure(folder, batch, record, alias)
     gpu = record["gpu_sampling"]
     check(case["id"] == record["case_name"] and case["case"] == record["case"], "wrong task")
     check(case["case"]["depth"] == batch["depth"], "wrong depth target")
@@ -273,7 +316,7 @@ def audit_run(folder, batch, case, truth, alias):
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
                 task_sha256=record["task_sha256"], version=record["version"],
                 **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),
-                **replayed, **measured)
+                **replayed, **measured, **scheduling)
 
 
 def retry_counts(folder):

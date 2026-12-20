@@ -129,6 +129,27 @@ class VersionTests(unittest.TestCase):
                 self.assertEqual({p["state"] for p in pairs}, {"environment_mismatch"})
                 self.assertIsNone(summary["models"]["model"]["e0_reward"])
 
+    def test_pool_and_pair_only_within_scheduling_mode(self):
+        extra = shutil.copytree(self.base / "e1", self.base / "extra")
+        path = extra / "batch.json"
+        dump(path, dict(read(path), id="replica"))
+        for name in ("e1", "e0"):
+            root = self.base / name
+            path = root / "batch.json"
+            dump(path, dict(read(path), scheduling=dict(mode="shared_compute")))
+            with self.assertRaisesRegex(ValueError, "scheduling mode"):
+                self.export()
+            for run in root.glob("m-*/run.json"):
+                dump(run, dict(read(run), scheduling_mode="shared_compute"))
+            if name == "e1":
+                pairs, _, _ = self.export(1)
+                self.assertEqual(pairs[0]["mismatch"], ["scheduling_mode"])
+        pairs, _, _ = self.export(0)
+        self.assertEqual(pairs[0]["e1_runs"][0]["scheduling_mode"], "shared_compute")
+        pairs, summary, _ = self.export(1, extra_e1=[extra])
+        self.assertEqual(pairs[0]["mismatch"], ["scheduling_mode"])
+        self.assertEqual(summary["models"]["model"]["paired"], 0)
+
     def test_pool_across_hosts_with_unequal_replicates(self):
         extra = shutil.copytree(self.base / "e1", self.base / "extra")
         self.solutions["e1"] = {"exA": [(64, 12)], "exB": [(64, 5)]}

@@ -17,6 +17,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench import loop, run
+from harness import flash_compute
 from harness.adapters import harness
 from harness.common import dump, fill, read
 
@@ -184,7 +185,8 @@ def dispatch(out, cfg, payload, child):
             run.save(folder, "solver.py", code, event)
             with (out / "exec.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                feedback = execute(cfg, folder, event)
+                with flash_compute.tool(cfg):
+                    feedback = execute(cfg, folder, event)
         else:
             raise ValueError("unknown tool")
         run.remaining(deadline)

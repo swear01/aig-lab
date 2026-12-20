@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from bench import resources, run
 from bench.verify import verify
-from harness import audit, smoke, timing
+from harness import audit, slots, smoke, timing
 from harness.common import ROOT, dump, public_text, read, render_prompt, task_statement
 
 
@@ -117,6 +117,60 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(row["token_status"], "complete")
         (self.folder / "candidate.aiger").write_bytes(b"broken")
         self.assertIn("hash mismatch", self.replay()["error"])
+
+    def shared_run(self):
+        batch = read(self.out / "batch.json")
+        cfg = read(ROOT / "configs/batches/e3-flash-pilot.json")
+        policy = cfg["scheduling"]
+        profile, raw = resources.load(ROOT / cfg["resources"])
+        digest = run.digest(raw)
+        batch.update(scheduling=policy, cpusets=cfg["machines"][0]["cpusets"],
+                     resources=cfg["resources"], source={cfg["resources"]: digest})
+        dump(self.out / "batch.json", batch)
+        idle, slot = policy["idle_cpuset"], batch["cpusets"][0]
+        cgroup = {**self.record["cgroup"], "affinity": [int(idle)], "cpuset.cpus.effective": idle,
+                  "cpu.max": f"{int(policy['idle_cpus'] * 100000)} 100000",
+                  "memory.max": str(profile["memory_mib"] * 1024**2), "pids.max": str(profile["pids"])}
+        self.record.update(batch_sha256=run.digest((self.out / "batch.json").read_bytes()),
+                           resources=dict(profile=profile, sha256=digest, cpuset=idle),
+                           cpuset=idle, final_cpuset=idle, cgroup_start=cgroup,
+                           cgroup=dict(cgroup, usage_usec=2500000), scheduling_mode=policy["mode"],
+                           cpu_seconds=2.5, queue_wait_seconds=1, compute_seconds=2,
+                           compute_leases=[dict(cpuset=slot, queued=4, granted=5, released=7, background=True)])
+        return slot
+
+    def test_shared_compute_usage_and_cancellation(self):
+        self.shared_run()
+        self.record["compute_leases"].append(dict(cpuset=None, queued=8, granted=None, released=8.5, background=False))
+        self.record["queue_wait_seconds"] += .5
+        row = self.replay()
+        self.assertEqual(row["state"], "verified", row)
+        self.assertEqual((row["scheduling_mode"], row["queue_wait_seconds"], row["compute_seconds"],
+                          row["cpu_seconds"]), ("shared_compute", 1.5, 2, 2.5))
+
+    def test_shared_compute_slot_held_at_teardown(self):
+        slot = self.shared_run()
+        self.record["final_cpuset"] = slot
+        self.assertIn("cpu.max", self.replay()["error"])
+        cpus = self.record["resources"]["profile"]["cpus"]
+        self.record["cgroup"].update({"cpu.max": f"{cpus * 100000} 100000", "affinity": sorted(slots._cores(slot)),
+                                     "cpuset.cpus.effective": slot})
+        self.assertEqual(self.replay()["state"], "verified")
+        self.record["compute_leases"].clear()
+        self.assertIn("final CPU slot", self.replay()["error"])
+
+    def test_rejects_inconsistent_shared_compute_evidence(self):
+        self.record["scheduling_mode"] = "shared_compute"
+        self.assertIn("scheduling mode", self.replay()["error"])
+        self.shared_run()
+        lease, = self.record["compute_leases"]
+        for change in (dict(scheduling_mode="dedicated"), dict(compute_seconds=1), dict(cpu_seconds=0),
+                       dict(queue_wait_seconds=float("inf")), dict(queue_wait_seconds=True),
+                       dict(compute_leases=[lease, lease]), dict(compute_leases=[dict(lease, cpuset="0-3")]),
+                       dict(compute_leases=[dict(lease, queued=float("nan"))]),
+                       dict(compute_leases=[dict(lease, granted=None)])):
+            with self.subTest(change=change), patch.dict(self.record, change):
+                self.assertEqual(self.replay()["state"], "invalid")
 
     def test_reports_slowest_gpu_query(self):
         self.assertIsNone(self.replay()["gpu_sampling"]["slowest_query_seconds"])

@@ -107,7 +107,8 @@ class TimingTests(unittest.TestCase):
                      environment=read(ROOT / "configs/versions/e0/environment.json"))
         dump(self.out / "batch.json", batch)
 
-        def solve(out, batch, key, case, cpuset, truth, report):
+        def solve(out, batch, key, case, cpuset, truth, report, endpoint):
+            self.assertIsNone(endpoint)
             report.update(start=100, elapsed=10, stop_class="timeout")
             (out / "root").mkdir()
             path = out / "root/metrics.json"

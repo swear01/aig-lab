@@ -45,6 +45,21 @@ class CompareTests(unittest.TestCase):
         self.assertNotIn("b_minus_a_total", row)
         self.assertNotIn("b_minus_a_ands", row)
 
+    def test_scheduling_mode_must_match_batch_and_peer(self):
+        dump(self.b / "batch.json", dict(scheduling=dict(mode="shared_compute")))
+        with self.assertRaisesRegex(ValueError, "scheduling mode"):
+            self.pair(1)
+        dump(self.run_path, dict(read(self.run_path), scheduling_mode="shared_compute"))
+        mixed = self.pair(1)
+        self.assertEqual(mixed["state"], "environment_mismatch")
+        self.assertEqual((mixed["a_scheduling_mode"], mixed["b_scheduling_mode"]), ("dedicated", "shared_compute"))
+        path = self.a / "run/run.json"
+        dump(path, dict(read(path), scheduling_mode="shared_compute"))
+        with self.assertRaisesRegex(ValueError, "scheduling mode"):
+            self.pair(1)
+        dump(self.a / "batch.json", dict(scheduling=dict(mode="shared_compute")))
+        self.assertEqual(self.pair(0)["b_minus_a_ands"], -3)
+
     def test_incompatible_environments(self):
         run = read(self.run_path)
         for fields in (dict(host="other"), dict(host=None), dict(mode="gpu"), dict(mode=None),

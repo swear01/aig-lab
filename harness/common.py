@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from bench import resources, run
-from harness import identity, slots
+from harness import flash_capacity, identity, slots
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = "configs/task.json"
@@ -105,7 +105,7 @@ def render_prompt(env, task_text, seconds, children, public):
 
 MODEL_KEYS = {"adapter", "provider", "model", "effort", "allowed_responses"}
 # Absent in configs written before these existed; those batches ran with the clients' own defaults.
-OPTIONAL_KEYS = {"auto_compact_tokens"}
+OPTIONAL_KEYS = {"auto_compact_tokens", "scheduling"}
 OPTIONAL_MODEL_KEYS = {"context_window", "billing", "api"}
 
 
@@ -197,6 +197,8 @@ def load_config(path):
                 or item["root"] != "/var/tmp/aig-lab/<batch>/"):
             raise ValueError("invalid machine configuration")
         slots.validate_slots(profile, item["cpusets"])
+    if "scheduling" in cfg:
+        flash_capacity.validate(cfg, read(ROOT / "configs/batches/e3-explore-flash.json")["models"])
     return cfg, profile
 
 
@@ -204,6 +206,8 @@ def fingerprint(config, cfg):
     version = ROOT / VERSIONS / cfg["version"]
     paths = [config.resolve(), ROOT / cfg["resources"], ROOT / TASK, ROOT / "configs/billing.json",
              version / "environment.json", version / "image.json"]
+    if "scheduling" in cfg:
+        paths.append(ROOT / "configs/batches/e3-explore-flash.json")
     for folder in ("bench", "harness"):
         paths.extend(p for p in (ROOT / folder).rglob("*") if p.suffix in (".py", ".ts") and p.is_file())
     return {str(p.relative_to(ROOT)): run.digest(p.read_bytes()) for p in sorted(paths)}
