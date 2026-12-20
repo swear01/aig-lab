@@ -4,6 +4,7 @@ from concurrent.futures import Future
 import json
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -216,6 +217,41 @@ class ResumeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "another batch"):
             resume.set_aside(self.root, self.batch, "0")
         self.assertTrue((self.root / "m-b-test").exists())
+
+    def test_bad_partial_wave_halts_before_smoke_check(self):
+        self.batch["models"]["other"] = dict(model="second", effort="test")
+        self.batch["smoke"]["first"] = dict(m="m-a-test", other="other-a-test")
+        with patch("harness.batch.smoke.check_run") as check, patch("harness.batch.ProcessPoolExecutor") as pool:
+            with self.assertRaisesRegex(RuntimeError, "resume halted: m-a-test has status infrastructure_error"):
+                batch.dispatch(self.root, self.batch, self.root, {"m-a-test": "infrastructure_error"})
+            check.assert_not_called()
+            pool.assert_not_called()
+        self.assertTrue(read(self.root / "progress.json")["halted"])
+
+    def test_dispatcher_interruption_is_infrastructure_and_reruns(self):
+        self.batch.update(host="fixture", cpu_model="test", duration=10, children=0, gpu="shared", identity={},
+                          provider_retry=dict(max_retries=1, base_delay_ms=1), environment={})
+        self.batch["models"]["m"].update(adapter="pi")
+        dump(self.root / "batch.json", self.batch)
+        progress = self.root / "progress.json"
+        dump(progress, dict(halted=False))
+
+        def interrupted(out, *args):
+            with patch.object(driver.monitoring, "sample_gpu"), \
+                    driver.monitoring.monitor({}, {"gpus": ["0"]}, "0", .02, 1, progress):
+                dump(progress, dict(halted=True))
+                threading.Event().wait(5)
+                self.fail("dispatcher halt ignored")
+
+        with patch.object(driver, "solve", side_effect=interrupted):
+            status = driver.record_run(self.root, "m", "a", "0", self.root)
+        self.assertEqual(status, "infrastructure_error")
+        record = read(self.root / "m-a-test/run.json")
+        self.assertEqual(record["stop_class"], status)
+        self.assertIn("batch halted by dispatcher", record["infrastructure_errors"][0])
+        done = resume.set_aside(self.root, self.batch, record["batch_sha256"])
+        self.assertEqual(done, {})
+        self.assertEqual(read(self.root / "resume.json")[0]["rerun"][0]["label"], "m-a-test")
 
     def test_dispatch_skips_completed(self):
         with patch("harness.batch.ProcessPoolExecutor") as factory, patch("builtins.print"):

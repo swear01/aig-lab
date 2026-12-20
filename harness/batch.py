@@ -35,12 +35,20 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
     first = {name: alias for alias, name in batch["smoke"]["first"].items()}
     if first.keys() <= done.keys() and (root / "smoke-passed.json").exists():
         first.clear()  # Resuming after a pass must not replace a newer host check.
-    checked = {alias: smoke.check_run(root, batch, alias) for name, alias in first.items() if name in done}
 
     def record():
         dump(root / "progress.json", dict(done=done, active=list(active.values()),
              pending=len(pending), halted=halted))
 
+    checked = {}
+    for name, alias in first.items():
+        if name not in done:
+            continue
+        if done[name] not in ("auto", "timeout"):
+            halted = True
+            record()
+            raise RuntimeError(f"resume halted: {name} has status {done[name]}")
+        checked[alias] = smoke.check_run(root, batch, alias)
     record()  # A resume may have nothing left to run.
     options = {"mp_context": multiprocessing.get_context("spawn")} if endpoint else {}
     with ProcessPoolExecutor(max_workers=len(free), **options) as pool:
