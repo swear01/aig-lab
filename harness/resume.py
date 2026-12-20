@@ -43,6 +43,9 @@ def verify_batch(args, cfg):
         raise ValueError("cannot resume: cases.jsonl differs from batch.json")
     with tempfile.TemporaryDirectory(dir=root, prefix=".resume-") as work:
         current = json.loads(json.dumps(preflight.freeze(args, cfg, Path(work))[0]))
+    # Coverage was frozen before dispatch, independent of later checks on this host.
+    if "smoke" in stored:
+        current["smoke"] = stored["smoke"]
     differ = sorted(k for k in stored.keys() | current.keys()
                     if k not in VOLATILE and (k not in stored or k not in current or stored[k] != current[k]))
     if devices(stored) != devices(current):

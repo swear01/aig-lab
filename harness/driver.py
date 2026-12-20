@@ -58,7 +58,8 @@ def archive(out, report, docker, name, deadline):
 
 def monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start):
     """Run the model, then return its metrics and the archive deadline, counted after sampling has stopped."""
-    with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"], batch["gpu_query_seconds"]):
+    with monitoring.monitor(report, profile, cpuset, batch["sample_seconds"], batch["gpu_query_seconds"],
+                            out.parent / "progress.json"):
         metrics = adapters.harness(out, prompt, deadline)
         report["elapsed"] = time.monotonic() - start
         measure_deadline = time.monotonic() + batch["archive_seconds"]
@@ -103,8 +104,7 @@ def solve(out, batch, key, case, cpuset, truth, report):
                  model=dict(batch["models"][key], billing_effective=report["billing"]["effective"]),
                  children=batch["children"], environment=batch["environment"],
                  provider_retry=batch["provider_retry"], auto_compact_tokens=batch.get("auto_compact_tokens"),
-                 smoke=batch["mode"] == "smoke", case=spec,
-                 truth=str(truth), docker=docker, name=name))
+                 case=spec, truth=str(truth), docker=docker, name=name))
             metrics, cleanup = monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start)
             if metrics.get("timeout"):
                 stop = "timeout"

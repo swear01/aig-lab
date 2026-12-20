@@ -1,11 +1,12 @@
-"""Compare an audited E0 batch with an audited E1 batch (docs/protocol.md, Reward 與正式比較).
+"""Compare two pools of audited batches (docs/protocol.md, Reward 與正式比較).
 
     python3 -m harness.versions E0_BATCH E1_BATCH --e0-config configs/batches/A.json \
         --e1-config configs/batches/B.json --out /var/tmp/aig-lab/NEW_DIR
 
-Both batches need batch.json, cases.jsonl, usage.json from harness.audit and per-run records.
-A pair is one case and model. It is compared only when both runs are verified and agree on
-effort, host, mode, resource profile, prompt, truth table, time limit, helpers and provider
+Repeat --extra-e0 PATH or --extra-e1 PATH to add batches under the corresponding config.
+Each batch needs batch.json, cases.jsonl, usage.json from harness.audit and per-run records.
+A pair is one case and model. It is compared only when verified runs on both sides agree on
+effort, mode, resource profile, task statement, truth table, time limit, helpers and provider
 retry policy, while each run's image is registered in its own arm's config and the two differ.
 The task statement hash (goal, submit text, public files) replaces the prompt hash, because each
 version owns its environment text. Each run must carry its config's version. A record from before
@@ -28,7 +29,7 @@ from harness.audit import csv_value
 from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, task_statement
 
 TIE = 1e-9
-SAME = ("effort", "host", "mode", "profile", "task_sha256", "truth", "timeout", "children",
+SAME = ("effort", "mode", "profile", "task_sha256", "truth", "timeout", "children",
         "provider_retry")
 COST = "未計價，以 tokens 代替"
 
@@ -84,6 +85,7 @@ def arm(root, config):
         key = row["case"], row["model"]
         if key in rows or row["case"] not in cases:
             raise ValueError(f"duplicate or unknown case/model in {root.name}: {key}")
+        row.update(batch=batch["id"], host=batch.get("host"), cpu_model=batch.get("cpu_model"))
         rows[key] = row
         if row["state"] != "verified":
             continue
@@ -97,7 +99,10 @@ def arm(root, config):
             raise ValueError(f"{label} ran another image than its batch")
         timing = row.get("timing") if isinstance(row.get("timing"), dict) else {}
         inference = row.get("inference") if isinstance(row.get("inference"), dict) else {}
-        row.update(host=run.get("host"), mode=run.get("mode"), profile=run["resources"]["sha256"],
+        for field in ("host", "cpu_model"):
+            if not run.get(field) or run[field] != batch.get(field):
+                raise ValueError(f"{label}: missing or inconsistent {field}")
+        row.update(mode=run.get("mode"), profile=run["resources"]["sha256"],
                    task_sha256=task_hash(cfg, root, label, run, row), truth=run["truth_sha256"],
                    timeout=run["timeout"], children=run["max_parallel_children"],
                    provider_retry=run.get("provider_retry"), model_wait=timing.get("model_wait_seconds"),
@@ -107,7 +112,7 @@ def arm(root, config):
                                  model_wait=timing.get("model_wait_status")),
                    solutions=[(c["verdict"]["depth"], c["verdict"]["ands"])
                               for c in run["calls"] if c["status"] == "passed"])
-    return dict(batch=batch, image=image, cases=cases, rows=rows, commit=harness_commit(batch))
+    return dict(batch=batch, image=cfg["image"]["config_digest"], cases=cases, rows=rows, commit=harness_commit(batch))
 
 
 def same_cases(e0, e1):
@@ -119,8 +124,27 @@ def same_cases(e0, e1):
         for field in ("family", "split", "truth_sha256", "case", "references"):
             if a.get(field) != b.get(field):
                 raise ValueError(f"{case}: {field} differs between the batches")
-    if e0["image"] == e1["image"]:
-        raise ValueError("E0 and E1 ran the same image")
+    if e0["batch"]["depth"] != e1["batch"]["depth"]:
+        raise ValueError("the two batches use different depth targets")
+
+
+def pool(roots, config):
+    batches = [arm(root, config) for root in roots]
+    first = batches[0]
+    rows, commits = {}, {}
+    for data in batches:
+        same_cases(first, data)
+        batch = data["batch"]
+        if batch.get("environment") != first["batch"].get("environment"):
+            raise ValueError("cannot pool different environments within a version")
+        name = (batch["host"], batch["id"])
+        if name in commits:
+            raise ValueError(f"duplicate batch: {name}")
+        commits[name] = data["commit"] or "unknown"
+        for key, row in data["rows"].items():
+            rows.setdefault(key, []).append(dict(row, harness_commit=commits[name]))
+    return dict(first, rows=rows, commit=", ".join(dict.fromkeys(commits.values())),
+                names=", ".join(f"{host}/{bid}" for host, bid in commits))
 
 
 def area(solutions, limit):
@@ -136,25 +160,36 @@ def reward(reference, ands):
 
 def compare(case, model, record, a, b, depth):
     pair = dict(case=case, model=model, family=record.get("family"), state="missing_or_unusable")
-    for prefix, row in (("e0", a), ("e1", b)):
-        for field in ("label", "effort", "state", "stop", "passed", "token_status", "seconds",
-                      "total", "reasoning", "model_wait", "error"):
-            pair[f"{prefix}_{field}"] = row.get(field)
-        for field, status in row.get("complete", {}).items():
-            pair[f"{prefix}_{field}_status"] = status
-    if any(row.get("state") != "verified" for row in (a, b)):
+    groups = {}
+    for prefix, rows in (("e0", a), ("e1", b)):
+        fields = ("batch", "harness_commit", "host", "cpu_model", "label", "effort", "state", "stop", "passed",
+                  "token_status", "seconds", "total", "reasoning", "model_wait", "error")
+        runs = [{k: row.get(k) for k in (*fields, "complete", "solutions")} for row in rows]
+        pair[f"{prefix}_runs"] = runs
+        if len(rows) == 1:
+            pair.update({f"{prefix}_{k}": rows[0].get(k) for k in fields})
+            for field, status in rows[0].get("complete", {}).items():
+                pair[f"{prefix}_{field}_status"] = status
+        groups[prefix] = [r for r in rows if r["state"] == "verified"]
+    if not all(groups.values()):
         return pair
-    if any(a.get(k) is None or a[k] != b.get(k) for k in SAME) or a["mode"] not in ("cpu", "gpu"):
-        pair["state"] = "environment_mismatch"
-        pair["mismatch"] = [k for k in SAME if a.get(k) is None or a[k] != b.get(k)]
+    runs = groups["e0"] + groups["e1"]
+    mismatch = [k for k in SAME if runs[0].get(k) is None or any(r.get(k) != runs[0][k] for r in runs)]
+    if mismatch or runs[0]["mode"] not in ("cpu", "gpu"):
+        pair.update(state="environment_mismatch", mismatch=mismatch or ["mode"])
         return pair
     pair["state"] = "paired"
     references = record.get("references") or {str(depth): None}
     points = []
     for limit, ref in sorted(references.items(), key=lambda item: int(item[0])):
-        a0, a1 = area(a["solutions"], int(limit)), area(b["solutions"], int(limit))
-        point = dict(depth=int(limit), reference=ref, e0_ands=a0, e1_ands=a1,
-                     e0_reward=reward(ref, a0), e1_reward=reward(ref, a1))
+        point = dict(depth=int(limit), reference=ref)
+        for name, rows in groups.items():
+            areas = [area(r["solutions"], int(limit)) for r in rows]
+            solved = [v for v in areas if v is not None]
+            point[f"{name}_ands"] = mean(solved) if solved else None
+            point[f"{name}_target_rate"] = len(solved) / len(areas)
+            point[f"{name}_reward"] = mean(reward(ref, v) for v in areas) if ref is not None else None
+        a0, a1 = point["e0_ands"], point["e1_ands"]
         if a0 is not None and a1 is not None:
             point["coverage"] = "both"
             if a0 > 0:
@@ -175,8 +210,8 @@ def compare(case, model, record, a, b, depth):
     else:
         # Provisional until R exists: more depth targets met first, then fewer ANDs on common points.
         both = [p for p in points if p["coverage"] == "both"]
-        met = sum(p["e1_ands"] is not None for p in points) - sum(p["e0_ands"] is not None for p in points)
-        diff = met or sum(p["e0_ands"] - p["e1_ands"] for p in both)
+        met = sum(p["e1_target_rate"] - p["e0_target_rate"] for p in points)
+        diff = met if abs(met) > TIE else sum(p["e0_ands"] - p["e1_ands"] for p in both)
         pair["outcome_rule"] = "provisional: targets met, then ANDs on common points"
     pair["outcome"] = "tie" if abs(diff) <= TIE else "e1_better" if diff > 0 else "e1_worse"
     return pair
@@ -203,12 +238,14 @@ def summarize(pairs):
         entry = dict(cases=len(rows), paired=len(paired),
                      unpaired={p["case"]: p["state"] for p in rows if p["state"] != "paired"})
         for name in ("e0", "e1"):
-            entry[f"{name}_target_rate"] = nested_mean(paired, lambda pt: float(pt[f"{name}_ands"] is not None))
+            runs = [r for p in paired for r in p[f"{name}_runs"] if r["state"] == "verified"]
+            entry[f"{name}_runs"] = len(runs)
+            entry[f"{name}_excluded"] = sum(r["state"] != "verified" for p in rows for r in p[f"{name}_runs"])
+            entry[f"{name}_target_rate"] = nested_mean(paired, lambda pt: pt[f"{name}_target_rate"])
             entry[f"{name}_reward"] = nested_mean(paired, lambda pt: pt[f"{name}_reward"])
             for field in ("seconds", "total", "reasoning", "model_wait"):
-                values = [p[f"{name}_{field}"] for p in paired]
-                incomplete = sum(v is None or p[f"{name}_{field}_status"] != "complete"
-                                 for v, p in zip(values, paired))
+                values = [r[field] for r in runs]
+                incomplete = sum(r[field] is None or r["complete"][field] != "complete" for r in runs)
                 # Any incomplete run makes the total unusable, as in harness.compare.
                 entry[f"{name}_{field}_sum"] = None if incomplete else round(sum(values), 3)
                 entry[f"{name}_{field}_incomplete"] = incomplete
@@ -243,7 +280,7 @@ def report(summary, e0, e1):
         return f"不可用（{missing} 組不完整）" if missing else show(m[f"{name}_{field}_sum"])
 
     lines = ["# E0 對 E1 比較", "",
-             f"E0 {e0['batch']['id']}（{e0['batch']['config']}），E1 {e1['batch']['id']}（{e1['batch']['config']}）。"
+             f"E0 {e0['names']}（{e0['batch']['config']}），E1 {e1['names']}（{e1['batch']['config']}）。"
              f"成本：{COST}。", "",
              f"harness commit：E0 {summary['e0_harness_commit'] or 'unknown'}，"
              f"E1 {summary['e1_harness_commit'] or 'unknown'}。", "",
@@ -259,6 +296,8 @@ def report(summary, e0, e1):
             f"{total(m, 'e0', 'total')}／{total(m, 'e1', 'total')} | "
             f"{total(m, 'e0', 'seconds')}／{total(m, 'e1', 'seconds')} |")
     for model, m in summary["models"].items():
+        lines.append(f"- {model} E0／E1 納入 {m['e0_runs']}／{m['e1_runs']} 組，"
+                     f"未通過稽核 {m['e0_excluded']}／{m['e1_excluded']} 組。")
         lines.append(f"- {model} 推理 tokens：E0 {total(m, 'e0', 'reasoning')}，E1 {total(m, 'e1', 'reasoning')}；"
                      f"模型等待秒數：E0 {total(m, 'e0', 'model_wait')}，E1 {total(m, 'e1', 'model_wait')}。")
     lines += ["", "各模型等權平均差值（E1−E0）：達標率 " + show(summary["overall"]["target_rate_difference"])
@@ -269,17 +308,18 @@ def report(summary, e0, e1):
     return "\n".join(lines) + "\n"
 
 
-def export(e0_root, e1_root, e0_config, e1_config, out):
-    e0, e1 = arm(e0_root, e0_config), arm(e1_root, e1_config)
+def export(e0_root, e1_root, e0_config, e1_config, out, extra_e0=(), extra_e1=()):
+    e0 = pool([e0_root, *extra_e0], e0_config)
+    e1 = pool([e1_root, *extra_e1], e1_config)
     same_cases(e0, e1)
+    if e0["image"] == e1["image"]:
+        raise ValueError("E0 and E1 ran the same image")
     depth = e0["batch"]["depth"]
-    if e1["batch"]["depth"] != depth:
-        raise ValueError("the two batches use different depth targets")
     keys = sorted(e0["rows"].keys() | e1["rows"].keys())
     if not keys:
         raise ValueError("no rows to compare")
-    pairs = [compare(case, model, e0["cases"][case], e0["rows"].get((case, model), {}),
-                     e1["rows"].get((case, model), {}), depth) for case, model in keys]
+    pairs = [compare(case, model, e0["cases"][case], e0["rows"].get((case, model), []),
+                     e1["rows"].get((case, model), []), depth) for case, model in keys]
     summary = dict(summarize(pairs), e0_harness_commit=e0["commit"], e1_harness_commit=e1["commit"])
     out.mkdir(mode=0o700)
     dump(out / "pairs.json", pairs)
@@ -290,7 +330,8 @@ def export(e0_root, e1_root, e0_config, e1_config, out):
         writer = csv.DictWriter(stream, fieldnames=list(dict.fromkeys(k for row in flat for k in row)))
         writer.writeheader()
         writer.writerows({k: csv_value(v) for k, v in row.items()} for row in flat)
-    return int(any(p["state"] != "paired" for p in pairs))
+    return int(any(p["state"] != "paired" for p in pairs)
+               or any(m["e0_excluded"] or m["e1_excluded"] for m in summary["models"].values()))
 
 
 def main():
@@ -299,11 +340,13 @@ def main():
     parser.add_argument("e1", type=Path)
     parser.add_argument("--e0-config", required=True, type=Path)
     parser.add_argument("--e1-config", required=True, type=Path)
+    parser.add_argument("--extra-e0", action="append", type=Path, default=[])
+    parser.add_argument("--extra-e1", action="append", type=Path, default=[])
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if Path("/var/tmp/aig-lab").resolve() not in args.out.resolve().parents:
         parser.error("use a new private directory under /var/tmp/aig-lab/")
-    return export(args.e0, args.e1, args.e0_config, args.e1_config, args.out)
+    return export(args.e0, args.e1, args.e0_config, args.e1_config, args.out, args.extra_e0, args.extra_e1)
 
 
 if __name__ == "__main__":

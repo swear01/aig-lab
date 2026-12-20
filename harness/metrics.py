@@ -9,6 +9,7 @@ import threading
 import time
 
 from harness import slots
+from harness.common import read
 
 
 def busy_jiffies(cores):
@@ -64,12 +65,18 @@ def sample_gpu(stats, devices):
 
 
 @contextmanager
-def monitor(report, profile, cpuset, interval, query_seconds):
+def monitor(report, profile, cpuset, interval, query_seconds, progress=None):
     """Run in a driver's main thread, between its starting and ending cgroup reads."""
     if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
         raise ValueError("GPU sampling interval must be finite and positive")
     if type(query_seconds) not in (int, float) or not math.isfinite(query_seconds) or query_seconds <= 0:
         raise ValueError("GPU query timeout must be finite and positive")
+
+    def check_dispatch():
+        if progress is not None and read(progress)["halted"]:
+            raise RuntimeError("batch halted by dispatcher")
+
+    check_dispatch()
     cores = slots._cores(cpuset)
     started = time.monotonic()
     before = busy_jiffies(cores)
@@ -82,16 +89,22 @@ def monitor(report, profile, cpuset, interval, query_seconds):
     active = True
     failure = None
 
+    def raise_failure():
+        if "error" in stats:
+            raise RuntimeError("GPU sampling failed") from failure
+        raise failure
+
     def interrupt(*_):
         # Interrupt a model client blocked on its stdout, leaving SIGALRM to the adapter.
         if active and failure is not None:
-            raise RuntimeError("GPU sampling failed") from failure
+            raise_failure()
 
     def sample_periodically():
         nonlocal failure
         target = started + interval
         try:
             while not stopped.wait(max(0, target - time.monotonic())):
+                check_dispatch()
                 sample_gpu(stats, profile["gpus"])
                 target += interval
                 if target < time.monotonic():
@@ -122,6 +135,6 @@ def monitor(report, profile, cpuset, interval, query_seconds):
             thread.join()
         signal.signal(signal.SIGUSR1, previous)
     if failure is not None:
-        raise RuntimeError("GPU sampling failed") from failure
+        raise_failure()
     if "cpu_interference" not in report:
         raise RuntimeError("missing final cgroup counters")

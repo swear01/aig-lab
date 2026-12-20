@@ -9,7 +9,7 @@ import time
 
 from bench import run
 from bench.verify import verify
-from harness import billing, identity, slots
+from harness import billing, identity, slots, smoke
 from harness.common import ROOT, dump, fingerprint, read
 
 REFERENCES = [
@@ -156,7 +156,7 @@ def freeze(args, cfg, work):
     if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--", "bench", "harness", "configs"],
                                text=True):
         raise ValueError("uncommitted changes in bench, harness or configs")
-    batch = dict(cfg, mode="smoke" if args.smoke else "development",
+    batch = dict(cfg, mode="development",
                  id=args.out.name, config=str(args.config.resolve().relative_to(ROOT)),
                  references=REFERENCES, source=fingerprint(args.config, cfg),
                  gpu_status=slots.gpu_status(timeout=cfg["gpu_query_seconds"]), host_verifier_python=sys.version,
@@ -169,8 +169,6 @@ def freeze(args, cfg, work):
     batch["cpu_model"] = next((line.split(":", 1)[1].strip()
                                for line in Path("/proc/cpuinfo").read_text().splitlines()
                                if line.startswith("model name")), None)
-    if args.smoke:
-        batch["order"] = [cfg["smoke_case"]]
     refs = read(args.references)
     batch["reference_areas"] = dict(sha256=run.digest(args.references.read_bytes()),
                                     rule=refs["rule"], source=refs["source"])
@@ -189,6 +187,7 @@ def freeze(args, cfg, work):
 def prepare(args, cfg, profile):
     root = args.out
     batch, records = freeze(args, cfg, root)
+    batch["smoke"] = smoke.plan(root, batch)
     dump(root / "batch.json", batch)
     checks = check_image(root, batch, records, profile)
     checks["batch"] = run.digest((root / "batch.json").read_bytes())
