@@ -103,7 +103,7 @@ class Compute:
             self.lease = None
 
     def finish(self):
-        """Called after container removal, even on timeout with active jobs."""
+        """Keep busy cores leased through teardown so surviving jobs cannot overlap the next tenant."""
         self.release()
         self.report["queue_wait_seconds"] = sum(
             (r["granted"] if r["granted"] is not None else r["released"]) - r["queued"] for r in self.entries)
@@ -117,8 +117,11 @@ class Compute:
                 if self.lease is not None:
                     job = background(self.group, self.init)
                     if job is None:
-                        self.move(self.idle)
-                        self.release()
+                        # Only PID 1 remains. A failed demotion stops this server before another call.
+                        try:
+                            self.move(self.idle)
+                        finally:
+                            self.release()
                     else:
                         self.entries[-1]["background"] = True
                         stack.callback(os.close, job)

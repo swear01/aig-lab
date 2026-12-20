@@ -34,6 +34,24 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(read(self.root / "admission.json")["agents"], 2)
         self.assertEqual(schedule.call_args.args[-2], [self.cfg["scheduling"]["idle_cpuset"]] * 2)
 
+    def test_idle_update_failure_returns_slot_and_propagates(self):
+        with flash_pool.pool(self.root, self.cfg, self.profile) as pool, ExitStack() as stack:
+            compute = flash_compute.Compute(self.cfg, {}, pool, [], self.profile)
+            stack.callback(compute.finish)
+            compute.group, compute.init = self.root, os.getpid()
+            (self.root / "cgroup.procs").write_text(str(compute.init))
+            stop, _ = map(stack.enter_context, socket.socketpair())
+            call, _peer = map(stack.enter_context, socket.socketpair())
+            with patch.object(compute, "move", side_effect=[None, RuntimeError("idle update failed")]):
+                self.assertTrue(compute.acquire(stop, call))
+                with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as waiter:
+                    waiter.settimeout(5)
+                    waiter.connect(pool)
+                    with self.assertRaisesRegex(RuntimeError, "idle update failed"):
+                        compute.serve(None, stop)
+                    self.assertIsNone(compute.lease)
+                    self.assertEqual(waiter.recv(64).decode(), self.cfg["cpusets"][0])
+
     def test_wait_cancelled_at_deadline(self):
         report = {}
         with flash_pool.pool(self.root, self.cfg, self.profile) as pool, ExitStack() as stack:
