@@ -161,6 +161,9 @@ def freeze(args, cfg, work):
                  references=REFERENCES, source=fingerprint(args.config, cfg),
                  gpu_status=slots.gpu_status(timeout=cfg["gpu_query_seconds"]), host_verifier_python=sys.version,
                  cpu=platform.machine(), argv=sys.argv)
+    if "scheduling" in batch:
+        batch["references"] = [*REFERENCES, "docs/proposal.md#實驗", "docs/protocol.md#環境與模型",
+                               "docs/environment.md#flash-共用運算槽"]
     batch["harness_commit"] = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                                                       text=True).strip()
     batch["clients"] = {client: subprocess.check_output([client, "--version"], text=True,

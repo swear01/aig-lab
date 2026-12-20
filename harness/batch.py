@@ -3,36 +3,61 @@
 import argparse
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+import multiprocessing
 import os
 from pathlib import Path
 
-from harness import audit, driver, preflight, resume, slots, smoke
-from harness.common import dump, host_config, label, load_config
+from bench import resources, run
+from harness import audit, driver, flash_capacity, flash_pool, preflight, resume, slots, smoke
+from harness.common import ROOT, dump, host_config, label, load_config
 
 
 def dispatch(root, batch, truth_dir, completed=()):
+    if "scheduling" not in batch:
+        return schedule(root, batch, truth_dir, completed, batch["cpusets"], None)
+    profile, raw = resources.load(ROOT / batch["resources"])
+    if run.digest(raw) != batch["source"][batch["resources"]]:
+        raise ValueError("resource profile changed before admission")
+    with flash_pool.pool(root, batch, profile) as endpoint:
+        capacity = flash_capacity.admission(batch, profile)
+        dump(root / "admission.json", capacity)
+        agents = [batch["scheduling"]["idle_cpuset"]] * capacity["agents"]
+        schedule(root, batch, truth_dir, completed, agents, endpoint)
+
+
+def schedule(root, batch, truth_dir, completed, agents, endpoint):
     done = dict(completed)
     pending = deque((k, case) for case in batch["order"] for k in batch["models"]
                     if label(batch, k, case) not in done)
-    free = deque(batch["cpusets"])
+    free = deque(agents)
     active = {}
     halted = False
     first = {name: alias for alias, name in batch["smoke"]["first"].items()}
     if first.keys() <= done.keys() and (root / "smoke-passed.json").exists():
         first.clear()  # Resuming after a pass must not replace a newer host check.
-    checked = {alias: smoke.check_run(root, batch, alias) for name, alias in first.items() if name in done}
 
     def record():
         dump(root / "progress.json", dict(done=done, active=list(active.values()),
              pending=len(pending), halted=halted))
 
+    checked = {}
+    for name, alias in first.items():
+        if name not in done:
+            continue
+        if done[name] not in ("auto", "timeout"):
+            halted = True
+            record()
+            raise RuntimeError(f"resume halted: {name} has status {done[name]}")
+        checked[alias] = smoke.check_run(root, batch, alias)
     record()  # A resume may have nothing left to run.
-    with ProcessPoolExecutor(max_workers=len(free)) as pool:
+    options = {"mp_context": multiprocessing.get_context("spawn")} if endpoint else {}
+    with ProcessPoolExecutor(max_workers=len(free), **options) as pool:
         while active or (pending and not halted):
             while pending and free and not halted:
                 key, case = pending.popleft()
                 cpuset = free.popleft()
-                future = pool.submit(driver.execute, root, key, case, cpuset, truth_dir)
+                args = (root, key, case, cpuset, truth_dir)
+                future = pool.submit(driver.execute, *args, endpoint) if endpoint else pool.submit(driver.execute, *args)
                 active[future] = (label(batch, key, case), cpuset)
             record()
             for future in wait(active, return_when=FIRST_COMPLETED).done:

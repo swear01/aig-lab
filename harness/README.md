@@ -6,8 +6,8 @@
 
 - 主機需要 Linux、cgroup v2、本機 Docker、已登入的 Pi 與 Claude Code。先確認各模型路由、費用政策與機器上的可用核心。內圈只取得本題公開文字及離線容器的工具入口。
 - 核對 `$BATCH_CONFIG` 的模型、允許的回應 ID、強度、題序、時限、子代理上限、深度與映像。每組主模型與助手共用單一時限。使用原生 token 政策。題單、函數與目標深度由外圈先行審核。
-- 將 `AIG_HOST_1` 匯出為指定主機的短名稱，只在該機啟動排程器。現行設定由這台主機的四個槽位處理完整題序。解析後的主機清單寫入私有 `batch.json`。
-- `resources` 指向 [E0 GPU 資源檔](../configs/resources/e0-gpu.json)。每台四個 `cpusets` 各自上鎖，每槽必須恰好是共用同一個 L2 的無 SMT 核心組。槽位共用 GPU，排隊計時。檢查 `run.json` 的 `host`、`cpu_model`、`cgroup`、`cpu_interference` 與 `gpu_sampling`。整卡程序數與顯存峰值含其他使用者，兩者都只代表取樣瞬間所見。
+- 將 `AIG_HOST_1` 匯出為指定主機的短名稱，只在該機啟動排程器。這台主機依設定的槽位處理完整題序。解析後的主機清單寫入私有 `batch.json`。
+- `resources` 指向 [E0 GPU 資源檔](../configs/resources/e0-gpu.json)。各運算槽按 `cpusets` 上鎖，每槽必須恰好是共用同一個 L2 的無 SMT 核心組。槽位共用 GPU，排隊計時。檢查 `run.json` 的 `host`、`cpu_model`、`cgroup`、`cpu_interference` 與 `gpu_sampling`。整卡程序數與顯存峰值含其他使用者，兩者都只代表取樣瞬間所見。
 - `$INPUTS` 需含 `cases/<id>/{task.txt,function.py,case.json}` 及 `cases.jsonl`。每列包含 `id`、`case`（完整規格）、`input_count`、`artifacts`（以 `task/` 開頭的相對路徑及 SHA-256）、`truth_sha256` 和 `normalized_truth_sha256`（各輸出列以 LF 連接，無末尾換行）。主機會執行已審核的 `function.py`。私有 `$TRUTH_DIR/<id>.truth` 只供主機使用。
 - `$MANIFEST` 為已審核工具映像的 manifest，`id` 或 `image` 必須在允許清單內。核對 config digest 及逐層 RootFS DiffID，另存本機解析的執行 ID。依[原始碼映像](../docs/images.md)建置，保存 `manifest.json` 並核對 `configs/versions/<版本>/image.json`。
 
@@ -15,7 +15,7 @@
 
 每批從最新已合併的 main 固定 commit，選用當時最新凍結版的設定（如 [e3-explore.json](../configs/batches/e3-explore.json)）。外圈開發期間照常派題。各機在下一批切換到新凍結版，保留舊版紀錄作比較。環境文字與映像由 `configs/versions/<版本>/` 提供，共用任務敘述在 `configs/task.json`。
 
-DeepSeek Flash 有獨立的[批次設定](../configs/batches/e3-explore-flash.json)，每組上限 1 小時，只比較同模型、同時限的結果。其他模型不必等它。
+DeepSeek Flash 每組上限 1 小時，排隊照常計時。[獨占模式](../configs/batches/e3-explore-flash.json)與[共用模式](../docs/environment.md#flash-共用運算槽)分開比較。啟用共用模式時，先在一台主機將 `BATCH_CONFIG` 設為 [單槽三題設定](../configs/batches/e3-flash-pilot.json)，依下節開批。核對各組 `run.json` 的 `scheduling_mode`、`queue_wait_seconds`、`compute_seconds` 和 cgroup CPU 用量後，再用[四槽十五題設定](../configs/batches/e3-flash-shared.json)。實際並行組數受主機可用記憶體限制。
 
 ## 開批與核對
 
@@ -34,7 +34,7 @@ taskset -c 16-31 python3 -m harness.batch --config "$BATCH_CONFIG" \
   --references "/var/tmp/aig-lab/refs/$REFS_ID.json" --out "/var/tmp/aig-lab/$BATCH_ID"
 ```
 
-預檢核對題目及工具。`batch.json` 的 `smoke.identity` 記錄主機、commit、映像、設定、資源與計費。若本機最近通過的首輪檢查吻合，`covered_by` 指向該批及其各組雜湊。否則 `first` 指定各模型在題序中的第一組，全部通過基礎設施檢查後寫入 `smoke-passed.json`。開批即用滿所有槽位，首組照常計分，空槽隨時補上。
+預檢核對題目及工具。`batch.json` 的 `smoke.identity` 記錄主機、commit、映像、設定、資源與計費。若本機最近通過的首輪檢查吻合，`covered_by` 指向該批及其各組雜湊。否則 `first` 指定各模型在題序中的第一組，全部通過基礎設施檢查後寫入 `smoke-passed.json`。開批時派滿可並行的組數，首組照常計分，完成後隨時補派。
 
 每題用全新容器。查看 `batch.json`、`checks.json`、`progress.json`、每組 `run.json` 的 `cgroup_start`、`cgroup`、`memory_events` 和 `infrastructure_errors`，以及 `summary.md` 與 `usage.csv`。工具程序失敗、環境故障及模型逾時分列。環境故障停止後續派題，保留已啟動各組的紀錄。
 

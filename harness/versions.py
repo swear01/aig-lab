@@ -6,8 +6,8 @@
 Repeat --extra-e0 PATH or --extra-e1 PATH to add batches under the corresponding config.
 Each batch needs batch.json, cases.jsonl, usage.json from harness.audit and per-run records.
 A pair is one case and model. It is compared only when verified runs on both sides agree on
-effort, mode, resource profile, task statement, truth table, time limit, helpers and provider
-retry policy, while each run's image is registered in its own arm's config and the two differ.
+effort, scheduling mode, CPU/GPU mode, resource profile, task statement, truth table, time
+limit, helpers and provider retry policy. Each arm must use its own registered image.
 The task statement hash (goal, submit text, public files) replaces the prompt hash, because each
 version owns its environment text. Each run must carry its config's version. A record from before
 task_sha256 existed is accepted only if its prompt reproduces from the config's version files
@@ -27,9 +27,10 @@ from statistics import mean
 from bench import run as bench_run
 from harness.audit import csv_value
 from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, task_statement
+from harness.compare import scheduling_mode
 
 TIE = 1e-9
-SAME = ("effort", "mode", "profile", "task_sha256", "truth", "timeout", "children",
+SAME = ("effort", "mode", "scheduling_mode", "profile", "task_sha256", "truth", "timeout", "children",
         "provider_retry")
 COST = "未計價，以 tokens 代替"
 
@@ -72,6 +73,7 @@ def task_hash(cfg, root, label, record, row):
 def arm(root, config):
     """Load one batch and check that it ran the given config with an image registered there."""
     batch = read(root / "batch.json")
+    scheduling = scheduling_mode(batch)
     cfg, _ = load_config(config)
     name = str(config.resolve().relative_to(ROOT))
     image = batch["identity"]["daemon_id"]
@@ -85,7 +87,8 @@ def arm(root, config):
         key = row["case"], row["model"]
         if key in rows or row["case"] not in cases:
             raise ValueError(f"duplicate or unknown case/model in {root.name}: {key}")
-        row.update(batch=batch["id"], host=batch.get("host"), cpu_model=batch.get("cpu_model"))
+        row.update(batch=batch["id"], host=batch.get("host"), cpu_model=batch.get("cpu_model"),
+                   scheduling_mode=scheduling)
         rows[key] = row
         if row["state"] != "verified":
             continue
@@ -93,6 +96,8 @@ def arm(root, config):
         if not label or Path(label).name != label or label == "..":
             raise ValueError("invalid run label")
         run = read(root / label / "run.json")
+        if run.get("scheduling_mode", "dedicated") != scheduling:
+            raise ValueError(f"{label}: scheduling mode differs from batch")
         if (run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"]):
             raise ValueError(f"usage and run disagree: {label}")
         if run["versions"]["image_id"] != image:
@@ -163,7 +168,7 @@ def compare(case, model, record, a, b, depth):
     groups = {}
     for prefix, rows in (("e0", a), ("e1", b)):
         fields = ("batch", "harness_commit", "host", "cpu_model", "label", "effort", "state", "stop", "passed",
-                  "token_status", "seconds", "total", "reasoning", "model_wait", "error")
+                  "scheduling_mode", "token_status", "seconds", "total", "reasoning", "model_wait", "error")
         runs = [{k: row.get(k) for k in (*fields, "complete", "solutions")} for row in rows]
         pair[f"{prefix}_runs"] = runs
         if len(rows) == 1:

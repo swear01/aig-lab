@@ -1,0 +1,55 @@
+{
+  "models": {
+    "flash": {
+      "adapter": "pi",
+      "provider": "opencode-go",
+      "model": "deepseek-flash",
+      "effort": "high",
+      "allowed_responses": [
+        "deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash"
+      ],
+      "context_window": 1000000
+    }
+  },
+  "duration": 3600,
+  "preflight_seconds": 60,
+  "archive_seconds": 30,
+  "children": 2,
+  "depth": 64,
+  "stop": "autonomous",
+  "token_policy": "native",
+  "provider_retry": {
+    "max_retries": 3,
+    "base_delay_ms": 2000
+  },
+  "auto_compact_tokens": 400000,
+  "order": [
+    "ex258",
+    "ex245",
+    "ex202"
+  ],
+  "version": "e3",
+  "task": "configs/task.json",
+  "resources": "configs/resources/e0-gpu.json",
+  "gpu": "shared",
+  "sample_seconds": 5,
+  "gpu_query_seconds": 30,
+  "machines": [
+    {
+      "host": "${AIG_HOST_1}",
+      "cpusets": [
+        "16-19"
+      ],
+      "root": "/var/tmp/aig-lab/<batch>/"
+    }
+  ],
+  "scheduling": {
+    "mode": "shared_compute",
+    "agents_per_slot": 3,
+    "idle_cpuset": "16",
+    "idle_cpus": 0.1,
+    "host_reserve_mib": 16384,
+    "update_seconds": 30
+  }
+}

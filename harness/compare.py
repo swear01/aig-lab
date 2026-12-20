@@ -1,7 +1,8 @@
 """Compare effort settings in two independently audited development batches.
 
 Run python3 -m harness.compare A B --out NEW_DIR. Both inputs need usage.json
-and per-run records with the actual host and mode. Unmatched rows remain visible.
+and per-run records with the actual host and mode. Shared compute also requires
+batch.json. Unmatched rows remain visible.
 """
 
 import argparse
@@ -12,12 +13,30 @@ from harness.audit import csv_value
 from harness.common import dump, read
 
 
+def scheduling_mode(batch):
+    """Records predating shared compute used dedicated slots."""
+    if not isinstance(batch, dict):
+        raise ValueError("invalid batch record")
+    if "scheduling" not in batch:
+        return "dedicated"
+    policy = batch["scheduling"]
+    if not isinstance(policy, dict) or policy.get("mode") != "shared_compute":
+        raise ValueError("invalid scheduling mode")
+    return policy["mode"]
+
+
 def index(root):
+    try:
+        batch = read(root / "batch.json")
+    except FileNotFoundError:
+        batch = {}  # Legacy effort comparisons require only usage and run records.
+    scheduling = scheduling_mode(batch)
     rows = {}
     for row in read(root / "usage.json"):
         key = row["case"], row["model"]
         if key in rows:
             raise ValueError(f"ambiguous case/model in {root.name}: {key}")
+        row["scheduling_mode"] = scheduling
         rows[key] = row
         if row["state"] != "verified":
             continue
@@ -25,6 +44,8 @@ def index(root):
         if not label or Path(label).name != label or label == "..":
             raise ValueError("invalid run label")
         run = read(root / label / "run.json")
+        if run.get("scheduling_mode", "dedicated") != scheduling:
+            raise ValueError(f"{label}: scheduling mode differs from batch")
         if (run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"]):
             raise ValueError(f"usage and run disagree: {label}")
         row.update(host=run.get("host"), mode=run.get("mode"), profile=run["resources"]["sha256"],
@@ -38,14 +59,14 @@ def compare(case, model, a, b):
     pair = dict(case=case, model=model, state="missing_or_unusable")
     metrics = ("ands", "depth", "seconds", "first_seconds", "total", "output")
     for prefix, row in (("a", a), ("b", b)):
-        for field in ("effort", "host", "mode", "state", "stop", "passed", "token_status", *metrics):
+        for field in ("effort", "host", "mode", "scheduling_mode", "state", "stop", "passed", "token_status", *metrics):
             pair[f"{prefix}_{field}"] = row.get(field)
     if any(row.get("state") != "verified" or not row.get("effort") for row in (a, b)):
         return pair
     if a["effort"] == b["effort"]:
         pair["state"] = "same_effort"
         return pair
-    required = ("host", "mode", "profile", "image", "prompt_sha256", "truth", "timeout", "served",
+    required = ("host", "mode", "scheduling_mode", "profile", "image", "prompt_sha256", "truth", "timeout", "served",
                 "provider_retry")
     if (any(not a.get(k) or a[k] != b.get(k) for k in required) or a["children"] != b["children"]
             or a["mode"] not in ("cpu", "gpu")):
