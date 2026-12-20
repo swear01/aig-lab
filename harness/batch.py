@@ -1,7 +1,4 @@
-"""Run only the configured smoke case, or a separate development batch after a verified smoke.
-
---resume continues an interrupted development batch and reruns only its unfinished runs.
-"""
+"""Dispatch a development batch with inline infrastructure checks, or resume its unfinished runs."""
 
 import argparse
 from collections import deque
@@ -9,21 +6,8 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import os
 from pathlib import Path
 
-from bench import run
-from harness import audit, driver, preflight, resume, slots
-from harness.common import dump, fingerprint, host_config, label, load_config, read
-
-
-def require_smoke(root, truth_dir, config, cfg, references):
-    batch = read(root / "batch.json")
-    if (batch["mode"] != "smoke" or batch["order"] != [cfg["smoke_case"]]
-            or batch["source"] != fingerprint(config, cfg)
-            or batch["reference_areas"]["sha256"] != run.digest(references.read_bytes())
-            or any(k not in batch or batch[k] != v for k, v in cfg.items() if k != "order")):
-        raise ValueError("smoke does not cover the current configuration")
-    rows = audit.audit(root, truth_dir)
-    if len(rows) != len(cfg["models"]) or any(row["state"] != "verified" for row in rows):
-        raise ValueError("smoke verification failed")
+from harness import audit, driver, preflight, resume, slots, smoke
+from harness.common import dump, host_config, label, load_config
 
 
 def dispatch(root, batch, truth_dir, completed=()):
@@ -33,6 +17,10 @@ def dispatch(root, batch, truth_dir, completed=()):
     free = deque(batch["cpusets"])
     active = {}
     halted = False
+    first = {name: alias for alias, name in batch["smoke"]["first"].items()}
+    if first.keys() <= done.keys() and (root / "smoke-passed.json").exists():
+        first.clear()  # Resuming after a pass must not replace a newer host check.
+    checked = {alias: smoke.check_run(root, batch, alias) for name, alias in first.items() if name in done}
 
     def record():
         dump(root / "progress.json", dict(done=done, active=list(active.values()),
@@ -50,12 +38,29 @@ def dispatch(root, batch, truth_dir, completed=()):
             for future in wait(active, return_when=FIRST_COMPLETED).done:
                 name, cpuset = active.pop(future)
                 free.append(cpuset)
-                status = future.result()
+                try:
+                    status = future.result()
+                    if name in first and status in ("auto", "timeout"):
+                        alias = first[name]
+                        checked[alias] = smoke.check_run(root, batch, alias)
+                except Exception as error:
+                    status = "infrastructure_error"
+                    (root / name).mkdir(exist_ok=True)
+                    with (root / name / "infra_error").open("a") as log:
+                        log.write(repr(error)[:500] + "\n")
                 done[name] = status
                 if status not in ("auto", "timeout"):
                     halted = True
                 print(name, status, flush=True)
             record()
+            if not halted and first and len(checked) == len(first):
+                try:
+                    smoke.publish(root, batch, checked)
+                except Exception:
+                    halted = True
+                    record()
+                    raise
+                first.clear()
     if halted:
         raise RuntimeError("dispatch halted, see private run records")
 
@@ -70,14 +75,8 @@ def main():
                         help="private reference areas from harness.refs")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--out", type=Path)
-    target.add_argument("--resume", type=Path,
-                        help="existing output of an interrupted batch; needs --after-smoke")
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--smoke", action="store_true")
-    group.add_argument("--after-smoke", type=Path, help="previous smoke output for this configuration")
+    target.add_argument("--resume", type=Path, help="existing output of an interrupted batch")
     args = parser.parse_args()
-    if args.resume and not args.after_smoke:
-        parser.error("--resume needs --after-smoke; rerun an interrupted smoke from the start")
     os.umask(0o077)
     args.out = (args.resume or args.out).resolve()
     args.truth_dir = args.truth_dir.resolve()
@@ -91,8 +90,6 @@ def main():
     if args.out != Path(cfg["root"].replace("<batch>", args.out.name)):
         parser.error("output path disagrees with machine configuration")
     slots.check_topology(profile, cfg["cpusets"])
-    if args.after_smoke:
-        require_smoke(args.after_smoke, args.truth_dir, args.config, cfg, args.references)
     if not args.resume:
         args.out.mkdir(mode=0o700, parents=True)
     elif not (args.out / "batch.json").is_file():

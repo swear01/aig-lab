@@ -22,7 +22,7 @@ class VersionTests(unittest.TestCase):
         self.solutions = {"e0": {"exA": [(60, 12), (64, 10)], "exB": [(40, 5)]},
                           "e1": {"exA": [(64, 8), (70, 3)], "exB": []}}
         self.refs = {"exA": {"64": 9}, "exB": {"64": 5}}
-        self.run = dict(host="h", mode="gpu", resources=dict(sha256="p"), truth_sha256="t", timeout=10,
+        self.run = dict(host="h", cpu_model="cpu", mode="gpu", resources=dict(sha256="p"), truth_sha256="t", timeout=10,
                         max_parallel_children=2, task_sha256="task", provider_retry=dict(max_retries=3, base_delay_ms=2000))
         self.write()
 
@@ -34,6 +34,8 @@ class VersionTests(unittest.TestCase):
             root.mkdir()
             image = load_config(ROOT / config)[0]["image"]["daemon_ids"][0]
             dump(root / "batch.json", dict(id=name, config=config, identity=dict(daemon_id=image),
+                                           host=overrides.get(name, {}).get("host", self.run["host"]),
+                                           cpu_model=overrides.get(name, {}).get("cpu_model", self.run["cpu_model"]),
                                            harness_commit=f"commit-{name}",
                                            order=["exA", "exB"], depth=64))
             (root / "cases.jsonl").write_text("".join(
@@ -57,9 +59,9 @@ class VersionTests(unittest.TestCase):
                 dump(root / label / "run.json", run)
             dump(root / "usage.json", rows)
 
-    def export(self, status=None):
+    def export(self, status=None, **extra):
         out = Path(tempfile.mkdtemp(dir=self.base)) / "result"
-        code = versions.export(self.base / "e0", self.base / "e1", ROOT / E0, ROOT / E1, out)
+        code = versions.export(self.base / "e0", self.base / "e1", ROOT / E0, ROOT / E1, out, **extra)
         if status is not None:
             self.assertEqual(code, status)
         with (out / "pairs.csv").open() as stream:
@@ -117,7 +119,7 @@ class VersionTests(unittest.TestCase):
         self.assertIsNone(summary["models"]["model"]["e0_reward"])
 
     def test_conditions_must_match(self):
-        for field, value in (("host", "other"), ("timeout", 11), ("max_parallel_children", 1),
+        for field, value in (("timeout", 11), ("max_parallel_children", 1),
                              ("truth_sha256", "x"), ("resources", dict(sha256="q")),
                              ("provider_retry", dict(max_retries=2, base_delay_ms=2000)),
                              ("provider_retry", None)):
@@ -126,6 +128,45 @@ class VersionTests(unittest.TestCase):
                 pairs, summary, _ = self.export(1)
                 self.assertEqual({p["state"] for p in pairs}, {"environment_mismatch"})
                 self.assertIsNone(summary["models"]["model"]["e0_reward"])
+
+    def test_pool_across_hosts_with_unequal_replicates(self):
+        extra = shutil.copytree(self.base / "e1", self.base / "extra")
+        self.solutions["e1"] = {"exA": [(64, 12)], "exB": [(64, 5)]}
+        self.write(e0=dict(host="other"), e1=dict(host="new", cpu_model="new cpu"))
+        pairs, summary, _ = self.export(0, extra_e1=[extra])
+        a, b = pairs
+        self.assertEqual(a["e0_host"], "other")
+        self.assertEqual([(r["host"], r["cpu_model"]) for r in a["e1_runs"]], [("new", "new cpu"), ("h", "cpu")])
+        self.assertEqual(a["points"][0]["e1_ands"], 10)
+        self.assertAlmostEqual(a["e1_reward"], (10 / 23 + 10 / 19) / 2)
+        self.assertEqual(b["points"][0]["e1_ands"], 5)
+        self.assertEqual(b["e1_reward"], 0.25)
+        m = summary["models"]["model"]
+        self.assertEqual(m["e1_target_rate"], 0.75)
+        self.assertEqual((m["e0_total_sum"], m["e1_total_sum"]), (200, 400))
+        with self.assertRaisesRegex(ValueError, "duplicate batch"):
+            self.export(extra_e1=[extra, extra])
+        path = extra / "batch.json"
+        dump(path, dict(read(path), environment={"prompt": "changed"}))
+        with self.assertRaisesRegex(ValueError, "different environments"):
+            self.export(extra_e1=[extra])
+
+    def test_pooled_infra_excluded_and_mismatched_settings_rejected(self):
+        extra = shutil.copytree(self.base / "e0", self.base / "extra")
+        self.write(e0=dict(host="other"), e0_usage=dict(state="invalid", error="infra"))
+        pairs, summary, _ = self.export(1, extra_e0=[extra])
+        self.assertEqual(pairs[0]["e0_runs"][0]["error"], "infra")
+        m = summary["models"]["model"]
+        self.assertEqual((m["paired"], m["e0_excluded"], m["e0_total_sum"]), (2, 2, 200))
+        self.write(e0=dict(host="other", timeout=11))
+        pairs, _, _ = self.export(1, extra_e0=[extra])
+        self.assertEqual(pairs[0]["mismatch"], ["timeout"])
+
+    def test_run_host_and_cpu_must_be_recorded(self):
+        for field in ("host", "cpu_model"):
+            self.write(e1={field: None})
+            with self.assertRaisesRegex(ValueError, field):
+                self.export()
 
     def test_version_must_match_config(self):
         self.write(e1=dict(version="e0"))

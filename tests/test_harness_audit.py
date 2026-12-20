@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from bench import resources, run
 from bench.verify import verify
-from harness import audit, timing
+from harness import audit, smoke, timing
 from harness.common import ROOT, dump, public_text, read, render_prompt, task_statement
 
 
@@ -84,6 +84,23 @@ class AuditTests(unittest.TestCase):
                            artifacts={**public, **event["artifacts"]})
 
         self.record.update(timing.summarize(folder, self.record, "pi"))
+
+    def test_first_run_checks_infrastructure_without_grading_the_solver(self):
+        batch = read(self.out / "batch.json")
+        batch["smoke"] = dict(first={"fixture": self.folder.name})
+        batch["models"]["fixture"].update(billing="api", api=dict(expected_org="personal"))
+        self.record.update(billing=dict(requested="api", effective="api", organization="personal"),
+                           snapshot_ok=True, stop_class="timeout", calls=[])
+        self.record["cgroup"]["memory.events"] = self.record["memory_events"] = dict(max=3, oom=1, oom_kill=1)
+        dump(self.folder / "run.json", self.record)
+        self.assertEqual(smoke.check_run(self.out, batch, "fixture"), "api")
+        for field, bad in (("billing", dict(self.record["billing"], organization="other")),
+                           ("infrastructure_errors", ["docker exec failed"]), ("snapshot_ok", False),
+                           ("cgroup", {**self.record["cgroup"], "pids.events": {"max": 1}}),
+                           ("cgroup_start", {**self.record["cgroup_start"], "memory.max": "1"})):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                dump(self.folder / "run.json", {**self.record, field: bad})
+                smoke.check_run(self.out, batch, "fixture")
 
     def test_rejects_altered_timing(self):
         self.record["timing"]["tool_total_seconds"] += 1

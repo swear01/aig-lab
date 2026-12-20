@@ -1,4 +1,4 @@
-"""Evidence required before the scheduler can progress beyond smoke."""
+"""Offline preflight and archived smoke checks."""
 
 import json
 from pathlib import Path
@@ -12,7 +12,7 @@ from harness.common import ROOT, load_config
 
 
 class PreflightTests(unittest.TestCase):
-    def test_smoke_needs_model_and_working_tool(self):
+    def test_legacy_smoke_needs_model_and_working_tool(self):
         evidence = dict(served=["fixture"], snapshot_ok=True, outcomes={"run_python/executed": 1})
         audit.smoke_evidence(evidence)
         for incomplete in ({"served": []}, {"snapshot_ok": False},

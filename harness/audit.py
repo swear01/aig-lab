@@ -189,9 +189,8 @@ def replay(folder, record, truth):
                 best_seconds=best["end"] - record["start"])
 
 
-def audit_run(folder, batch, case, truth, alias):
+def check_infrastructure(folder, batch, record, alias):
     model = batch["models"][alias]
-    record = read(folder / "run.json")
     check(record["infrastructure_errors"] == [], f"infra errors: {record['infrastructure_errors']}")
     check(not (folder / "infra_error").exists(), "infrastructure failure marker")
     check(record["stop_class"] in {"auto", "timeout"}, "harness failure")
@@ -218,6 +217,23 @@ def audit_run(folder, batch, case, truth, alias):
         slots.validate_cgroup(record[key], profile, limits["cpuset"])
     check(record["memory_events"] == slots.memory_events(record["cgroup_start"], record["cgroup"]),
           "memory events differ from cgroup measurements")
+    if "smoke" in batch:
+        billing = record["billing"]
+        check(billing["requested"] == model.get("billing"), "billing policy mismatch")
+        if billing["effective"] == "api":
+            check(model.get("billing") == "api" and billing["organization"] == model["api"]["expected_org"],
+                  "wrong billing organization")
+        else:
+            check(billing["effective"] == "subscription" and
+                  (model.get("billing") != "api" or billing.get("fallback")), "unexpected billing fallback")
+        check(record["snapshot_ok"], "missing workspace snapshot")
+
+
+def audit_run(folder, batch, case, truth, alias):
+    model = batch["models"][alias]
+    record = read(folder / "run.json")
+    check_infrastructure(folder, batch, record, alias)
+    gpu = record["gpu_sampling"]
     check(case["id"] == record["case_name"] and case["case"] == record["case"], "wrong task")
     check(case["case"]["depth"] == batch["depth"], "wrong depth target")
     check(run.digest(truth) == record["truth_sha256"] == case["truth_sha256"], "truth mismatch")

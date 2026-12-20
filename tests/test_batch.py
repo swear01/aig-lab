@@ -6,14 +6,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness import batch, driver
-from harness.common import dump, ROOT, host_config, load_config, read
+from harness import batch, driver, smoke
+from harness.common import dump, ROOT, host_config, label, load_config, read
 
 
 class BatchTest(unittest.TestCase):
     def setUp(self):
         self.config = ROOT / "configs/batches/e0-dev.json"
         self.cfg, self.profile = load_config(self.config)
+        self.cfg["smoke"] = dict(first={})
         self.raw = read(self.config)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -59,19 +60,76 @@ class BatchTest(unittest.TestCase):
                     self.raw_config(self.raw), self.assertRaises(ValueError):
                 load_config(self.config)
 
-    def test_smoke_required(self):
-        with self.assertRaises(FileNotFoundError):
-            batch.require_smoke(self.root, self.root, self.config, self.cfg, self.root)
+    def test_only_latest_intact_matching_first_wave_is_reused(self):
+        cfg = dict(self.cfg, host="one", harness_commit="abc", identity={"config_digest": "image"},
+                   config="batch", billing={k: dict(effective="api") for k in self.cfg["models"]},
+                   source={"batch": "hash", self.cfg["resources"]: "profile", "configs/billing.json": "prices"})
+        prior, current = self.root / "prior", self.root / "current"
+        prior.mkdir()
+        cfg["smoke"] = smoke.plan(prior, cfg)
+        dump(prior / "batch.json", cfg)
+        for name in cfg["smoke"]["first"].values():
+            (prior / name).mkdir()
+            dump(prior / name / "run.json", {"status": "auto"})
+        self.assertIsNone(smoke.plan(current, cfg)["covered_by"])
+        smoke.publish(prior, cfg, cfg["smoke"]["identity"]["effective"])
+        plan = smoke.plan(current, cfg)
+        self.assertEqual(plan["first"], {})
+        self.assertEqual(plan["covered_by"]["batch"], "prior")
+        for change in (dict(host="two"), dict(harness_commit="new"), dict(identity={"config_digest": "new"}),
+                       dict(billing={k: dict(effective="subscription") for k in cfg["models"]}),
+                       *(dict(source={**cfg["source"], k: "new"}) for k in cfg["source"])):
+            with self.subTest(change=change):
+                self.assertIsNone(smoke.plan(current, dict(cfg, **change))["covered_by"])
+        (prior / name / "run.json").write_text("{}")
+        self.assertIsNone(smoke.plan(current, cfg)["covered_by"])
 
-    def test_old_smoke_without_gpu_query_key_is_rejected(self):
-        old = {k: v for k, v in self.cfg.items() if k != "order"}
-        old.update(mode="smoke", order=[self.cfg["smoke_case"]], source="x", reference_areas={"sha256": "x"})
-        del old["gpu_query_seconds"]
-        refs = self.root / "refs.json"
-        refs.write_text("{}")
-        with patch("harness.batch.read", return_value=old), patch("harness.batch.fingerprint", return_value="x"), \
-                patch("harness.batch.run.digest", return_value="x"), self.assertRaisesRegex(ValueError, "smoke does not cover"):
-            batch.require_smoke(self.root, self.root, self.config, self.cfg, refs)
+    def test_inline_checks_do_not_block_refill(self):
+        cfg = dict(self.cfg, cpusets=self.cfg["machines"][0]["cpusets"])
+        cfg["smoke"] = dict(first={k: label(cfg, k, cfg["order"][0]) for k in cfg["models"]})
+        slots = len(cfg["cpusets"])
+        slow = Future()
+        with patch("harness.batch.ProcessPoolExecutor") as factory, patch("builtins.print"), \
+                patch.object(smoke, "check_run", return_value="api") as check, patch.object(smoke, "publish") as publish:
+            pool = factory.return_value.__enter__.return_value
+
+            def submit(*args):
+                if pool.submit.call_count == 1:
+                    return slow
+                if pool.submit.call_count == slots + 1:
+                    self.assertEqual(check.call_count, 1)
+                    publish.assert_not_called()
+                    slow.set_result("timeout")
+                result = Future()
+                result.set_result("auto")
+                return result
+
+            pool.submit.side_effect = submit
+            batch.dispatch(self.root, cfg, self.root)
+            self.assertEqual(check.call_count, len(cfg["models"]))
+            publish.assert_called_once()
+        self.assertEqual(len(read(self.root / "progress.json")["done"]), len(cfg["order"]) * len(cfg["models"]))
+
+    def test_first_wave_check_failure_halts_all_slots(self):
+        cfg = dict(self.cfg, cpusets=self.cfg["machines"][0]["cpusets"])
+        cfg["smoke"] = dict(first={k: label(cfg, k, cfg["order"][0]) for k in cfg["models"]})
+        with patch("harness.batch.ProcessPoolExecutor") as factory, patch("builtins.print"), \
+                patch.object(smoke, "check_run", side_effect=ValueError("pids limit")), \
+                patch.object(smoke, "publish") as publish:
+            pool = factory.return_value.__enter__.return_value
+            futures = [Future() for slot in cfg["cpusets"]]
+            for future in futures:
+                future.set_result("auto")
+            pool.submit.side_effect = futures
+            with self.assertRaisesRegex(RuntimeError, "halted"):
+                batch.dispatch(self.root, cfg, self.root)
+            publish.assert_not_called()
+        progress = read(self.root / "progress.json")
+        self.assertTrue(progress["halted"])
+        self.assertEqual(len(progress["done"]), len(cfg["cpusets"]))
+        for name in cfg["smoke"]["first"].values():
+            self.assertEqual(progress["done"][name], "infrastructure_error")
+            self.assertIn("pids limit", (self.root / name / "infra_error").read_text())
 
     def test_slow_sampler_shutdown_does_not_spend_archive_budget(self):
         clock = [100.0]

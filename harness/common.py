@@ -126,7 +126,7 @@ def load_config(path):
     if path.resolve().parent != ROOT / "configs/batches":
         raise ValueError("expected a repository batch config")
     cfg = read(path)
-    required = {"models", "order", "smoke_case", "duration", "archive_seconds", "children",
+    required = {"models", "order", "duration", "archive_seconds", "children",
                 "depth", "preflight_seconds", "stop", "token_policy", "version", "task", "resources",
                 "machines", "sample_seconds", "gpu_query_seconds", "gpu", "provider_retry"}
     if not isinstance(cfg, dict):
@@ -184,8 +184,8 @@ def load_config(path):
                 raise ValueError("invalid run label")
     order = cfg["order"]
     if (not isinstance(order, list) or not all(isinstance(c, str) and re.fullmatch(r"\w+", c) for c in order)
-            or len(set(order)) != len(order) or cfg["smoke_case"] not in order):
-        raise ValueError("invalid case order or smoke case")
+            or not order or len(set(order)) != len(order)):
+        raise ValueError("invalid case order")
     name = cfg["resources"]
     if name != "configs/resources/e0-gpu.json" or cfg["gpu"] != "shared":
         raise ValueError("shared GPU runs require the E0 GPU profile")
@@ -202,7 +202,7 @@ def load_config(path):
 
 def fingerprint(config, cfg):
     version = ROOT / VERSIONS / cfg["version"]
-    paths = [config.resolve(), ROOT / cfg["resources"], ROOT / TASK,
+    paths = [config.resolve(), ROOT / cfg["resources"], ROOT / TASK, ROOT / "configs/billing.json",
              version / "environment.json", version / "image.json"]
     for folder in ("bench", "harness"):
         paths.extend(p for p in (ROOT / folder).rglob("*") if p.suffix in (".py", ".ts") and p.is_file())

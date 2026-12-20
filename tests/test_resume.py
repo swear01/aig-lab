@@ -18,7 +18,7 @@ class ResumeTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.batch = dict(models={"m": dict(model="dummy", effort="test")}, order=["a", "b", "c", "d"],
+        self.batch = dict(smoke=dict(first={}), models={"m": dict(model="dummy", effort="test")}, order=["a", "b", "c", "d"],
                           cpusets=["0"], version="e0", argv=["x"], gpu_status=self.gpu(1), harness_commit="c1",
                           cases_sha256=run.digest(b"cases\n"))
         dump(self.root / "batch.json", self.batch)
@@ -55,7 +55,7 @@ class ResumeTest(unittest.TestCase):
         config = ROOT / "configs/batches/e0-dev.json"
         cfg, profile = load_config(config)
         case, depth = "taskID", cfg["depth"]
-        cfg.update(order=[case], cpusets=["0"])
+        cfg.update(order=[case], cpusets=["0"], host="test")
         base = self.root / "live"
         task = base / "inputs/cases" / case
         task.mkdir(parents=True)
@@ -69,7 +69,7 @@ class ResumeTest(unittest.TestCase):
         (base / "inputs/cases.jsonl").write_text(json.dumps(record) + "\n")
         dump(base / "refs.json", dict(rule="r", source="s", references={case: {str(depth): 0}}))
         dump(base / "manifest.json", dict(id=cfg["image"]["daemon_ids"][0]))
-        args = SimpleNamespace(out=base / "out", smoke=False, config=config, inputs=base / "inputs",
+        args = SimpleNamespace(out=base / "out", config=config, inputs=base / "inputs",
                                truth_dir=base, references=base / "refs.json", manifest=base / "manifest.json")
         args.out.mkdir()
         image = dict(daemon_id=cfg["image"]["daemon_ids"][0])
@@ -257,8 +257,8 @@ class ResumeTest(unittest.TestCase):
             with slots.batch_lock(self.root, "workers"):
                 pass
 
-    def test_resume_needs_smoke(self):
-        for mode in ([], ["--smoke"]):
+    def test_standalone_smoke_flags_removed(self):
+        for mode in (["--after-smoke", "s"], ["--smoke"]):
             argv = ["batch", "--config", "c", "--inputs", "i", "--manifest", "m", "--truth-dir", "t",
                     "--references", "r", "--resume", str(self.root), *mode]
             with self.subTest(mode=mode), patch("sys.argv", argv), patch("sys.stderr"), \

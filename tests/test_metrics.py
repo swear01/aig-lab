@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
 import signal
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
 from harness import metrics
+from harness.common import dump
 
 
 def sample(count, memory, utilization):
@@ -69,6 +71,24 @@ class MetricsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "GPU unavailable"):
             with metrics.monitor({}, {"gpus": ["1"]}, "0", 60, 30):
                 self.fail("started despite missing GPU")
+
+    @patch("harness.metrics.slots.gpu_status")
+    def test_dispatch_halt_blocks_new_and_interrupts_active_runs(self, query):
+        query.return_value = sample(1, 800, 45)
+        with tempfile.TemporaryDirectory() as tmp:
+            progress = Path(tmp) / "progress.json"
+            dump(progress, {"halted": False})
+            report = {}
+            with self.assertRaisesRegex(RuntimeError, "batch halted"):
+                with metrics.monitor(report, {"gpus": ["0"]}, "0", .02, 1, progress):
+                    dump(progress, {"halted": True})
+                    # Like the adapter, catch the signal and return after cleanup.
+                    with self.assertRaisesRegex(RuntimeError, "batch halted"):
+                        threading.Event().wait(5)
+            self.assertNotIn("error", report["gpu_sampling"])
+            with self.assertRaisesRegex(RuntimeError, "batch halted"):
+                with metrics.monitor({}, {"gpus": ["0"]}, "0", 60, 1, progress):
+                    self.fail("started despite dispatcher halt")
 
     @patch("harness.metrics.slots.gpu_status")
     def test_sampling_failure_interrupts_blocked_driver(self, query):
