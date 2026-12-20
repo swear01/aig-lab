@@ -21,9 +21,10 @@ class FlashCapacityTest(unittest.TestCase):
         del shared["scheduling"]
         self.assertEqual(shared, original)
         pilot, _ = load_config(self.pilot)
-        self.assertEqual(pilot["scheduling"], self.policy)
+        self.assertEqual(self.policy["agents_per_slot"], 2)
+        self.assertEqual(pilot["scheduling"], dict(self.policy, agents_per_slot=3))
         self.assertEqual(pilot["machines"][0]["cpusets"], self.cfg["cpusets"][:1])
-        self.assertEqual(pilot["order"], original["order"][:self.policy["agents_per_slot"]])
+        self.assertEqual(pilot["order"], original["order"][:pilot["scheduling"]["agents_per_slot"]])
         self.assertIn("configs/batches/e3-explore-flash.json", fingerprint(self.pilot, pilot))
         self.assertNotIn("scheduling", load_config(self.folder / "e3-explore.json")[0])
 
@@ -53,10 +54,11 @@ class FlashCapacityTest(unittest.TestCase):
     def test_admission_caps_by_memory_and_compute_slots(self):
         with patch.object(flash_capacity, "available_mib", return_value=123 * 1024):
             decision = flash_capacity.admission(self.cfg, self.profile)
-            self.assertEqual((decision["requested_agents"], decision["agents"]), (12, 6))
+            self.assertEqual((decision["requested_agents"], decision["agents"]), (8, 6))
             self.assertEqual(decision["available_mib"], 123 * 1024)
             self.assertEqual(decision["memory_mib"], self.profile["memory_mib"])
-            pilot = dict(self.cfg, cpusets=self.cfg["cpusets"][:1])
+            pilot, _ = load_config(self.pilot)
+            pilot["cpusets"] = pilot["machines"][0]["cpusets"]
             self.assertEqual(flash_capacity.admission(pilot, self.profile)["agents"], 3)
 
     def test_live_guard_rechecks_headroom_for_replacement(self):

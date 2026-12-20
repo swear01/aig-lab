@@ -61,7 +61,7 @@
   ],
   "scheduling": {
     "mode": "shared_compute",
-    "agents_per_slot": 3,
+    "agents_per_slot": 2,
     "idle_cpuset": "16",
     "idle_cpus": 0.1,
     "host_reserve_mib": 16384,
