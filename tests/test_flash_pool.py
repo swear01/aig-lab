@@ -65,13 +65,24 @@ class FlashPoolTests(unittest.TestCase):
             with self.pool("0-3"):
                 pass
 
-    def test_queue_failure_closes_clients_and_propagates(self):
+    def test_unexpected_waiter_data_does_not_break_the_pool(self):
+        with self.pool("0-3") as path:
+            holder = self.connect(path)
+            self.assertEqual(holder.recv(64), b"0-3")
+            malformed = self.connect(path)
+            waiting = self.connect(path)
+            malformed.sendall(b"x")
+            self.assertEqual(malformed.recv(64), b"")
+            holder.close()
+            self.assertEqual(waiting.recv(64), b"0-3")
+
+    def test_bad_active_client_disconnects_all_and_propagates(self):
         with self.assertRaisesRegex(RuntimeError, "unexpected data"):
             with self.pool("0-3") as path:
                 holder = self.connect(path)
                 self.assertEqual(holder.recv(64), b"0-3")
                 waiting = self.connect(path)
-                waiting.sendall(b"x")
+                holder.sendall(b"x")
                 self.assertEqual(holder.recv(64), b"")
                 self.assertEqual(waiting.recv(64), b"")
         with self.pool("0-3"):

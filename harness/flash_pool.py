@@ -35,7 +35,9 @@ def _serve(listener, stop, cpusets):
                         selector.register(client, selectors.EVENT_READ)
                     else:
                         try:
-                            if client.recv(1):
+                            # Drop malformed waiters like cancellations. An active sender may still
+                            # own busy cores, so fail the pool and disconnect everyone in finally.
+                            if client.recv(1) and client in active:
                                 raise RuntimeError("unexpected data on Flash lease socket")
                         except ConnectionResetError:
                             pass
