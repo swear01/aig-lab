@@ -4,7 +4,7 @@ from pathlib import Path
 
 from bench import run
 from harness import audit
-from harness.common import dump, label, read
+from harness.common import assignments, dump, label, read
 
 
 def index(root, host):
@@ -19,7 +19,12 @@ def plan(root, batch):
                     effective={k: v["effective"] for k, v in batch["billing"].items()})
     if not batch["order"]:
         raise ValueError("no cases assigned to this host")
-    first = {k: label(batch, k, batch["order"][0]) for k in batch["models"]}
+    first = {}
+    for name, (alias, _) in assignments(batch).items():
+        first.setdefault(alias, name)
+    if not first:
+        raise ValueError("no remaining runs on this host")
+    identity["effective"] = {k: identity["effective"][k] for k in first}
     try:
         last = read(index(root, identity["host"]))
         prior = last["batch"]
@@ -44,7 +49,7 @@ def check_run(root, batch, alias):
     folder = root / batch["smoke"]["first"][alias]
     record = read(folder / "run.json")
     audit.check_infrastructure(folder, batch, record, alias)
-    audit.check(record["case_name"] == batch["order"][0], "wrong first case")
+    audit.check(label(batch, alias, record["case_name"]) == folder.name, "wrong first case")
     return record["billing"]["effective"]
 
 

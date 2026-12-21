@@ -28,7 +28,7 @@ from statistics import mean
 from bench import run as bench_run
 from harness.audit import csv_value
 from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, task_statement
-from harness.compare import scheduling_mode, select_slots
+from harness.compare import cpu_memory, scheduling_mode, select_slots
 
 TIE = 1e-9
 SAME = ("effort", "mode", "scheduling_mode", "profile", "task_sha256", "truth", "timeout", "children",
@@ -102,6 +102,7 @@ def arm(root, config):
         if ((run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"])
                 or run.get("slot_type") != row.get("slot_type")):
             raise ValueError(f"usage and run disagree: {label}")
+        cpu_memory(batch, row, run)
         if run["versions"]["image_id"] != image:
             raise ValueError(f"{label} ran another image than its batch")
         timing = row.get("timing") if isinstance(row.get("timing"), dict) else {}
@@ -150,6 +151,10 @@ def pool(roots, config, slot_type=None):
         commits[name] = data["commit"] or "unknown"
         for key, row in select_slots(batch, data["rows"], slot_type).items():
             rows.setdefault(key, []).append(dict(row, harness_commit=commits[name]))
+    profiles = {(r["profile"], r.get("memory_mib")) for group in rows.values() for r in group
+                if r["state"] == "verified" and r.get("slot_type")}
+    if len(profiles) > 1:
+        raise ValueError("cannot pool different CPU resource profiles")
     return dict(first, rows=rows, commit=", ".join(dict.fromkeys(commits.values())),
                 names=", ".join(f"{host}/{bid}" for host, bid in commits))
 
@@ -172,7 +177,7 @@ def compare(case, model, record, a, b, depth):
         fields = ("batch", "harness_commit", "host", "cpu_model", "label", "effort", "state", "stop", "passed",
                   "scheduling_mode", "token_status", "seconds", "total", "reasoning", "model_wait", "error")
         if any(row.get("slot_type") for row in rows):
-            fields += ("slot_type",)
+            fields += ("slot_type", "memory_mib")
         runs = [{k: row.get(k) for k in (*fields, "complete", "solutions")} for row in rows]
         pair[f"{prefix}_runs"] = runs
         if len(rows) == 1:
@@ -184,8 +189,9 @@ def compare(case, model, record, a, b, depth):
         return pair
     runs = groups["e0"] + groups["e1"]
     mismatch = [k for k in SAME if runs[0].get(k) is None or any(r.get(k) != runs[0][k] for r in runs)]
-    if any(r.get("slot_type") != runs[0].get("slot_type") for r in runs):
-        mismatch.append("slot_type")
+    for key in ("slot_type", "memory_mib"):
+        if any(r.get(key) != runs[0].get(key) for r in runs):
+            mismatch.append(key)
     if mismatch or runs[0]["mode"] not in ("cpu", "gpu"):
         pair.update(state="environment_mismatch", mismatch=mismatch or ["mode"])
         return pair
@@ -244,6 +250,10 @@ def summarize(pairs):
              for r in p[side] if r["state"] == "verified"}
     if len(slots) > 1:
         raise ValueError("cannot summarize different CPU slot types together")
+    limits = {r.get("memory_mib") for p in pairs if p["state"] == "paired" for side in ("e0_runs", "e1_runs")
+              for r in p[side] if r["state"] == "verified"}
+    if len(limits) > 1:
+        raise ValueError("cannot summarize different CPU memory limits together")
     models = {}
     for model in dict.fromkeys(p["model"] for p in pairs):
         rows = [p for p in pairs if p["model"] == model]
@@ -286,6 +296,8 @@ def summarize(pairs):
     summary = dict(models=models, overall=overall, cost=COST, tie_tolerance=TIE)
     if slots and None not in slots:
         summary["slot_type"] = slots.pop()
+        if limits and None not in limits:
+            summary["memory_mib"] = limits.pop()
     return summary
 
 
@@ -298,6 +310,8 @@ def report(summary, e0, e1):
         return f"不可用（{missing} 組不完整）" if missing else show(m[f"{name}_{field}_sum"])
 
     slot = f"（CPU {summary['slot_type']} 核）" if "slot_type" in summary else ""
+    if "memory_mib" in summary:
+        slot += f"（每槽 {summary['memory_mib']} MiB）"
     lines = ["# E0 對 E1 比較" + slot, "",
              f"E0 {e0['names']}（{e0['batch']['config']}），E1 {e1['names']}（{e1['batch']['config']}）。"
              f"成本：{COST}。", "",

@@ -21,6 +21,17 @@
 
 僅登錄的 CPU 主機可採用[三槽設定](../configs/batches/e3-cpu-mixed.json)。先登入個人 Pi 與 Claude 訂閱，將 `$HOME/.local/bin` 放在 PATH 前端。依下節程序設定輸入和主機，以 `taskset -c 0-3 /usr/bin/python3 -m harness.batch` 啟動，模型容器由 Docker 另行綁核。[備份時段](../docs/environment.md#混合核心-cpu-專組)前停止派題，退出碼 75。時段過後，若尚未建立批次，重試原命令。若 `progress.json` 記有 `backup_pause`，改用 `--resume`，完成後才稽核。執行 `harness.compare` 或 `harness.versions` 時須指定 `--slot-type P` 或 `--slot-type E`。
 
+[超額配置](../configs/batches/e3-cpu-overcommit.json)沿用相同的綁核及登入方式。記憶體不足且已排空時退出碼為 75，若已有 `memory_pause` 則用 `--resume`。記憶體恢復後再開，未建立輸出目錄時重試原命令。
+
+從原三槽設定切換時，先停止派新題，等待所有已啟動組與工作程序結束。若舊段還有基礎設施失敗或未完整寫入的組，須先在原版續跑並重新排空。保留舊工作樹及輸出。用新工作樹執行以下命令，結果存於舊目錄下的 `segment-audit/`。舊段完成清單以實際 run 紀錄為準。
+
+```bash
+taskset -c 0-3 /usr/bin/python3 -m harness.cpu_segment --out "$OLD_BATCH" \
+  --truth-dir "$TRUTH_DIR" --pinned-root "$OLD_TREE"
+```
+
+新上限另指定新輸出目錄，開批及後續續跑都加 `--continue-from "$OLD_BATCH"`。核對原批次及每個已完成組的雜湊。兩段的標籤應互斥，聯集須涵蓋完整題單。部分稽核與新段的用量、達標率分開統計。
+
 ## 版本與模型
 
 每批從最新已合併的 main 固定 commit，選用當時最新凍結版的設定（如 [e3-explore.json](../configs/batches/e3-explore.json)）。外圈開發期間照常派題。各機在下一批切換到新凍結版，保留舊版紀錄作比較。環境文字與映像由 `configs/versions/<版本>/` 提供，共用任務敘述在 `configs/task.json`。

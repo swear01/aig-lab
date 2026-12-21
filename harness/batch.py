@@ -9,7 +9,7 @@ from pathlib import Path
 
 from bench import resources, run
 from harness import audit, codex_quota, cpu_host, driver, flash_capacity, flash_pool, preflight, resume, slots, smoke
-from harness.common import ROOT, dump, host_config, label, load_config
+from harness.common import ROOT, assignments, dump, host_config, label, load_config
 
 
 def dispatch(root, batch, truth_dir, completed=()):
@@ -27,8 +27,9 @@ def dispatch(root, batch, truth_dir, completed=()):
 
 def schedule(root, batch, truth_dir, completed, agents, endpoint):
     done = dict(completed)
-    pending = deque((k, case) for case in batch["order"] for k in batch["models"]
-                    if label(batch, k, case) not in done)
+    work = assignments(batch)
+    pending = deque(pair for name, pair in work.items() if name not in done)
+    guard = batch.get("host_guard", {})
     free = deque(agents)
     active = {}
     halted = False
@@ -64,6 +65,11 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
                 if "subscription_stop_percent" in batch and not codex_quota.record(root, batch):
                     record(awaiting_quota_review=True)
                     return "quota_review"
+                if "overcommit" in guard and not cpu_host.admit(guard):
+                    if active:
+                        break
+                    record(memory_pause=True)
+                    return "memory_pause"
                 key, case = pending.popleft()
                 cpuset = free.popleft()
                 args = (root, key, case, cpuset, truth_dir)
@@ -75,6 +81,11 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
                 free.append(cpuset)
                 try:
                     status = future.result()
+                    if (status == "infrastructure_error" and "overcommit" in guard
+                            and resume.retry_pressure(root, batch, name, done)):
+                        pending.appendleft(work[name])
+                        print(name, "memory pressure: set aside and requeued", flush=True)
+                        continue
                     if name in first and status in ("auto", "timeout"):
                         alias = first[name]
                         checked[alias] = smoke.check_run(root, batch, alias)
@@ -105,6 +116,7 @@ def main():
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--inputs", required=True, type=Path, help="reviewed cases.jsonl and cases/ parent")
     parser.add_argument("--manifest", required=True, type=Path, help="tool image manifest")
+    parser.add_argument("--continue-from", type=Path, help="drained CPU batch at the previous memory limit")
     parser.add_argument("--truth-dir", required=True, type=Path)
     parser.add_argument("--references", required=True, type=Path,
                         help="private reference areas from harness.refs")
@@ -123,6 +135,11 @@ def main():
     cfg, profile = load_config(args.config)
     preflight.check_interpreter(cfg)
     cfg = host_config(cfg)
+    if args.continue_from:
+        args.continue_from = args.continue_from.resolve()
+        if ("overcommit" not in cfg.get("host_guard", {}) or args.continue_from.parent != args.out.parent
+                or args.continue_from == args.out):
+            parser.error("expected another private CPU batch for --continue-from")
     if args.out != Path(cfg["root"].replace("<batch>", args.out.name)):
         parser.error("output path disagrees with machine configuration")
     if "cpu_layout" in cfg:
@@ -132,7 +149,13 @@ def main():
         if cpu_host.quiet(cfg):
             print("Backup window. Retry later.")
             return os.EX_TEMPFAIL
-        cpu_host.memory(cfg["host_guard"], cfg["host_guard"]["pool_mib"])
+        guard = cfg["host_guard"]
+        if "overcommit" in guard:
+            if not cpu_host.admit(guard):
+                print("CPU host below admission threshold. Retry later.")
+                return os.EX_TEMPFAIL
+        else:
+            cpu_host.memory(guard, guard["pool_mib"])
     else:
         slots.check_topology(profile, cfg["cpusets"])
     if not args.resume:
@@ -148,6 +171,9 @@ def main():
             result = dispatch(args.out, batch, args.truth_dir, done)
         else:
             result = dispatch(args.out, preflight.prepare(args, cfg, profile), args.truth_dir)
+        if result == "memory_pause":
+            print("CPU host below admission threshold. Resume after memory recovers.")
+            return os.EX_TEMPFAIL
         if result == "backup_pause":
             print("Drained for backup. Resume after the maintenance window.")
             return os.EX_TEMPFAIL

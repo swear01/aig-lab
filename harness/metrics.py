@@ -65,7 +65,7 @@ def sample_gpu(stats, devices):
 
 
 @contextmanager
-def monitor(report, profile, cpuset, interval, query_seconds, progress=None):
+def monitor(report, profile, cpuset, interval, query_seconds, progress=None, pressure=None):
     """Run in a driver's main thread, between its starting and ending cgroup reads."""
     if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
         raise ValueError("sampling interval must be finite and positive")
@@ -77,7 +77,9 @@ def monitor(report, profile, cpuset, interval, query_seconds, progress=None):
         raise ValueError("GPU query timeout must be finite and positive")
 
     def check_dispatch():
-        if cpu_only and "host_guard" in report:
+        if pressure:
+            pressure(report)
+        elif cpu_only and "host_guard" in report:
             free = cpu_host.memory(report["host_guard"], 0)
             report["host_min_available_mib"] = min(report["host_min_available_mib"], free)
         if progress is not None and read(progress)["halted"]:

@@ -201,6 +201,9 @@ def freeze(args, cfg, work):
     batch["identity"] = identity.verify_image(docker, cfg["image"])
     if not set(manifest_ids(batch["tool_manifest"])) <= set(cfg["image"]["daemon_ids"]):
         raise ValueError("tool manifest image mismatch")
+    if getattr(args, "continue_from", None):
+        from harness import cpu_rollover
+        batch["predecessor"] = cpu_rollover.freeze(args.continue_from, batch)
     return batch, records
 
 
