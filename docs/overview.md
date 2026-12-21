@@ -1,5 +1,7 @@
 # Overview
 
+**2026-12-22｜[E3 已停止派題](./e3-results.md)。[Astra Medium](./plan.md) 尚未開跑。未經使用者明確通知，不得啟動模型、續派或補跑。**
+
 ## What This Is
 Can an LLM improve its own problem-solving environment? The Astra study compares frozen environments on unseen function families under a fixed solving budget. The existing E series compares researcher-assisted versions. See the [proposal](./proposal.md).
 

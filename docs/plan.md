@@ -1,6 +1,14 @@
 # Plan
 
-## In Progress
+## Current decision · 2026-12-22
+
+E3 dispatch is closed. Keep the drain markers and incomplete work intact. See [audited results](e3-results.md). Do not resume, backfill or start a model run until explicitly authorized.
+
+The next study uses GPT-6.3 Astra Medium throughout, with a fixed minimal harness and separate development and sealed evaluation. The [proposal](proposal.md), [protocol](protocol.md), [environment](environment.md) and [runbook](astra-run.md) govern the study. Previously discussed budgets are planning bounds only.
+
+## Historical E-series operations
+
+The following notes describe prior decisions. They do not authorize dispatch.
 - Each version (E0, E1, E2, …) owns its image and all environment text in `configs/versions/<version>/`. After current batches drain, idle slots join [shared rounds](./protocol.md#共用輪次). Ordinary rounds each pin one merged commit and version across all participating hosts. Activate a newly frozen version for the next round as soon as all work in the current round has been issued. Keep machines busy during outer-loop development and PR review.
 - Pool complete rounds across hosts within a version, resource profile, slot type and scheduling mode. Compare the same task and model under the same yardstick, using existing results for earlier versions. Leave missing comparisons unpaired without rerunning old versions. Keep each run's host and CPU model (Core i9-13900K or i9-14900K) for later checks of host effects.
 - Reuse the last passing smoke on a host only when the commit, image digests, batch configuration and host match. Otherwise check each model's first run in the actual batch. Fill the configured capacity and count those runs normally. See [execution checks](./environment.md#執行與驗收).
@@ -15,7 +23,7 @@
 - Schedule DeepSeek Flash on its own track in free slots using the latest frozen version. Flash may fall behind; sonnet and luna never wait for it. [Issue #10](https://github.com/swear01/aig-lab/issues/10) is closed: the stalled root-directory glob was the model's own call and used its own time budget, so there is no per-call tool time limit.
 - Findings so far: Luna stays with truth-table graphs and local optimizers, stops at the first valid graph or on marginal gains, and leaves depth slack unused, while Opus writes word-level designs 5–30x smaller. This is a research result about the environment's gaps (see the wiki batch log). On ex294 both models beat the contest reference by about 12x (checked equivalent). No model rebuilt a supplied tool in E0 development batch 2 or exploration round 4.
 
-## Next Up
+## Historical E-series development notes
 1. Use `harness.versions` to compare the latest frozen version with the previous version and E0 as results arrive.
 2. E2, frozen when E3 merged ([e2-explore.json](../configs/batches/e2-explore.json)):
    - First priority: keep the build trees of ABC, Yosys and aig in the image so that a one-file change rebuilds in seconds, and document the sources, the copy step, the rebuild time and a worked example. Exploration rounds count rebuild attempts per model.

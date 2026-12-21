@@ -1,7 +1,10 @@
 # AIG Lab
 
+**2026-12-22｜[E3 已停止派題](./docs/e3-results.md)。[Astra Medium](./docs/plan.md) 尚未開跑。未經使用者明確通知，不得啟動模型、續派或補跑。**
+
 研究 LLM 能否自主改進求解環境，讓同一模型在固定預算下，為未見函數合成更小且符合深度限制的等價 AIG。新 Astra 研究線由模型改進環境、研究者固定驗收與實驗框架。既有 E 系列保留原本的版本對照。
 
+- [Astra 新題流與執行手冊](./docs/astra-run.md)
 - [研究提案與附錄](./docs/proposal.md)
 - [執行規格與驗收](./docs/protocol.md)
 - [實驗環境與隔離](./docs/environment.md)

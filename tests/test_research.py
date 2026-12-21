@@ -245,3 +245,88 @@ class Study(unittest.TestCase):
                 self.assertEqual(set(tools), set(adapters.tool_names(b, child)))
                 self.assertNotIn("AGENTS.md", json.dumps(b["environment"]))
                 self.assertNotIn("secret02", json.dumps(tools))
+
+    def register_stream(self):
+        base = self.root.parent
+        self.root = base / "stream"
+        plan = r.study_plan(True)
+        selection = dict(sampling="fixture", exposure=dict(cases=[], families=[], truths=[]), cases=[])
+        n = plan["development_cases"]
+        for i in range(n + plan["heldout_cases"]):
+            key = f"fixture_{i:04d}"
+            folder = base / "inputs/cases" / key
+            folder.mkdir()
+            (folder / "task.txt").write_text("Three bits in, one bit out")
+            (folder / "function.py").write_text(f"def f(x): return ({i} >> x) & 1")
+            dump(folder / "case.json", dict(inputs=3, outputs=1, depth=read(r.BATCH)["depth"]))
+            (base / "truth" / f"{key}.truth").write_text(f"{i:08b}")
+            selection["cases"].append(dict(id=key, family="dev" if i < n else key,
+                                           split="development" if i < n else "heldout", reference=1))
+        manifest = base / "stream.json"
+        dump(manifest, r.data.build_manifest(base, selection, read(r.BATCH)["depth"]))
+        r.register(self.root, manifest, base / "image.json", "operator", stream=True)
+
+    def test_stream_budget_and_exposure(self):
+        plan = r.study_plan(True)
+        cfg = plan["stream"]
+        with self.assertRaisesRegex(ValueError, "stream size"):
+            r.research_stream.configure(plan, {}, read(r.BATCH)["duration"])
+        with self.assertRaisesRegex(ValueError, "incomplete stream panel"):
+            r.research_stream.comparisons([dict(stage=dict(split="heldout", panel="r0", arm="origin"))], {}, set())
+        with self.assertRaisesRegex(ValueError, "budget"):
+            r.research_stream.configure(plan, dict(cfg, max_slot_seconds=1), read(r.BATCH)["duration"])
+        with self.assertRaisesRegex(ValueError, "previously exposed"):
+            r.research_stream.partitions(dict(development={"a": dict(exposure="known")}, heldout={}),
+                                         dict(plan, development_cases=1, heldout_cases=0))
+
+    def test_stream_replay(self):
+        self.register_stream()
+        reg, h, *_ = r.validate(self.root)
+        plan = reg["plan"]
+        self.assertLessEqual(reg["inner_budget"] + reg["outer_budget"], plan["stream"]["max_slot_seconds"])
+        seen = []
+        for i, block in enumerate(reg["panels"]["rounds"]):
+            self.advance()
+            seen += block["development"]
+            r.prepare(self.root, *r.validate(self.root))
+            folder = self.root / f"r{i}-outer"
+            exposed = read(folder / "exposure.json")
+            self.assertEqual([v["case"] for v in exposed.values()], seen)
+            self.assertEqual(len(set(seen)), len(seen))
+            with patch.object(r.outer, "execute", side_effect=self.stream_proposal):
+                r.step(self.root, *r.validate(self.root)[:3])
+            reg, h, decision = self.decision()
+            if i == 0:
+                decision["action"] = "reject"
+            r.review(self.root, reg, h, decision)
+            with self.assertRaisesRegex(ValueError, "outstanding review"):
+                r.review(self.root, reg, h, decision)
+            if i:
+                self.advance()
+                self.advance()
+        self.advance()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            r.lock(self.root, *r.validate(self.root)[:2], {})
+        self.advance()
+        reg, h, cfg, _ = r.validate(self.root)
+        r.lock(self.root, reg, h, {})
+        result = r.report(self.root, reg, h, cfg)
+        self.assertEqual(result, r.report(self.root, reg, h, cfg))
+        self.assertEqual(set(result["evaluations"]), {"r1", "r2"})
+        self.assertEqual({p["case"] for p in result["primary"]["points"]}, set(reg["panels"]["final"]))
+        self.assertEqual(result["primary"]["right"], h["snapshots"][-1])
+        for i in (1, 2):
+            panel = result["evaluations"][f"r{i}"]
+            self.assertEqual({p["case"] for p in panel["points"]}, set(reg["panels"]["rounds"][i]["evaluation"]))
+            self.assertEqual(panel["left"], reg["start"])
+            self.assertFalse(panel["unpaired"])
+
+    @staticmethod
+    def stream_proposal(out, batch, dev, candidate):
+        out.mkdir()
+        shutil.copytree(CONFIG / "start", candidate)
+        (candidate / "AGENTS.md").write_text("Local documentation " + str(len(list(dev.iterdir()))))
+        row = dict(candidate_sha256=r.trees.content_hash(candidate, batch["research"]["policy"]),
+                   seconds=6, cpu_seconds=2, total=10, reasoning=2, token_status="complete")
+        dump(out / "run.json", row)
+        return row
