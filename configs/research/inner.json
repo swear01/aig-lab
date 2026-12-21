@@ -1,0 +1,21 @@
+{
+  "prompt": "{goal}\n{tool_info}\n{delegation}\n{submit}\n{public}",
+  "tool_info": "Read /work/INDEX.txt for available files and /opt/eda/README.txt for installed capabilities. You can write in /work. Changes end with this task.",
+  "delegation": {
+    "one": "You may delegate up to {children} simultaneous subtasks. Helpers share your resources and deadline.",
+    "two": "You may delegate up to {children} simultaneous subtasks. Helpers share your resources and deadline.",
+    "many": "You may delegate up to {children} simultaneous subtasks. Helpers share your resources and deadline."
+  },
+  "delegate_tool": {
+    "one": "Send up to {children} subtasks to helpers sharing /work. Wait for their responses.",
+    "two": "Send up to {children} subtasks to helpers sharing /work. Wait for their responses.",
+    "many": "Send up to {children} subtasks to helpers sharing /work. Wait for their responses."
+  },
+  "tools": {
+    "codex": {
+      "run_python": "Execute Python in the offline /work directory. Files persist within this session. Returns stdout, stderr and remaining time.",
+      "submit": "Execute Python and independently verify the single ASCII or binary AIGER circuit on stdout."
+    }
+  },
+  "helper_prompt": "You are helper {number}. You share the workspace and deadline. {remaining} seconds remain.\n{tool_info}\n{public}\nSubtask: {task}"
+}

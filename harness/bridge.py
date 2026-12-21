@@ -24,7 +24,8 @@ from harness.common import dump, fill, read
 
 
 def helper_prompt(out, cfg, task, index):
-    public = "\n".join((out / "task" / name).read_text() for name in run.PUBLIC_FILES)
+    public = "" if cfg.get("role") == "outer" else "\n".join(
+        (out / "task" / name).read_text() for name in run.PUBLIC_FILES)
     return fill(cfg["environment"]["helper_prompt"], {
         "number": str(index + 1), "remaining": f"{run.remaining(cfg['deadline']):.1f}",
         "tool_info": cfg["environment"]["tool_info"], "public": public, "task": task})
@@ -146,10 +147,16 @@ def execute(cfg, folder, event):
         if event.get("exit_code") in (137, -9) and killed_for_memory(docker, name, deadline, kills, event):
             event["memory_exhausted"] = True
     else:
-        boot = "import sys\nprint('solver started', file=sys.stderr, flush=True)\n" + run.SOLVER_BOOT
+        boot = "import sys\nprint('solver started', file=sys.stderr, flush=True)\n"
+        if cfg.get("role") == "outer":
+            boot += "sys.path.insert(0, '/work')\nexec(compile(sys.stdin.buffer.read(), 'solver.py', 'exec'))"
+            source = (folder / "solver.py").read_bytes()
+        else:
+            boot += run.SOLVER_BOOT
+            source = run.solver_input(folder)
         cmd = [*docker, "exec", "-i", name, "python3", "-I", "-B", "-c", boot]
         with (folder / "stdout").open("wb") as stdout, (folder / "stderr").open("wb") as stderr:
-            proc = subprocess.run(cmd, input=run.solver_input(folder), stdout=stdout, stderr=stderr,
+            proc = subprocess.run(cmd, input=source, stdout=stdout, stderr=stderr,
                                   preexec_fn=run.limit_output, timeout=run.remaining(deadline))
         err = (folder / "stderr").read_bytes()
         if proc.returncode:
@@ -195,13 +202,16 @@ def dispatch(out, cfg, payload, child):
         run.remaining(deadline)
         if (out / "infra_error").exists():
             raise RuntimeError("run halted after infrastructure error")
+        if cfg.get("role") == "outer" and tool == "submit":
+            raise ValueError("outer research has no submission tool")
         if tool == "delegate":
             feedback = delegate(out, cfg, folder, payload["arguments"], event)
         elif tool in ("submit", "run_python"):
             code = payload["arguments"]["code"].encode()
             if len(code) > run.MAX_SOURCE:
                 raise ValueError("source too large")
-            (folder / "task").symlink_to("../task")
+            if cfg.get("role") != "outer":
+                (folder / "task").symlink_to("../task")
             run.save(folder, "solver.py", code, event)
             with (out / "exec.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)

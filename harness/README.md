@@ -1,5 +1,7 @@
 # 開發批次
 
+新的 [Astra 自主研究](../docs/astra-run.md) 使用獨立入口。以下說明僅適用於 E 系列。
+
 從 repo 根目錄執行。先讀[提案](../docs/proposal.md)、[執行規格](../docs/protocol.md)與[環境](../docs/environment.md#執行與驗收)。這個入口只做開發測試。正式配對仍需補足共用 token 配額、多深度、第二條驗收路徑與完整原生工具建置。
 
 ## 發題前

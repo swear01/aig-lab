@@ -17,6 +17,8 @@ def plan(root, batch):
                     config=source[batch["config"]], resources=source[batch["resources"]],
                     billing=source["configs/billing.json"],
                     effective={k: v["effective"] for k, v in batch["billing"].items()})
+    if "research" in batch:
+        identity["research"] = {k: batch["research"][k] for k in ("fixed", "snapshot", "split")}
     if not batch["order"]:
         raise ValueError("no cases assigned to this host")
     first = {}

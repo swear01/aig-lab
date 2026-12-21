@@ -1,0 +1,193 @@
+"""Model-free replay of the controller. No access to host credentials or real tasks."""
+
+from contextlib import nullcontext
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from harness import adapters, codex, research as r
+from harness.common import assignments, dump, fingerprint, load_config, read
+from harness.research_runtime import CONFIG, check_inner, digest
+
+
+class Study(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.enterContext(patch.object(r, "PRIVATE", base))
+        self.enterContext(patch.dict(os.environ, AIG_HOST_1="fixture"))
+        self.enterContext(patch("harness.common.socket.gethostname", return_value="fixture"))
+        self.root = base / "private"
+        plan = read(CONFIG / "plan.json")
+        plan.update(development_cases=1, heldout_cases=1, heldout_families=1)
+        self.enterContext(patch.object(r, "read", side_effect=lambda p: plan if p == CONFIG / "plan.json" else read(p)))
+        self.enterContext(patch.object(r.slots, "check_topology"))
+        self.enterContext(patch.object(r.slots, "gpu_status", return_value={}))
+        self.enterContext(patch.object(r.slots, "batch_lock", return_value=nullcontext()))
+        self.enterContext(patch.object(r.preflight, "check_interpreter"))
+        self.enterContext(patch.object(r, "pinned", side_effect=lambda cfg: dict(
+            revision="fixture", source=fingerprint(r.BATCH, cfg), codex="fixture")))
+        self.enterContext(patch.object(r.preflight.subprocess, "check_output",
+                                      side_effect=lambda a, **kw: "" if "status" in a else "fixture"))
+        self.enterContext(patch.object(r.run, "docker_endpoint", return_value="fixture"))
+        self.enterContext(patch.object(r.preflight, "check_image", return_value={}))
+        self.enterContext(patch.object(r.research_probe, "check", side_effect=lambda path, b, p:
+                                      dict(snapshot=b["research"]["snapshot"])))
+        self.enterContext(patch.object(os, "sched_getaffinity", return_value=set(range(16, 20))))
+        cfg = read(r.BATCH)
+        image = read(r.ROOT / plan["base_image"])
+        actual = dict(image, daemon_id=image["daemon_ids"][0])
+        self.enterContext(patch.object(r.identity, "verify_image", return_value=actual))
+        dump(base / "image.json", dict(id=actual["daemon_id"]))
+        (base / "truth").mkdir()
+        selection = dict(sampling="test", exposure=dict(cases=[], families=[], truths=[]), cases=[])
+        for key, formula, truth, split in [("public01", "x", "10", "development"),
+                                             ("secret02", "1 - x", "01", "heldout")]:
+            path = base / "inputs/cases" / key
+            path.mkdir(parents=True)
+            (path / "task.txt").write_text("One input bit, one output bit")
+            (path / "function.py").write_text(f"def f(x): return {formula}")
+            dump(path / "case.json", dict(inputs=1, outputs=1, depth=cfg["depth"]))
+            (base / "truth" / f"{key}.truth").write_text(truth)
+            selection["cases"].append(dict(id=key, family=key + "family", split=split, reference=2))
+        dump(base / "manifest.json", r.data.build_manifest(base, selection, cfg["depth"]))
+        self.enterContext(patch.object(r.run, "preflight"))
+        self.enterContext(patch.object(r.codex_quota, "record", side_effect=self.quota))
+        r.register(self.root, base / "manifest.json", base / "image.json", "operator")
+        self.enterContext(patch.object(r.dispatcher, "dispatch", side_effect=self.dispatch))
+        self.enterContext(patch.object(r.audit, "audit", side_effect=self.replay))
+        self.enterContext(patch.object(r.audit, "export", side_effect=self.export))
+        self.enterContext(patch.object(r.outer, "execute", side_effect=self.execute))
+        self.enterContext(patch.object(r.outer, "audit", side_effect=lambda out, b: read(out / "run.json")))
+
+    @staticmethod
+    def quota(folder, batch):
+        with (folder / "codex-quota.jsonl").open("a") as f:
+            print(json.dumps(dict(primary=dict(resetsAt=1, usedPercent=5), allowed=True)), file=f)
+        return True
+
+    def dispatch(self, path, batch, truth, done):
+        self.quota(path, batch)
+        self.assertEqual(batch["role"], "inner")
+        self.assertEqual(set(batch["smoke"]["first"]), {"astra"})
+        work = assignments(batch)
+        for name, (_, key) in work.items():
+            folder = path / name
+            shutil.copytree(path / "cases" / key / "task", folder / "task")
+            shutil.copy(CONFIG / "resources.txt", folder / "resources.txt")
+            dump(folder / "run.json", dict(case_name=key, calls=[], stop_class="auto", infrastructure_errors=[],
+                cgroup_start=dict(usage_usec=0), cgroup=dict(usage_usec=5), truth_sha256=r.sha(truth / (key+".truth")),
+                batch_sha256=r.sha(path / "batch.json")))
+        dump(path / "progress.json", dict(done={k: "auto" for k in work}))
+
+    @staticmethod
+    def replay(folder, truth):
+        batch = read(folder / "batch.json")
+        check_inner(folder, batch)
+        return [dict(label=name, case=key, state="verified", passed=True, ands=2, task_sha256=key,
+                     token_status="complete", total=5, reasoning=1, seconds=4)
+                for name, (_, key) in assignments(batch).items()]
+
+    @staticmethod
+    def export(folder, rows):
+        dump(folder / "usage.json", rows)
+        return 0
+
+    def execute(self, out, batch, dev, candidate):
+        self.assertEqual(len(list(dev.iterdir())), 1)
+        self.assertNotIn("secret02", str(read(out.parent / "exposure.json")))
+        out.mkdir()
+        shutil.copytree(CONFIG / "start", candidate)
+        (candidate / "AGENTS.md").write_text("New local documentation.")
+        row = dict(candidate_sha256=r.trees.content_hash(candidate, batch["research"]["policy"]),
+                   seconds=6, cpu_seconds=2, total=10, reasoning=2, token_status="complete")
+        dump(out / "run.json", row)
+        return row
+
+    def advance(self):
+        r.prepare(self.root, *r.validate(self.root))
+        self.assertIsNone(r.step(self.root, *r.validate(self.root)[:3]))
+
+    def decision(self, human=False):
+        reg, h, *_ = r.validate(self.root)
+        decision = dict(action="approve", human_solution=human, human_seconds=12,
+                        reviewer="reviewer", rationale="tested", isolated=True, reproducible=True,
+                        correct=True, no_leakage=True, candidate_sha256=h["stages"][-1]["delivery"])
+        return reg, h, decision
+
+
+    def test_complete_locked_replay(self):
+        for _ in range(3):
+            self.advance()
+        reg, h, decision = self.decision()
+        with self.assertRaises(ValueError):
+            r.lock(self.root, reg, h, {})
+        r.review(self.root, reg, h, decision)
+        self.assertEqual(len(h["snapshots"]), 2)
+        with self.assertRaises(ValueError):
+            r.lock(self.root, reg, h, {})
+        self.advance()
+        self.advance()
+        reg, h, cfg, _ = r.validate(self.root)
+        r.lock(self.root, reg, h, {})
+        result = r.report(self.root, reg, h, cfg)
+        self.assertEqual(result["primary"]["overall"]["coverage"]["both"], 1)
+        self.assertEqual(result["costs"]["by_role"]["outer"]["human_seconds"], 12)
+        self.assertEqual(result, r.report(self.root, reg, h, cfg))
+        h["reviews"][0]["human_solution"] = True
+        with self.assertRaises(ValueError):
+            r.report(self.root, reg, h, cfg)
+
+    def test_human_solution_is_not_primary(self):
+        for _ in range(3):
+            self.advance()
+        r.review(self.root, *self.decision(True))
+        self.advance()
+        self.advance()
+        self.assertIsNone(r.selection(*r.validate(self.root)[:2]))
+
+    def test_rejection_stops_without_new_snapshot(self):
+        for _ in range(3):
+            self.advance()
+        reg, h, decision = self.decision()
+        decision["action"] = "reject"
+        r.review(self.root, reg, h, decision)
+        self.assertIsNone(r.selection(reg, h))
+        self.assertEqual(h["snapshots"], [reg["start"]])
+
+    def test_quota_pause_never_audits_partial_work(self):
+        r.prepare(self.root, *r.validate(self.root))
+        with patch.object(r.dispatcher, "dispatch", return_value="quota_review"):
+            self.assertEqual(r.step(self.root, *r.validate(self.root)[:3]), os.EX_TEMPFAIL)
+        r.audit.audit.assert_not_called()
+        self.assertFalse(read(self.root / "history.json")["stages"])
+
+    def test_reject_preflight_and_prompt_drift(self):
+        with self.assertRaises(ValueError):
+            r.step(self.root, *r.validate(self.root)[:3])
+        r.prepare(self.root, *r.validate(self.root))
+        path = self.root / "v0-development-0/batch.json"
+        b = read(path)
+        b["research"]["system"] = "unregistered"
+        dump(path, b)
+        with self.assertRaises(ValueError):
+            r.step(self.root, *r.validate(self.root)[:3])
+
+    def test_new_line_is_subscription_only_and_never_auto_loads_docs(self):
+        with self.assertRaises(ValueError):
+            load_config(r.BATCH)
+        reg, h, cfg, _ = r.validate(self.root)
+        m = cfg["models"]["astra"]
+        self.assertEqual((m["model"], m["effort"], m["billing"]), ("gpt-6.3-astra", "medium", "subscription"))
+        for role in ("inner", "outer"):
+            for child in (True, False):
+                b = dict(cfg, model=m, role=role, environment=r.environment(role, cfg["duration"], cfg["children"]))
+                tools = codex.tools(adapters.tools_env(b, self.root, child))
+                self.assertEqual(set(tools), set(adapters.tool_names(b, child)))
+                self.assertNotIn("AGENTS.md", json.dumps(b["environment"]))
+                self.assertNotIn("secret02", json.dumps(tools))

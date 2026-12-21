@@ -32,7 +32,7 @@ ISOLATION_FIELDS = ("skills", "slash_commands", "plugins", "agents", "additional
 
 
 def tool_names(cfg, child):
-    names = ["run_python", "submit"]
+    names = ["run_python"] if cfg.get("role") == "outer" else ["run_python", "submit"]
     if not child and cfg["children"]:
         names.append("delegate")
     return names
@@ -42,11 +42,13 @@ def tools_env(cfg, out, child):
     env = cfg["environment"]
     slots = 0 if child else cfg["children"]
     fields = ["task" if i == 1 else f"task{i}" for i in range(1, slots + 1)]
+    adapter = cfg["model"]["adapter"]
+    interface = "codex" if cfg.get("role") in ("inner", "outer") else "pi" if adapter == "pi" else "claude"
     return {
         "AIG_PYTHON": sys.executable, "AIG_BRIDGE": str(HERE / "bridge.py"),
         "AIG_OUT": str(out), "AIG_CHILD": str(int(child)),
         "AIG_FIELDS": json.dumps(fields), "AIG_DELEGATE": delegation_text(env, "delegate_tool", slots),
-        "AIG_TOOLS": json.dumps(env["tools"]["pi" if cfg["model"]["adapter"] == "pi" else "claude"]),
+        "AIG_TOOLS": json.dumps(env["tools"][interface]),
     }
 
 

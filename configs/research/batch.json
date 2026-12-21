@@ -1,0 +1,43 @@
+{
+  "models": {
+    "astra": {
+      "adapter": "codex",
+      "provider": "openai",
+      "model": "gpt-6.3-astra",
+      "effort": "medium",
+      "allowed_responses": [
+        "gpt-6.3-astra"
+      ],
+      "context_window": 272000,
+      "billing": "subscription"
+    }
+  },
+  "duration": 1200,
+  "subscription_stop_percent": 30,
+  "preflight_seconds": 60,
+  "archive_seconds": 30,
+  "children": 2,
+  "depth": 64,
+  "stop": "autonomous",
+  "token_policy": "native",
+  "provider_retry": {
+    "max_retries": 3,
+    "base_delay_ms": 2000
+  },
+  "python": "/usr/bin/python3",
+  "version": "astra",
+  "task": "configs/research/task.json",
+  "resources": "configs/resources/e0-gpu.json",
+  "gpu": "shared",
+  "sample_seconds": 5,
+  "gpu_query_seconds": 30,
+  "machines": [
+    {
+      "host": "${AIG_HOST_1}",
+      "cpusets": [
+        "16-19"
+      ],
+      "root": "/var/tmp/aig-lab/<batch>/"
+    }
+  ]
+}
