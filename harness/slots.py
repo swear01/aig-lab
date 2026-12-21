@@ -8,6 +8,8 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import socket
 import subprocess
 import time
 
@@ -47,23 +49,76 @@ def validate_slots(profile, cpusets):
         raise ValueError("expected unique canonical GPU indices")
 
 
-def check_topology(profile, cpusets):
-    """Check the whole host before dispatch and the selected cluster before each run."""
+def _assigned_slots(profile, cpu_layout):
+    fields = {"host_sha256", "p_cpus", "p_siblings", "e_cpus", "reserve_cpus"}
+    if (not isinstance(cpu_layout, dict) or cpu_layout.keys() != fields or profile["gpus"]
+            or not isinstance(cpu_layout["host_sha256"], str)
+            or not re.fullmatch("[0-9a-f]{64}", cpu_layout["host_sha256"])
+            or not isinstance(cpu_layout["e_cpus"], list) or not cpu_layout["e_cpus"]):
+        raise ValueError("invalid CPU-only layout")
+    assigned = [cpu_layout["p_cpus"], *cpu_layout["e_cpus"]]
+    validate_slots(profile, [*assigned, cpu_layout["p_siblings"], cpu_layout["reserve_cpus"]])
+    return assigned
+
+
+def validate_cpu_layout(profile, cpusets, cpu_layout):
+    """Validate the complete CPU-only layout without consulting the local machine."""
+    assigned = _assigned_slots(profile, cpu_layout)
+    validate_slots(profile, cpusets)
+    if set(cpusets) != set(assigned):
+        raise ValueError("CPU slots differ from the configured layout")
+
+
+def _check_l2(cpu, cores):
+    root = CPU_ROOT / f"cpu{cpu}"
+    if not any((cache / "level").read_text().strip() == "2" and
+               _cores((cache / "shared_cpu_list").read_text().strip()) == cores
+               for cache in (root / "cache").glob("index*")):
+        raise ValueError(f"CPU {cpu} must share L2 with exactly {sorted(cores)}")
+
+
+def _siblings(cpu):
+    return _cores((CPU_ROOT / f"cpu{cpu}/topology/thread_siblings_list").read_text().strip())
+
+
+def _check_cpu_layout(profile, cpusets, layout, online):
+    assigned = _assigned_slots(profile, layout)
+    if run.digest(socket.gethostname().split(".")[0].encode()) != layout["host_sha256"]:
+        raise ValueError("CPU-only layout belongs to another host")
+    if set(cpusets) != set(assigned) and not (len(cpusets) == 1 and cpusets[0] in assigned):
+        raise ValueError("CPU slot outside configured layout")
+    p_cores = _cores(layout["p_cpus"])
+    siblings = _cores(layout["p_siblings"])
+    reserved = _cores(layout["reserve_cpus"])
+    if set().union(*map(_cores, assigned), siblings, reserved) != online:
+        raise ValueError("CPU layout must partition the online CPUs")
+    for cpu in sorted(p_cores | siblings | reserved):
+        pair = _siblings(cpu)
+        if len(pair) != 2 or cpu not in pair:
+            raise ValueError(f"CPU {cpu} must belong to a distinct SMT pair")
+        if not (pair <= reserved or (pair & p_cores and pair & siblings)):
+            raise ValueError(f"CPU {cpu} crosses a reserved group or shares an assigned P-core")
+        peer, = pair - {cpu}
+        if _siblings(peer) != pair:
+            raise ValueError(f"CPU {cpu} has inconsistent SMT siblings")
+        _check_l2(cpu, pair)
+
+
+def check_topology(profile, cpusets, cpu_layout=None):
+    """Check the full mixed layout even when a worker selects a single slot."""
     validate_slots(profile, cpusets)
     online = _cores((CPU_ROOT / "online").read_text().strip())
+    if cpu_layout is not None:
+        _check_cpu_layout(profile, cpusets, cpu_layout, online)
+        cpusets = cpu_layout["e_cpus"]
     for cpuset in cpusets:
         cores = _cores(cpuset, math.ceil(profile["cpus"]))
         if not cores <= online:
             raise ValueError(f"offline CPU in {cpuset}")
         for cpu in sorted(cores):
-            root = CPU_ROOT / f"cpu{cpu}"
-            siblings = (root / "topology/thread_siblings_list").read_text().strip()
-            if _cores(siblings) != {cpu}:
+            if _siblings(cpu) != {cpu}:
                 raise ValueError(f"CPU {cpu} has SMT siblings")
-            if not any((cache / "level").read_text().strip() == "2" and
-                       _cores((cache / "shared_cpu_list").read_text().strip()) == cores
-                       for cache in (root / "cache").glob("index*")):
-                raise ValueError(f"CPU {cpu} must share L2 with exactly {cpuset}")
+            _check_l2(cpu, cores)
 
 
 def gpu_status(*, timeout=None):
@@ -130,12 +185,17 @@ def batch_lock(root, kind, *, shared=False):
 
 
 @contextmanager
-def reserve(profile, cpuset):
+def reserve(profile, cpuset, cpu_layout=None):
     """Keep one host lock per logical CPU until container cleanup."""
     validate_slots(profile, [cpuset])
+    cores = _cores(cpuset, math.ceil(profile["cpus"]))
+    if cpu_layout is not None:
+        check_topology(profile, [cpuset], cpu_layout)
+        if cpuset == cpu_layout["p_cpus"]:
+            cores.update(_cores(cpu_layout["p_siblings"]))
     LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as stack:
-        for cpu in sorted(_cores(cpuset, math.ceil(profile["cpus"]))):
+        for cpu in sorted(cores):
             key = f"cpu-{cpu}"
             fd = os.open(LOCK_ROOT / f"{key}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             stack.callback(os.close, fd)

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from bench import resources, run
-from harness import audit, codex_quota, driver, flash_capacity, flash_pool, preflight, resume, slots, smoke
+from harness import audit, codex_quota, cpu_host, driver, flash_capacity, flash_pool, preflight, resume, slots, smoke
 from harness.common import ROOT, dump, host_config, label, load_config
 
 
@@ -40,6 +40,7 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
         dump(root / "progress.json", dict(done=done, active=list(active.values()),
              pending=len(pending), halted=halted, **extra))
 
+    drain = False
     checked = {}
     for name, alias in first.items():
         if name not in done:
@@ -54,6 +55,12 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
     with ProcessPoolExecutor(max_workers=len(free), **options) as pool:
         while active or (pending and not halted):
             while pending and free and not halted:
+                if "host_guard" in batch and (drain or cpu_host.quiet(batch)):
+                    drain = True
+                    if not active:
+                        record(backup_pause=True)
+                        return "backup_pause"
+                    break
                 if "subscription_stop_percent" in batch and not codex_quota.record(root, batch):
                     record(awaiting_quota_review=True)
                     return "quota_review"
@@ -118,7 +125,16 @@ def main():
     cfg = host_config(cfg)
     if args.out != Path(cfg["root"].replace("<batch>", args.out.name)):
         parser.error("output path disagrees with machine configuration")
-    slots.check_topology(profile, cfg["cpusets"])
+    if "cpu_layout" in cfg:
+        slots.check_topology(profile, cfg["cpusets"], cfg["cpu_layout"])
+        if not os.sched_getaffinity(0) <= slots._cores(cfg["cpu_layout"]["reserve_cpus"]):
+            parser.error("pin the CPU host dispatcher to its reserved cores")
+        if cpu_host.quiet(cfg):
+            print("Backup window. Retry later.")
+            return os.EX_TEMPFAIL
+        cpu_host.memory(cfg["host_guard"], cfg["host_guard"]["pool_mib"])
+    else:
+        slots.check_topology(profile, cfg["cpusets"])
     if not args.resume:
         args.out.mkdir(mode=0o700, parents=True)
     elif not (args.out / "batch.json").is_file():
@@ -132,6 +148,9 @@ def main():
             result = dispatch(args.out, batch, args.truth_dir, done)
         else:
             result = dispatch(args.out, preflight.prepare(args, cfg, profile), args.truth_dir)
+        if result == "backup_pause":
+            print("Drained for backup. Resume after the maintenance window.")
+            return os.EX_TEMPFAIL
         if result == "quota_review":
             print("Codex quota pause. Check codex-quota.jsonl before --resume. Audit after completion.")
             return os.EX_TEMPFAIL

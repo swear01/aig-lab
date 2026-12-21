@@ -17,6 +17,10 @@ VOLATILE = ("gpu_status", "argv", "billing")
 
 
 def devices(batch):
+    if batch.get("gpu") == "none":
+        if not batch.get("cpu_layout") or batch["gpu_status"] is not None:
+            raise ValueError("invalid CPU-only batch")
+        return None
     return {index: (gpu["uuid"], gpu["name"]) for index, gpu in batch["gpu_status"]["gpus"].items()}
 
 

@@ -1,0 +1,114 @@
+{
+  "models": {
+    "luna": {
+      "adapter": "pi",
+      "provider": "openai-codex",
+      "model": "gpt-6-luna",
+      "effort": "high",
+      "allowed_responses": [
+        "gpt-6-luna"
+      ],
+      "context_window": 272000,
+      "billing": "subscription",
+      "api": {
+        "provider": "openai",
+        "key_env": "OPENAI_API_KEY_SWEAR",
+        "expected_org": "user-wtim50eh4kc6bxrjhuffoghr"
+      }
+    },
+    "sonnet": {
+      "adapter": "claude",
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "effort": "high",
+      "allowed_responses": [
+        "claude-sonnet-5-5"
+      ],
+      "context_window": 1000000,
+      "billing": "subscription",
+      "api": {
+        "key_env": "ANTHROPIC_API_KEY_SWEAR",
+        "expected_org": "4bc2cfe7-c1bf-4f2e-a3a9-b6996acd3731"
+      }
+    },
+    "haiku": {
+      "adapter": "claude",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "effort": "high",
+      "allowed_responses": [
+        "claude-haiku-5-5"
+      ],
+      "context_window": 1000000,
+      "billing": "subscription",
+      "api": {
+        "key_env": "ANTHROPIC_API_KEY_SWEAR",
+        "expected_org": "4bc2cfe7-c1bf-4f2e-a3a9-b6996acd3731"
+      }
+    }
+  },
+  "duration": 1200,
+  "preflight_seconds": 60,
+  "archive_seconds": 30,
+  "children": 2,
+  "depth": 64,
+  "stop": "autonomous",
+  "token_policy": "native",
+  "provider_retry": {
+    "max_retries": 3,
+    "base_delay_ms": 2000
+  },
+  "auto_compact_tokens": 400000,
+  "order": [
+    "ex258",
+    "ex245",
+    "ex202",
+    "ex269",
+    "ex279",
+    "ex213",
+    "ex226",
+    "ex241",
+    "ex250",
+    "ex254",
+    "ex289",
+    "ex294",
+    "ex284",
+    "ex295",
+    "ex299"
+  ],
+  "python": "/usr/bin/python3",
+  "version": "e3",
+  "task": "configs/task.json",
+  "resources": "configs/resources/cpu-mixed.json",
+  "gpu": "none",
+  "sample_seconds": 5,
+  "machines": [
+    {
+      "host": "${AIG_HOST_1}",
+      "cpusets": [
+        "12-15",
+        "16-19",
+        "4,6,8,10"
+      ],
+      "root": "/var/tmp/aig-lab/<batch>/"
+    }
+  ],
+  "cpu_layout": {
+    "host_sha256": "81c29d38c52d82ff843bb8676b7d755256b4eefca5a08801a48942914a531919",
+    "p_cpus": "4,6,8,10",
+    "p_siblings": "5,7,9,11",
+    "e_cpus": [
+      "12-15",
+      "16-19"
+    ],
+    "reserve_cpus": "0-3"
+  },
+  "host_guard": {
+    "pool_mib": 22528,
+    "system_mib": 8192,
+    "minimum_free_mib": 2048,
+    "timezone": "Asia/Taipei",
+    "quiet_start": "04:15",
+    "quiet_end": "05:15"
+  }
+}

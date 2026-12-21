@@ -1,4 +1,4 @@
-"""Per-run shared GPU samples and external CPU occupancy on the pinned cores."""
+"""Monitor dispatch, external CPU occupancy and any shared GPU."""
 
 from contextlib import contextmanager
 import math
@@ -8,7 +8,7 @@ import signal
 import threading
 import time
 
-from harness import slots
+from harness import cpu_host, slots
 from harness.common import read
 
 
@@ -68,11 +68,18 @@ def sample_gpu(stats, devices):
 def monitor(report, profile, cpuset, interval, query_seconds, progress=None):
     """Run in a driver's main thread, between its starting and ending cgroup reads."""
     if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
-        raise ValueError("GPU sampling interval must be finite and positive")
-    if type(query_seconds) not in (int, float) or not math.isfinite(query_seconds) or query_seconds <= 0:
+        raise ValueError("sampling interval must be finite and positive")
+    cpu_only = report.get("mode") == "cpu" and report.get("gpu") == "none"
+    if cpu_only != (profile["gpus"] == []):
+        raise ValueError("GPU selection does not match the resource profile")
+    if not cpu_only and (type(query_seconds) not in (int, float)
+                         or not math.isfinite(query_seconds) or query_seconds <= 0):
         raise ValueError("GPU query timeout must be finite and positive")
 
     def check_dispatch():
+        if cpu_only and "host_guard" in report:
+            free = cpu_host.memory(report["host_guard"], 0)
+            report["host_min_available_mib"] = min(report["host_min_available_mib"], free)
         if progress is not None and read(progress)["halted"]:
             raise RuntimeError("batch halted by dispatcher")
 
@@ -80,17 +87,20 @@ def monitor(report, profile, cpuset, interval, query_seconds, progress=None):
     cores = slots._cores(cpuset)
     started = time.monotonic()
     before = busy_jiffies(cores)
-    stats = dict(interval_seconds=interval, query_seconds=query_seconds, samples=[], count=0, peak_processes=0,
-                 peak_memory_mib=0, peak_utilization_percent=0, peak_load_average=[0.0, 0.0, 0.0])
+    stats = None
+    if not cpu_only:
+        stats = dict(interval_seconds=interval, query_seconds=query_seconds, samples=[], count=0, peak_processes=0,
+                     peak_memory_mib=0, peak_utilization_percent=0, peak_load_average=[0.0, 0.0, 0.0])
     report["gpu_sampling"] = stats
-    sample_gpu(stats, profile["gpus"])
+    if stats is not None:
+        sample_gpu(stats, profile["gpus"])
     stopped = threading.Event()
     main = threading.get_ident()
     active = True
     failure = None
 
     def raise_failure():
-        if "error" in stats:
+        if stats is not None and "error" in stats:
             raise RuntimeError("GPU sampling failed") from failure
         raise failure
 
@@ -105,7 +115,8 @@ def monitor(report, profile, cpuset, interval, query_seconds, progress=None):
         try:
             while not stopped.wait(max(0, target - time.monotonic())):
                 check_dispatch()
-                sample_gpu(stats, profile["gpus"])
+                if stats is not None:
+                    sample_gpu(stats, profile["gpus"])
                 target += interval
                 if target < time.monotonic():
                     target = time.monotonic() + interval

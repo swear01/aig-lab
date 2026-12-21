@@ -17,6 +17,10 @@
 
 - 主機端 harness 一律用批次設定 `python` 指定的直譯器啟動（目前 `/usr/bin/python3`），啟動腳本寫完整路徑。login shell 的 `PATH` 可能先找到 Conda 的 `python3`。`harness.batch` 在直譯器不符時拒絕開批與續跑。`batch.json` 與每組 `run.json` 以 `host_python` 和 `host_verifier_python` 記錄實際路徑與版本。
 
+## 混合核心 CPU 專組
+
+僅登錄的 CPU 主機可採用[三槽設定](../configs/batches/e3-cpu-mixed.json)。先登入個人 Pi 與 Claude 訂閱，將 `$HOME/.local/bin` 放在 PATH 前端。依下節程序設定輸入和主機，以 `taskset -c 0-3 /usr/bin/python3 -m harness.batch` 啟動，模型容器由 Docker 另行綁核。[備份時段](../docs/environment.md#混合核心-cpu-專組)前停止派題，退出碼 75。時段過後，若尚未建立批次，重試原命令。若 `progress.json` 記有 `backup_pause`，改用 `--resume`，完成後才稽核。執行 `harness.compare` 或 `harness.versions` 時須指定 `--slot-type P` 或 `--slot-type E`。
+
 ## 版本與模型
 
 每批從最新已合併的 main 固定 commit，選用當時最新凍結版的設定（如 [e3-explore.json](../configs/batches/e3-explore.json)）。外圈開發期間照常派題。各機在下一批切換到新凍結版，保留舊版紀錄作比較。環境文字與映像由 `configs/versions/<版本>/` 提供，共用任務敘述在 `configs/task.json`。

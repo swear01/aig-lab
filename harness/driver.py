@@ -8,7 +8,7 @@ import sys
 import time
 
 from bench import resources, run
-from harness import adapters, billing, flash_capacity, flash_compute, slots, timing, metrics as monitoring
+from harness import adapters, billing, cpu_host, flash_capacity, flash_compute, slots, timing, metrics as monitoring
 from harness.common import ROOT, dump, fingerprint, label, public_text, read, render_prompt, task_statement
 
 # PID 1 must reap orphaned solver processes, including background tool jobs.
@@ -61,7 +61,8 @@ def archive(out, report, docker, name, deadline):
 def monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start, compute=None):
     """Run the model, then return its metrics and the archive deadline, counted after sampling has stopped."""
     monitored_cores = ",".join(batch["cpusets"]) if compute else cpuset
-    with monitoring.monitor(report, profile, monitored_cores, batch["sample_seconds"], batch["gpu_query_seconds"],
+    query_seconds = None if batch["gpu"] == "none" else batch["gpu_query_seconds"]
+    with monitoring.monitor(report, profile, monitored_cores, batch["sample_seconds"], query_seconds,
                             out.parent / "progress.json"):
         with compute.serving(name, out, deadline) if compute else nullcontext() as endpoint:
             if compute:
@@ -77,6 +78,8 @@ def monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadlin
         report["memory_events"] = slots.memory_events(report["cgroup_start"], report["cgroup"])
         if compute:
             report["cpu_seconds"] = (report["cgroup"]["usage_usec"] - report["cgroup_start"]["usage_usec"]) / 1e6
+    if "host_guard" in batch:
+        cpu_host.check_run(report, batch["host_guard"])
     return metrics, time.monotonic() + batch["archive_seconds"]
 
 
@@ -103,7 +106,8 @@ def solve(out, batch, key, case, cpuset, truth, report, endpoint=None):
     run.save(out, "public.txt", prompt.encode(), report)
     report["task_sha256"] = run.digest(task_statement(batch["task_text"], batch["duration"],
                                                       public_text(out / "task")).encode())
-    slots.check_topology(profile, batch["cpusets"] if "scheduling" in batch else [cpuset])
+    layout = {"cpu_layout": batch["cpu_layout"]} if batch["gpu"] == "none" else {}
+    slots.check_topology(profile, batch["cpusets"] if "scheduling" in batch else [cpuset], **layout)
     with ExitStack() as stack:
         compute = None
         if "scheduling" in batch:
@@ -115,7 +119,10 @@ def solve(out, batch, key, case, cpuset, truth, report, endpoint=None):
             limits = resources.docker_args(compute.idle_profile, cpuset)
             report["resources"]["docker_args"] = limits
         else:
-            stack.enter_context(slots.reserve(profile, cpuset))
+            stack.enter_context(slots.reserve(profile, cpuset, **layout))
+        if layout:
+            report["host_min_available_mib"] = cpu_host.memory(batch["host_guard"], profile["memory_mib"])
+            report["host_guard"] = batch["host_guard"]
         start = time.monotonic()
         deadline = start + batch["duration"]
         report["start"] = time.time()
@@ -158,13 +165,18 @@ def record_run(root, key, case, cpuset, truth_dir, endpoint=None):
                   environment_sha256=run.digest(json.dumps(batch["environment"], sort_keys=True,
                                                            ensure_ascii=False).encode()),
                   host=batch["host"], cpu_model=batch["cpu_model"], cpuset=cpuset,
-                  mode="gpu", gpu=batch["gpu"], identity=batch["identity"],
+                  mode="cpu" if batch["gpu"] == "none" else "gpu", gpu=batch["gpu"], identity=batch["identity"],
                   host_python=sys.executable, host_verifier_python=sys.version,
                   versions={}, artifacts={}, snapshot_ok=False, infrastructure_errors=[],
                   batch_sha256=run.digest((root / "batch.json").read_bytes()))
     if "scheduling" in batch:
         report.update(scheduling_mode=batch["scheduling"]["mode"], queue_wait_seconds=0, compute_seconds=0)
     try:
+        if report["mode"] == "cpu":
+            layout = batch["cpu_layout"]
+            if cpuset not in [layout["p_cpus"], *layout["e_cpus"]]:
+                raise ValueError("run outside CPU layout")
+            report["slot_type"] = "P" if cpuset == layout["p_cpus"] else "E"
         report["billing"] = billing.choose(model)
         solve(out, batch, key, case, cpuset, truth_dir / (case + ".truth"), report, endpoint)
     except Exception as error:

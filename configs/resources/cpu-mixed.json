@@ -1,0 +1,13 @@
+{
+  "purpose": "CPU-only mixed host. One of three equal shares of the host memory budget.",
+  "cpus": 4,
+  "memory_mib": 7509,
+  "pids": 4096,
+  "shm_mib": 512,
+  "tmpfs_mib": {
+    "task": 16,
+    "work": 4096,
+    "tmp": 1024
+  },
+  "gpus": []
+}

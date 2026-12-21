@@ -85,6 +85,31 @@ class AuditTests(unittest.TestCase):
 
         self.record.update(timing.summarize(folder, self.record, "pi"))
 
+    def test_cpu_infrastructure_and_slot_evidence(self):
+        batch = read(self.out / "batch.json")
+        cfg = read(ROOT / "configs/batches/e3-cpu-mixed.json")
+        for key in ("machines", "resources", "gpu", "host_guard", "cpu_layout"):
+            batch[key] = cfg[key]
+        layout = batch["cpu_layout"]
+        layout["host_sha256"] = run.digest(batch["host"].encode())
+        batch.update(cpusets=batch["machines"][0]["cpusets"], gpu_status=None)
+        dump(self.out / "batch.json", batch)
+        profile, raw = resources.load(ROOT / batch["resources"])
+        slot = layout["p_cpus"]
+        limits = {**self.record["cgroup"], "cpu.max": "400000 100000", "cpuset.cpus.effective": slot,
+                  "affinity": [4, 6, 8, 10], "memory.max": str(profile["memory_mib"] * 1024**2),
+                  "pids.max": str(profile["pids"])}
+        record = dict(self.record, mode="cpu", gpu="none", gpu_sampling=None, cpuset=slot, slot_type="P",
+                      host_guard=batch["host_guard"], host_min_available_mib=4500, cgroup_start=limits, cgroup=limits,
+                      resources=dict(profile=profile, cpuset=slot, sha256=run.digest(raw)),
+                      batch_sha256=run.digest((self.out / "batch.json").read_bytes()))
+        evidence = audit.check_infrastructure(self.folder, batch, record, "fixture")
+        self.assertEqual(evidence["slot_type"], "P")
+        for field, bad in (("slot_type", "E"), ("cpuset", "12-15"), ("host_min_available_mib", 1024),
+                           ("gpu_sampling", {}), ("mode", "gpu")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                audit.check_infrastructure(self.folder, batch, {**record, field: bad}, "fixture")
+
     def test_first_run_checks_infrastructure_without_grading_the_solver(self):
         batch = read(self.out / "batch.json")
         batch["smoke"] = dict(first={"fixture": self.folder.name})
