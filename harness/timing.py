@@ -57,10 +57,14 @@ def summarize(out, run, adapter):
             reasoning.append(details.get("thinking_tokens"))
             served.update(agent.get("modelUsage") or {})
         else:
-            times = [m.get("durationMs") for m in messages] or [None]
             reasoning.extend([(m.get("usage") or {}).get("reasoning") for m in messages] or [None])
-            responses.update(m["responseModel"] for m in messages if m.get("responseModel"))
-            efforts.update(m["providerThinkingLevel"] for m in messages if m.get("providerThinkingLevel"))
+            if adapter == "pi":
+                times = [m.get("durationMs") for m in messages] or [None]
+                responses.update(m["responseModel"] for m in messages if m.get("responseModel"))
+                efforts.update(m["providerThinkingLevel"] for m in messages if m.get("providerThinkingLevel"))
+            else:
+                # Codex usage deltas lack per-request timing and provider effort.
+                times = [None]
         durations.extend(times)
         if directory == out / "root":
             root_ms, root_status = total(times, unfinished)

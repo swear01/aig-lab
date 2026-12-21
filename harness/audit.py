@@ -48,8 +48,8 @@ def count_tokens(agent, adapter):
             partial = True
             continue
         values = [event[field] for field in fields]
-        if adapter == "pi":
-            check(sum(values) == event["totalTokens"], "Pi usage mismatch")
+        if adapter in ("pi", "codex"):
+            check(sum(values) == event["totalTokens"], f"{adapter.capitalize()} usage mismatch")
             thought = event.get("reasoning")
         else:
             thought = (event.get("output_tokens_details") or {}).get("thinking_tokens")
@@ -94,6 +94,16 @@ def audit_agents(folder, alias, model, child_limit, stop):
             for line in (directory / "stderr").read_text(errors="replace").splitlines():
                 if line.startswith("AIG_TOOLS="):
                     check(set(json.loads(line.split("=", 1)[1])) == set(allowed), "unexpected tools")
+        elif model["adapter"] == "codex":
+            check(agent.get("auth") == "chatgpt", "missing Codex subscription evidence")
+            check(agent.get("isolated_dynamic_tools") is True and isinstance(agent.get("tools"), list)
+                  and sorted(agent["tools"]) == sorted(allowed), "unexpected Codex tools")
+            check(agent.get("model") == model["model"] and agent.get("effort") == model["effort"],
+                  "wrong Codex thread model or effort")
+            check(all(isinstance(m, dict) and m.get("model") == model["model"] for m in agent["messages"]),
+                  "unexpected Codex model")
+            if agent.get("returncode") == 0:
+                check(agent.get("finish") == "stop" and agent["messages"], "missing Codex completion evidence")
         if agent.get("model"):
             check(agent["model"] == model["model"], "wrong requested model")
         responses.update(agent.get("modelUsage") or {})

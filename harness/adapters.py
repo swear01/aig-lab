@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from bench import run
+from harness import codex
 from harness.common import delegation_text, dump
 
 
@@ -45,7 +46,7 @@ def tools_env(cfg, out, child):
         "AIG_PYTHON": sys.executable, "AIG_BRIDGE": str(HERE / "bridge.py"),
         "AIG_OUT": str(out), "AIG_CHILD": str(int(child)),
         "AIG_FIELDS": json.dumps(fields), "AIG_DELEGATE": delegation_text(env, "delegate_tool", slots),
-        "AIG_TOOLS": json.dumps(env["tools"][cfg["model"]["adapter"]]),
+        "AIG_TOOLS": json.dumps(env["tools"]["pi" if cfg["model"]["adapter"] == "pi" else "claude"]),
     }
 
 
@@ -231,9 +232,10 @@ def harness(out, prompt, deadline, child=False):
     cfg = json.loads((out / "config.json").read_bytes())
     path = Path(tempfile.mkdtemp(dir=out, prefix="child-")) if child else out / "root"
     path.mkdir(exist_ok=True)
+    bridge_env = tools_env(cfg, out, child)
     env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
                CLAUDE_CODE_MAX_RETRIES=str(cfg["provider_retry"]["max_retries"]),
-               **tools_env(cfg, out, child))
+               **bridge_env)
     for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
                  "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"):
         env.pop(name, None)
@@ -253,6 +255,13 @@ def harness(out, prompt, deadline, child=False):
         with tempfile.TemporaryDirectory(dir=out.parent.parent) as cwd, \
                 tempfile.TemporaryDirectory(dir=out.parent.parent, prefix="pi-agent-") as agent, \
                 (path / "stderr").open("wb") as log:
+            if cfg["model"]["adapter"] == "codex":
+                try:
+                    signal.setitimer(signal.ITIMER_REAL, run.remaining(deadline))
+                    codex.run(cfg, prompt, report, state, cwd, bridge_env, child, stop_session)
+                    return report
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
             if cfg["model"]["adapter"] == "pi":
                 report["pi_settings"] = pi_agent_dir(cfg, Path(agent))
                 env["PI_CODING_AGENT_DIR"] = agent

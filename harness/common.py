@@ -111,6 +111,10 @@ OPTIONAL_MODEL_KEYS = {"context_window", "billing", "api"}
 
 def validate_billing(model):
     """billing is "subscription" or "api"; api billing names the key's environment variable and expected organization."""
+    if model["adapter"] == "codex":
+        if model.get("billing") != "subscription" or "api" in model:
+            raise ValueError("Codex requires subscription billing without API settings")
+        return
     if "billing" not in model:
         if "api" in model:
             raise ValueError("api settings without billing")
@@ -174,9 +178,11 @@ def load_config(path):
         if ("context_window" in model or compact is not None) and (type(window) is not int or window < 1):
             raise ValueError("auto_compact_tokens needs each model's context_window")
         validate_billing(model)
-        if model["adapter"] not in ("pi", "claude") or "fable" in json.dumps(model).lower():
+        if model["adapter"] not in ("pi", "claude", "codex") or "fable" in json.dumps(model).lower():
             raise ValueError("disallowed model or adapter")
         ids = model["allowed_responses"]
+        if model["adapter"] == "codex" and (model["provider"] != "openai" or ids != [model["model"]]):
+            raise ValueError("Codex requires OpenAI and the requested model only")
         if not isinstance(ids, list) or not ids or not all(
             isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", item)
             for item in [model["model"], model["provider"], *ids]
