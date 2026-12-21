@@ -37,6 +37,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(pairs["--gpus"], '"device=0"')
         self.assertNotIn("--gpus", resources.docker_args(resources.load(ROOT / "configs/resources/e0-cpu.json")[0]))
 
+    def test_docker_and_systemd_disable_swap(self):
+        for path in PROFILES:
+            with self.subTest(path=path.name):
+                profile, _ = resources.load(path)
+                args = resources.docker_args(profile)
+                pairs = dict(zip(args[::2], args[1::2], strict=True))
+                self.assertEqual(pairs["--memory"], f"{profile['memory_mib']}m")
+                self.assertEqual(pairs["--memory-swap"], pairs["--memory"])
+                self.assertEqual(args.count("--annotation"), 1)
+                self.assertEqual(pairs["--annotation"], "org.systemd.property.MemorySwapMax=uint64 0")
+
     def test_invalid_profiles_are_rejected(self):
         base = json.loads((ROOT / "configs/resources/e0-cpu.json").read_text())
         broken = {

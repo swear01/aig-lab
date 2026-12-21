@@ -52,6 +52,8 @@ def docker_args(profile, cpuset=None):
     """Docker create flags for a validated profile. cpuset pins the run to host cores."""
     memory = f"{profile['memory_mib']}m"
     args = ["--cpus", str(profile["cpus"]), "--memory", memory, "--memory-swap", memory,
+            # Keep the scope's swap limit aligned with the cgroup across systemd reloads.
+            "--annotation", "org.systemd.property.MemorySwapMax=uint64 0",
             "--pids-limit", str(profile["pids"]), "--shm-size", f"{profile['shm_mib']}m"]
     if cpuset is not None:
         if not CPUSET.match(cpuset):
