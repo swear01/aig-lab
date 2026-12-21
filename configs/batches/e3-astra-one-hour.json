@@ -13,7 +13,7 @@
     }
   },
   "duration": 3600,
-  "quota_review_after_first": true,
+  "subscription_stop_percent": 30,
   "preflight_seconds": 60,
   "archive_seconds": 30,
   "children": 2,

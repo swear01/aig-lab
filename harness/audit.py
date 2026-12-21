@@ -392,6 +392,11 @@ def resume_history(out, batch):
 
 def audit(out, truth_dir):
     batch = read(out / "batch.json")
+    if "subscription_stop_percent" in batch:
+        progress = read(out / "progress.json")
+        check(not any(progress.get(key) for key in ("awaiting_quota_review", "active", "pending", "halted"))
+              and len(progress["done"]) == len(batch["models"]) * len(batch["order"]),
+              "cannot audit incomplete Codex batch")
     check(batch["models"] and batch["order"] and batch["source"], "empty batch")
     for name, digest in batch["source"].items():
         verify_hash(run.ROOT, name, digest)

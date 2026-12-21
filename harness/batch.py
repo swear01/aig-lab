@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from bench import resources, run
-from harness import audit, driver, flash_capacity, flash_pool, preflight, resume, slots, smoke
+from harness import audit, codex_quota, driver, flash_capacity, flash_pool, preflight, resume, slots, smoke
 from harness.common import ROOT, dump, host_config, label, load_config
 
 
@@ -54,6 +54,9 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
     with ProcessPoolExecutor(max_workers=len(free), **options) as pool:
         while active or (pending and not halted):
             while pending and free and not halted:
+                if "subscription_stop_percent" in batch and not codex_quota.record(root, batch):
+                    record(awaiting_quota_review=True)
+                    return "quota_review"
                 key, case = pending.popleft()
                 cpuset = free.popleft()
                 args = (root, key, case, cpuset, truth_dir)
@@ -86,9 +89,6 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
                     record()
                     raise
                 first.clear()
-            if batch.get("quota_review_after_first") and not halted and len(done) == 1 and pending:
-                record(awaiting_quota_review=True)
-                return "quota_review"
     if halted:
         raise RuntimeError("dispatch halted, see private run records")
 
@@ -133,8 +133,8 @@ def main():
         else:
             result = dispatch(args.out, preflight.prepare(args, cfg, profile), args.truth_dir)
         if result == "quota_review":
-            print("First run saved. Check subscription quota before --resume. Audit after completion.")
-            return 0
+            print("Codex quota pause. Check codex-quota.jsonl before --resume. Audit after completion.")
+            return os.EX_TEMPFAIL
     return audit.export(args.out, audit.audit(args.out, args.truth_dir))
 
 
