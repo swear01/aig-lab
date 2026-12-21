@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import socket
 import subprocess
@@ -126,12 +127,27 @@ def serve(link, command):
         raise ValueError("worker command required")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         try:
-            for line in proc.stdout:
-                reply = link.request(**json.loads(line))
+            while True:
+                # Preflight runs before the first lease. Thereafter every RPC needs a reply
+                # before the worker sends another line.
+                if link.ready and not select.select([proc.stdout], [], [], link.store.lease_seconds)[0]:
+                    raise TimeoutError("no worker heartbeat within the lease")
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                try:
+                    request = json.loads(line)
+                except json.JSONDecodeError:
+                    raise RuntimeError("worker sent invalid JSON") from None
+                reply = link.request(**request)
                 print(json.dumps(reply), file=proc.stdin, flush=True)
+            status = proc.wait(timeout=link.store.lease_seconds)
         finally:
-            proc.stdin.close()
-        status = proc.wait()
+            try:
+                proc.stdin.close()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
         if status or not link.ready or link.jobs:
             raise RuntimeError(f"worker disconnected or stopped (exit {status})")
 

@@ -102,6 +102,11 @@ class RoundLinkTest(unittest.TestCase):
         self.assertEqual(self.store.claim("b", "1", "b"*40, "e4", [("a", "c")])["round"], 2)
         self.assertTrue(self.store.renew(first["token"]))
 
+    def test_malformed_transport_is_reaped_without_echoing_data(self):
+        code = "import signal; print('private payload', flush=True); signal.pause()"
+        with self.assertRaisesRegex(RuntimeError, "^worker sent invalid JSON$"):
+            rounds.serve(self.links[0], [sys.executable, "-B", "-c", code])
+
     def test_stdio_round_trip_and_drain(self):
         link = self.links[0]
         link.ready = False
