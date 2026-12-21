@@ -48,6 +48,26 @@ def ask(adapter, model, folder, prompt, deadline):
     return code, reply.get("usage")
 
 
+def trim_aag_tail(data):
+    """Remove only redundant whole LF/CRLF lines. A binary delta can itself end in LF."""
+    if not data.startswith(b"aag ") or not data.endswith((b"\n\n", b"\n\r\n")):
+        return data
+    start = len(data.rstrip(b"\r\n"))
+    if b"\r" in data[start:].replace(b"\r\n", b""):
+        return data
+    return data[:data.index(b"\n", start) + 1]
+
+
+def prepare_submission(folder, turn):
+    raw = run.read_file(folder / "candidate.aiger", run.MAX_AIGER)
+    data = trim_aag_tail(raw)
+    if len(data) != len(raw):
+        run.save(folder, "candidate.raw", raw, turn)
+        run.save(folder, "candidate.aiger", data, turn)
+        turn["trimmed_lines"] = raw.count(b"\n", len(data))
+        turn["first_trimmed_line"] = data.count(b"\n") + 1
+
+
 def submit(docker, name, folder, case, truth, deadline, turn):
     # Confirm the interpreter actually started before attributing a nonzero exit to the solver.
     boot = "import sys\nprint('solver started', file=sys.stderr, flush=True)\n" + run.SOLVER_BOOT
@@ -70,6 +90,7 @@ def submit(docker, name, folder, case, truth, deadline, turn):
             raise RuntimeError("Docker exec failed, see the private turn log")
         turn["exit_code"] = proc.returncode
         return "solver_failed"
+    prepare_submission(folder, turn)
     return run.judge(folder, case, truth, deadline, turn)
 
 

@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 import tempfile
 
-from bench import resources, run
+from bench import loop, resources, run
 from bench.verify import truth_rows, verify
 from harness import adapters, slots, timing
 from harness.common import ROOT, VERSIONS, TASK, label as run_label, public_text, read, render_prompt, task_statement
@@ -146,6 +146,14 @@ def replay_call(directory, event, truth, spec):
     check(not (status == "passed" and event["tool"] != "submit"), "invalid tool success")
     if event["tool"] != "submit":
         return
+    if "trimmed_lines" in event or "candidate.raw" in event["artifacts"] or (directory / "candidate.raw").exists():
+        check({"candidate.raw", "candidate.aiger"} <= event["artifacts"].keys(), "missing normalization evidence")
+        raw = run.read_file(directory / "candidate.raw", run.MAX_AIGER)
+        canonical = loop.trim_aag_tail(raw)
+        check(len(raw) > len(canonical) and run.digest(canonical) == event["artifacts"]["candidate.aiger"]
+              and event.get("trimmed_lines") == raw.count(b"\n", len(canonical))
+              and event.get("first_trimmed_line") == canonical.count(b"\n") + 1,
+              "AAG normalization differs on replay")
     verdict = event.get("verdict")
     if not verdict:
         check(status not in {"passed", "not_equivalent", "over_depth"}, "missing verdict")

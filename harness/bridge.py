@@ -8,6 +8,7 @@ from multiprocessing.connection import wait
 import os
 import signal
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,18 @@ def killed_for_memory(docker, name, deadline, before, event):
         return False
 
 
+def byte_hint(stderr):
+    """Diagnose the interpreter's actual failure without rewriting solver code or values."""
+    last = stderr.rstrip().split("\n")[-1]
+    if last not in ("ValueError: byte must be in range(0, 256)", "ValueError: bytes must be in range(0, 256)"):
+        return None
+    frames = re.findall(r'File "[^"\n]+", line (\d+)', stderr)
+    where = f" at traceback line {frames[-1]}" if frames else ""
+    return (f"Byte outside 0..255{where}. Check each integer before writing it. "
+            "For binary AIGER encode nonnegative deltas in 7-bit groups with a continuation bit. "
+            "Do not truncate the value. For ASCII write decimal digits.")
+
+
 def execute(cfg, folder, event):
     docker, name, deadline = cfg["docker"], cfg["name"], cfg["deadline"]
     feedback = {}
@@ -126,6 +139,9 @@ def execute(cfg, folder, event):
         event["artifacts"]["candidate.aiger"] = run.digest((folder / "candidate.aiger").read_bytes())
         if event.get("verdict"):
             feedback["verdict"] = event["verdict"]
+        if event.get("trimmed_lines"):
+            feedback["normalization"] = (f"Removed {event['trimmed_lines']} extra blank line(s) from line "
+                                         f"{event['first_trimmed_line']}. Write exactly one final newline.")
         err = (folder / "solver.stderr").read_bytes()
         if event.get("exit_code") in (137, -9) and killed_for_memory(docker, name, deadline, kills, event):
             event["memory_exhausted"] = True
@@ -161,6 +177,10 @@ def execute(cfg, folder, event):
     if any(token in data for data in diagnostics for token in (b"Cannot allocate memory", b"MemoryError")):
         event["memory_exhausted"] = True
     feedback["stderr"] = err[len(marker):][-3000:].decode(errors="replace")
+    if event["status"] == "solver_failed":
+        hint = byte_hint(feedback["stderr"])
+        if hint:
+            feedback["hint"] = hint
     return feedback
 
 
