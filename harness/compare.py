@@ -39,6 +39,16 @@ def select_slots(batch, rows, slot_type):
     return rows
 
 
+def cpu_memory(batch, row, run):
+    """Read the measured profile for CPU batches audited before memory_mib was exported."""
+    if "host_guard" not in batch:
+        return
+    limit = run["resources"]["profile"]["memory_mib"]
+    if row.get("memory_mib", limit) != limit or run["resources"]["sha256"] != batch["source"][batch["resources"]]:
+        raise ValueError("CPU memory profile disagrees with run or batch")
+    row["memory_mib"] = limit
+
+
 def index(root, slot_type=None):
     try:
         batch = read(root / "batch.json")
@@ -63,6 +73,7 @@ def index(root, slot_type=None):
         if ((run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"])
                 or run.get("slot_type") != row.get("slot_type")):
             raise ValueError(f"usage and run disagree: {label}")
+        cpu_memory(batch, row, run)
         row.update(host=run.get("host"), mode=run.get("mode"), profile=run["resources"]["sha256"],
                    image=run["versions"]["image_id"], truth=run["truth_sha256"],
                    timeout=run["timeout"], children=run["max_parallel_children"],
@@ -76,6 +87,7 @@ def compare(case, model, a, b):
     for prefix, row in (("a", a), ("b", b)):
         if row.get("slot_type"):
             pair[f"{prefix}_slot_type"] = row["slot_type"]
+            pair[f"{prefix}_memory_mib"] = row.get("memory_mib")
         for field in ("effort", "host", "mode", "scheduling_mode", "state", "stop", "passed", "token_status", *metrics):
             pair[f"{prefix}_{field}"] = row.get(field)
     if any(row.get("state") != "verified" or not row.get("effort") for row in (a, b)):
@@ -86,7 +98,8 @@ def compare(case, model, a, b):
     required = ("host", "mode", "scheduling_mode", "profile", "image", "prompt_sha256", "truth", "timeout", "served",
                 "provider_retry")
     if (any(not a.get(k) or a[k] != b.get(k) for k in required) or a["children"] != b["children"]
-            or a["mode"] not in ("cpu", "gpu") or a.get("slot_type") != b.get("slot_type")):
+            or a["mode"] not in ("cpu", "gpu") or a.get("slot_type") != b.get("slot_type")
+            or a.get("memory_mib") != b.get("memory_mib")):
         pair["state"] = "environment_mismatch"
         return pair
     pair["state"] = "paired"

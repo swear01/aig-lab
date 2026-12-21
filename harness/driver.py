@@ -29,7 +29,7 @@ def collect(out, report):
     report["calls"] = calls
     report["interrupted_calls"] = [read(path) for path in sorted(out.glob("call-*/started.json"))
                                    if not (path.parent / "result.json").exists()]
-    if report["interrupted_calls"] and report.get("stop_class") != "timeout":
+    if report["interrupted_calls"] and report.get("stop_class") != "timeout" and not report.get("pressure_retry"):
         report["infrastructure_errors"].append("tool terminated without a result")
     errors = report["infrastructure_errors"]
     errors.extend(c["id"] for c in calls if c["status"] == "infrastructure_error")
@@ -58,12 +58,13 @@ def archive(out, report, docker, name, deadline):
     report["snapshot_ok"] = True
 
 
-def monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start, compute=None):
+def monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start, compute=None, pressure=None):
     """Run the model, then return its metrics and the archive deadline, counted after sampling has stopped."""
     monitored_cores = ",".join(batch["cpusets"]) if compute else cpuset
     query_seconds = None if batch["gpu"] == "none" else batch["gpu_query_seconds"]
-    with monitoring.monitor(report, profile, monitored_cores, batch["sample_seconds"], query_seconds,
-                            out.parent / "progress.json"):
+    interval = batch["host_guard"]["overcommit"]["sample_seconds"] if pressure else batch["sample_seconds"]
+    with monitoring.monitor(report, profile, monitored_cores, interval, query_seconds,
+                            out.parent / "progress.json", pressure):
         with compute.serving(name, out, deadline) if compute else nullcontext() as endpoint:
             if compute:
                 dump(out / "config.json", dict(read(out / "config.json"), compute_socket=endpoint))
@@ -120,9 +121,13 @@ def solve(out, batch, key, case, cpuset, truth, report, endpoint=None):
             report["resources"]["docker_args"] = limits
         else:
             stack.enter_context(slots.reserve(profile, cpuset, **layout))
+        policy = batch.get("host_guard", {}).get("overcommit")
         if layout:
-            report["host_min_available_mib"] = cpu_host.memory(batch["host_guard"], profile["memory_mib"])
+            reserve = 0 if policy else profile["memory_mib"]
+            report["host_min_available_mib"] = cpu_host.memory(batch["host_guard"], reserve)
             report["host_guard"] = batch["host_guard"]
+            if policy and report["host_min_available_mib"] < policy["admit_mib"]:
+                raise cpu_host.MemoryPressure("CPU host pressure during admission")
         start = time.monotonic()
         deadline = start + batch["duration"]
         report["start"] = time.time()
@@ -136,7 +141,9 @@ def solve(out, batch, key, case, cpuset, truth, report, endpoint=None):
                  children=batch["children"], environment=batch["environment"],
                  provider_retry=batch["provider_retry"], auto_compact_tokens=batch.get("auto_compact_tokens"),
                  case=spec, truth=str(truth), docker=docker, name=name))
-            metrics, cleanup = monitored(out, batch, report, docker, name, profile, cpuset, prompt, deadline, start, compute)
+            pressure = cpu_host.pressure_probe(stack, batch, docker, name, deadline) if policy else None
+            metrics, cleanup = monitored(out, batch, report, docker, name, profile, cpuset, prompt,
+                                         deadline, start, compute, pressure)
             if metrics.get("timeout"):
                 stop = "timeout"
             elif metrics.get("finish") in ("stop", "success") and not metrics.get("failure"):
@@ -180,6 +187,8 @@ def record_run(root, key, case, cpuset, truth_dir, endpoint=None):
         report["billing"] = billing.choose(model)
         solve(out, batch, key, case, cpuset, truth_dir / (case + ".truth"), report, endpoint)
     except Exception as error:
+        if isinstance(error, cpu_host.MemoryPressure):
+            report["pressure_retry"] = True
         report["infrastructure_errors"].append(repr(error)[:500])
     if report.get("billing", {}).get("effective") == "api":
         try:

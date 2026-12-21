@@ -11,6 +11,7 @@ from harness import cpu_host, flash_capacity, identity, slots
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = "configs/task.json"
+CPU_BATCH = "configs/batches/e3-cpu-mixed.json"
 VERSIONS = "configs/versions"
 SIZES = {"one", "two", "many"}
 
@@ -27,6 +28,12 @@ def read(path):
 
 def label(batch, key, case):
     return f"{key}-{case}-{batch['models'][key]['effort']}"
+
+
+def assignments(batch):
+    prior = batch.get("predecessor", {}).get("completed", {})
+    return {label(batch, k, c): (k, c) for c in batch["order"] for k in batch["models"]
+            if label(batch, k, c) not in prior}
 
 
 def machines(cfg):
@@ -210,9 +217,15 @@ def load_config(path):
         raise ValueError("invalid case order")
     name = cfg["resources"]
     if cpu:
-        if (name != "configs/resources/cpu-mixed.json" or path.name != "e3-cpu-mixed.json"
-                or "scheduling" in cfg or cfg["version"] != "e3"):
+        overcommit = isinstance(cfg["host_guard"], dict) and "overcommit" in cfg["host_guard"]
+        expected = (("e3-cpu-overcommit.json", "configs/resources/cpu-mixed-12g.json") if overcommit
+                    else (Path(CPU_BATCH).name, "configs/resources/cpu-mixed.json"))
+        if (path.name, name) != expected or "scheduling" in cfg or cfg["version"] != "e3":
             raise ValueError("invalid CPU host configuration")
+        if overcommit:
+            registered = read(ROOT / CPU_BATCH)
+            if any(cfg[field] != registered[field] for field in ("cpu_layout", "machines")):
+                raise ValueError("overcommit requires the registered CPU host and layout")
     elif name != "configs/resources/e0-gpu.json" or cfg["gpu"] != "shared":
         raise ValueError("shared GPU runs require the E0 GPU profile")
     profile, _ = resources.load(ROOT / name)
@@ -242,6 +255,8 @@ def fingerprint(config, cfg):
     version = ROOT / VERSIONS / cfg["version"]
     paths = [config.resolve(), ROOT / cfg["resources"], ROOT / TASK, ROOT / "configs/billing.json",
              environment_file(cfg), version / "image.json"]
+    if "overcommit" in cfg.get("host_guard", {}):
+        paths.extend((ROOT / CPU_BATCH, ROOT / read(ROOT / CPU_BATCH)["resources"]))
     if "scheduling" in cfg:
         paths.append(ROOT / "configs/batches/e3-explore-flash.json")
     for folder in ("bench", "harness"):

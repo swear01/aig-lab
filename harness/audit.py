@@ -13,7 +13,7 @@ import tempfile
 from bench import loop, resources, run
 from bench.verify import truth_rows, verify
 from harness import adapters, cpu_host, slots, timing
-from harness.common import ROOT, VERSIONS, TASK, environment_file, label as run_label, public_text, read, render_prompt, task_statement
+from harness.common import ROOT, VERSIONS, TASK, assignments, environment_file, label as run_label, public_text, read, render_prompt, task_statement
 
 
 def check(condition, message):
@@ -283,7 +283,8 @@ def check_infrastructure(folder, batch, record, alias):
         expected = "P" if slot == layout["p_cpus"] else "E"
         check(slot == record["cpuset"] and record["slot_type"] == expected
               and slot in [layout["p_cpus"], *layout["e_cpus"]], "CPU slot type mismatch")
-        scheduling = dict(slot_type=expected, host_min_available_mib=record["host_min_available_mib"])
+        scheduling = dict(slot_type=expected, memory_mib=profile["memory_mib"],
+                          host_min_available_mib=record["host_min_available_mib"])
     if "scheduling" in batch:
         scheduling = shared_usage(batch, record, profile)
     else:
@@ -416,10 +417,15 @@ def resume_history(out, batch):
 
 def audit(out, truth_dir):
     batch = read(out / "batch.json")
+    if "predecessor" in batch:
+        from harness import cpu_rollover
+        prior = batch["predecessor"]
+        check(Path(prior["batch"]).name == prior["batch"] and prior["batch"] != "..", "invalid predecessor")
+        check(cpu_rollover.freeze(out.parent / prior["batch"], batch) == prior, "previous CPU results changed")
     if "subscription_stop_percent" in batch or "host_guard" in batch:
         progress = read(out / "progress.json")
         check(not any(progress.get(key) for key in ("awaiting_quota_review", "active", "pending", "halted"))
-              and len(progress["done"]) == len(batch["models"]) * len(batch["order"]),
+              and set(progress["done"]) == set(assignments(batch)),
               "cannot audit incomplete Codex or CPU batch")
     check(batch["models"] and batch["order"] and batch["source"], "empty batch")
     for name, digest in batch["source"].items():
@@ -440,6 +446,9 @@ def audit(out, truth_dir):
         prompts = set()
         for alias, model in batch["models"].items():
             label = run_label(batch, alias, case_id)
+            if label in batch.get("predecessor", {}).get("completed", {}):
+                check(not (out / label).exists(), "duplicate previous CPU run")
+                continue
             check(Path(label).name == label, "invalid run label")
             row = dict(label=label, case=case_id, model=model["model"], effort=model["effort"],
                        **retry_counts(out / label), **memory_counts(out / label))
@@ -471,8 +480,10 @@ def aside_rows(out, history):
             for case in batch["order"] for alias, model in batch["models"].items()}
     # An interrupted resume records the same move twice.
     moved = {item["aside"]: item["label"] for entry in history for item in entry["rerun"]}
+    pressure = {item["aside"] for entry in history if entry.get("kind") == "memory_pressure"
+                for item in entry["rerun"]}
     return [dict(model=runs[name][0], case=f"{runs[name][1]}（{aside}）",
-                 **retry_counts(out / aside), **memory_counts(out / aside))
+                 **retry_counts(out / aside), **({} if aside in pressure else memory_counts(out / aside)))
             for aside, name in moved.items()]
 
 
@@ -529,6 +540,10 @@ def export(out, rows):
     lines.extend(f"\n- {label}　{why}" for label, why in summary["problems"].items())
     if history:
         summary["resumes"] = history
+        summary["memory_pressure_retries"] = [item for entry in history if entry.get("kind") == "memory_pressure"
+                                              for item in entry["rerun"]]
+        if summary["memory_pressure_retries"]:
+            lines.append(f"主機記憶體壓力造成 {len(summary['memory_pressure_retries'])} 次基礎設施中斷，另列重跑。")
         lines.extend(["", "續跑紀錄（移開的組保留在 `aside/`，不計分）：", ""])
         for entry in summary["resumes"]:
             when = datetime.fromtimestamp(entry["time"], timezone.utc).isoformat(timespec="seconds")

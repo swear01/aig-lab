@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from bench import run
-from harness import codex
+from harness import codex, cpu_host
 from harness.common import delegation_text, dump
 
 
@@ -303,6 +303,8 @@ def harness(out, prompt, deadline, child=False):
                         proc.kill()
                     else:
                         stop_session(proc.pid)
+    except cpu_host.MemoryPressure:
+        raise  # A pressure interruption is handled by the driver.
     except (TimeoutError, subprocess.TimeoutExpired):
         report["timeout"] = True
     except Exception as error:
