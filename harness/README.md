@@ -60,6 +60,8 @@ taskset -c "$DISPATCH_CPUS" /usr/bin/python3 -m harness.rounds --policy configs/
   --references "/var/tmp/aig-lab/refs/$REFS_ID.json" --out "/var/tmp/aig-lab/$BATCH_ID"
 ```
 
+GPU 工作端若有專用試跑，只為空出的完整槽位重複指定 `--slot`，並將 `taskset` 限定在這些核心的聯集。例如保留 16–19 給 Astra 時，將 `DISPATCH_CPUS` 設為 `20-31`，在 `worker` 後加上 `--slot 20-23 --slot 24-27 --slot 28-31`。省略時使用原清單。不得拆分、重複或跨越已登錄的槽。若試跑佔滿其餘三槽，等它們結束再加入。CPU 專組維持三槽。
+
 佇列會持續開輪並消耗模型用量，直到各主機排空、停批或換版。協調機使用系統時間計算到期，若時鐘大幅跳動，須核對活動中的租約和額外用量。每 15 秒續租，180 秒未續租可重派。工作端提前 45 秒停止未獲確認的工作。協調端建立 `$QUEUE/drain-$HOST_SHORT` 可讓單機停止領新題，待既有工作結束後移除標記再連線。若有資源、備份或基礎設施停批，檢查原始紀錄，條件恢復後另開新連線，原輪次由資料庫延續。切版時在新工作樹啟用新 pin。舊工作端在原輪全部派完後自行排空，再以新 commit 連線。若有舊輪待重派，用原 commit 重新連入，該版本不會再開新輪。
 
 整輪報表位於 `$QUEUE/round-<輪號>/`，以 `summary.json` 為完成標記。若成績入庫後發布中斷，用相同協調端命令將 `activate` 改成 `export`，並加上 `--round <輪號>`。未收齊不發布。個別主機的工作目錄不適用舊版整批稽核指令。

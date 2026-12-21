@@ -13,7 +13,7 @@ import sys
 
 from bench import run
 from harness import audit, cpu_host, preflight, round_results, round_worker, slots, smoke
-from harness.common import ROOT, assignments, dump, host_config, load_config, read
+from harness.common import ROOT, SUBMISSION_POLICY, assignments, dump, host_config, load_config, read
 from harness.round_store import Store
 
 
@@ -51,6 +51,20 @@ def plan(path, host):
     return policy, config, cfg, profile
 
 
+def select_slots(cfg, requested):
+    """Choose whole registered slots on this host, preserving their configured order."""
+    if requested is None:
+        return cfg
+    available = cfg["cpusets"]
+    if (not isinstance(requested, list) or not requested or any(c not in available for c in requested)
+            or len(set(requested)) != len(requested)):
+        raise ValueError("expected distinct registered CPU slots")
+    selected = [c for c in available if c in requested]
+    if "cpu_layout" in cfg and selected != available:
+        raise ValueError("the CPU-only layout requires all three slots")
+    return dict(cfg, cpusets=selected, machines=[dict(m, cpusets=selected) for m in cfg["machines"]])
+
+
 class Link:
     """Restrict each worker to tokens issued on this link and its registered slots."""
 
@@ -66,6 +80,7 @@ class Link:
             if (data["commit"] != self.commit or data["host"] != self.host or data["version"] != cfg["version"]
                     or not re.fullmatch("[0-9a-f]{64}", data["cases_sha256"])):
                 raise ValueError("wrong worker pin or host")
+            self.cfg = select_slots(cfg, data["cpusets"])
             self.store.bind(self.commit, data["cases_sha256"])
             self.ready = True
             return {}
@@ -93,7 +108,8 @@ class Link:
             return {}
         if event == "complete":
             row = data["row"]
-            expected = dict(model=cfg["models"][job["alias"]]["model"], effort=cfg["models"][job["alias"]]["effort"],
+            expected = dict(submission_policy=SUBMISSION_POLICY,
+                            model=cfg["models"][job["alias"]]["model"], effort=cfg["models"][job["alias"]]["effort"],
                             gpu=cfg["gpu"], mode="cpu" if cfg["gpu"] == "none" else "gpu",
                             memory_mib=self.profile["memory_mib"],
                             slot_type="P" if job["cpuset"] == cfg.get("cpu_layout", {}).get("p_cpus") else "E")
@@ -173,6 +189,7 @@ def coverage(root, batch):
     """A queue's first cases are unknown until claim. Bind prior evidence to actual attempts."""
     identity = smoke.plan(root, batch)["identity"]
     identity["round_policy"] = batch["round_policy"]
+    identity["cpusets"] = batch["cpusets"]
     plan = dict(identity=identity, first={}, covered_by=None)
     try:
         proof = read(smoke.index(root, batch["host"]))
@@ -226,12 +243,13 @@ def participate(root, batch, truth_dir):
         return reply
 
     rpc("ready", host=batch["host"], commit=batch["harness_commit"], version=batch["version"],
-        cases_sha256=batch["cases_sha256"])
+        cases_sha256=batch["cases_sha256"], cpusets=batch["cpusets"])
     return round_worker.work(root, batch, truth_dir, rpc, policy["heartbeat_seconds"])
 
 
 def worker(args, policy, config, cfg, profile):
     preflight.check_interpreter(cfg)
+    cfg = select_slots(cfg, args.slot)
     args.config = config
     args.out = args.out.resolve()
     args.truth_dir = args.truth_dir.resolve()
@@ -266,6 +284,7 @@ def main():
     parser.add_argument("--policy", required=True, type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
     launch = sub.add_parser("worker")
+    launch.add_argument("--slot", action="append", help="use only these registered GPU host CPU slots, repeat per slot")
     for flag in ("out", "inputs", "truth-dir", "references", "manifest"):
         launch.add_argument("--" + flag, type=Path, required=True)
     for action in ("activate", "serve", "export"):

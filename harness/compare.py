@@ -10,7 +10,7 @@ import csv
 from pathlib import Path
 
 from harness.audit import csv_value
-from harness.common import dump, read
+from harness.common import dump, read, submission_policy
 
 
 def scheduling_mode(batch):
@@ -55,12 +55,15 @@ def index(root, slot_type=None):
     except FileNotFoundError:
         batch = {}  # Legacy effort comparisons require only usage and run records.
     scheduling = scheduling_mode(batch)
+    policy = submission_policy(batch)
     rows = {}
     for row in read(root / "usage.json"):
         key = row["case"], row["model"]
         if key in rows:
             raise ValueError(f"ambiguous case/model in {root.name}: {key}")
-        row["scheduling_mode"] = scheduling
+        if row.get("submission_policy", policy) != policy:
+            raise ValueError("usage submission policy differs from batch")
+        row.update(scheduling_mode=scheduling, submission_policy=policy)
         rows[key] = row
         if row["state"] != "verified":
             continue
@@ -68,6 +71,8 @@ def index(root, slot_type=None):
         if not label or Path(label).name != label or label == "..":
             raise ValueError("invalid run label")
         run = read(root / label / "run.json")
+        if run.get("submission_policy", policy) != policy:
+            raise ValueError(f"{label}: submission policy differs from batch")
         if run.get("scheduling_mode", "dedicated") != scheduling:
             raise ValueError(f"{label}: scheduling mode differs from batch")
         if ((run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"])
@@ -88,7 +93,8 @@ def compare(case, model, a, b):
         if row.get("slot_type"):
             pair[f"{prefix}_slot_type"] = row["slot_type"]
             pair[f"{prefix}_memory_mib"] = row.get("memory_mib")
-        for field in ("effort", "host", "mode", "scheduling_mode", "state", "stop", "passed", "token_status", *metrics):
+        for field in ("effort", "host", "mode", "scheduling_mode", "submission_policy", "state", "stop",
+                      "passed", "token_status", *metrics):
             pair[f"{prefix}_{field}"] = row.get(field)
     if any(row.get("state") != "verified" or not row.get("effort") for row in (a, b)):
         return pair
@@ -99,7 +105,7 @@ def compare(case, model, a, b):
                 "provider_retry")
     if (any(not a.get(k) or a[k] != b.get(k) for k in required) or a["children"] != b["children"]
             or a["mode"] not in ("cpu", "gpu") or a.get("slot_type") != b.get("slot_type")
-            or a.get("memory_mib") != b.get("memory_mib")):
+            or a.get("memory_mib") != b.get("memory_mib") or a.get("submission_policy") != b.get("submission_policy")):
         pair["state"] = "environment_mismatch"
         return pair
     pair["state"] = "paired"

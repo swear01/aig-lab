@@ -176,6 +176,8 @@ def record_run(root, key, case, cpuset, truth_dir, endpoint=None):
                   host_python=sys.executable, host_verifier_python=sys.version,
                   versions={}, artifacts={}, snapshot_ok=False, infrastructure_errors=[],
                   batch_sha256=run.digest((root / "batch.json").read_bytes()))
+    if "submission_policy" in batch:
+        report["submission_policy"] = batch["submission_policy"]
     if "scheduling" in batch:
         report.update(scheduling_mode=batch["scheduling"]["mode"], queue_wait_seconds=0, compute_seconds=0)
     try:

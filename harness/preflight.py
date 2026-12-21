@@ -10,7 +10,7 @@ import time
 from bench import run
 from bench.verify import verify
 from harness import billing, identity, slots, smoke
-from harness.common import ROOT, dump, fingerprint, read
+from harness.common import ROOT, SUBMISSION_POLICY, dump, fingerprint, read
 
 REFERENCES = [
     "docs/proposal.md#內圈｜Function → AIG",
@@ -168,7 +168,7 @@ def freeze(args, cfg, work):
     cpu = cfg["gpu"] == "none"
     if cpu and not cfg.get("cpu_layout"):
         raise ValueError("CPU-only batch requires a CPU layout")
-    batch = dict(cfg, mode="development",
+    batch = dict(cfg, mode="development", submission_policy=SUBMISSION_POLICY,
                  id=args.out.name, config=str(args.config.resolve().relative_to(ROOT)),
                  references=REFERENCES, source=fingerprint(args.config, cfg),
                  gpu_status=None if cpu else slots.gpu_status(timeout=cfg["gpu_query_seconds"]),
@@ -177,7 +177,6 @@ def freeze(args, cfg, work):
     if cpu:
         batch["references"] = [*REFERENCES, "docs/protocol.md#混合核心-cpu-專組",
                                "docs/environment.md#混合核心-cpu-專組"]
-        batch["submission_policy"] = "trailing-blank-normalization"
     if "scheduling" in batch:
         batch["references"] = [*REFERENCES, "docs/proposal.md#實驗", "docs/protocol.md#環境與模型",
                                "docs/environment.md#flash-共用運算槽"]

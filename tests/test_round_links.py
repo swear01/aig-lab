@@ -32,7 +32,7 @@ class RoundLinkTest(unittest.TestCase):
             with patch.object(run, "digest", return_value=self.digests[host]):
                 _, _, cfg, profile = rounds.plan(path, host)
             link = rounds.Link(self.store, self.root, host, self.sha, cfg, profile)
-            link.request("ready", commit=self.sha, host=host, version="e3", cases_sha256="f"*64)
+            link.request("ready", commit=self.sha, host=host, version="e3", cases_sha256="f"*64, cpusets=cfg["cpusets"])
             self.links.append(link)
 
     def complete(self, link, job):
@@ -41,8 +41,32 @@ class RoundLinkTest(unittest.TestCase):
         row = dict(state="verified", case=job["case"], host=link.host, version="e3", model=m["model"],
                    cpu_model="test", effort=m["effort"], gpu=cfg["gpu"], mode="cpu" if "host_guard" in cfg else "gpu",
                    memory_mib=link.profile["memory_mib"], passed=True, run_sha256="0"*64,
+                   submission_policy=rounds.SUBMISSION_POLICY,
                    slot_type="P" if slot == cfg.get("cpu_layout", {}).get("p_cpus") else "E")
         link.request("complete", token=job["token"], row=row)
+
+    def test_reserved_gpu_slot_cannot_be_claimed(self):
+        link = self.links[0]
+        original = link.cfg
+        selected = ["20-23", "24-27", "28-31"]
+        link.ready = False
+        link.request("ready", commit=self.sha, host=link.host, version="e3", cases_sha256="f"*64,
+                     cpusets=selected)
+        self.assertEqual(link.cfg["cpusets"], selected)
+        self.assertEqual(link.cfg["machines"][0]["cpusets"], selected)
+        self.assertEqual(len(original["cpusets"]), 4)
+        with self.assertRaisesRegex(ValueError, "unregistered"):
+            link.request("claim", cpuset="16-19")
+        for slot in selected:
+            self.assertEqual(link.request("claim", cpuset=slot)["job"]["cpuset"], slot)
+        self.assertEqual(self.store.summary(1)["active"], 3)
+
+    def test_reject_partial_cores_duplicates_and_cpu_only_override(self):
+        for requested in ([], ["21-24"], ["20-23", "20-23"], ["20-31"]):
+            with self.assertRaises(ValueError):
+                rounds.select_slots(self.links[0].cfg, requested)
+        with self.assertRaises(ValueError):
+            rounds.select_slots(self.links[-1].cfg, ["12-15"])
 
     def test_four_hosts_one_report_next_round_before_last_result(self):
         held = None
@@ -60,6 +84,7 @@ class RoundLinkTest(unittest.TestCase):
         self.complete(*held)
         report = read(self.root / "round-1/summary.json")
         self.assertEqual(report["verified"], 45)
+        self.assertEqual(report["submission_policy"], rounds.SUBMISSION_POLICY)
         self.assertEqual({(g["mode"], g["slot_type"], g["memory_mib"]) for g in report["groups"]},
                          {("gpu", "E", 16384), ("cpu", "P", 12288), ("cpu", "E", 12288)})
 
@@ -113,7 +138,7 @@ class RoundLinkTest(unittest.TestCase):
         (self.root / ("drain-" + link.host)).touch()
         code = """from harness.rounds import exchange
 import sys
-assert exchange(10,'ready',host=sys.argv[1],commit=sys.argv[2],version='e3',cases_sha256='f'*64)=={}
+assert exchange(10,'ready',host=sys.argv[1],commit=sys.argv[2],version='e3',cases_sha256='f'*64,cpusets=['16-19'])=={}
 assert exchange(10,'claim',cpuset='16-19')=={'job':None}"""
         rounds.serve(link, [sys.executable, "-B", "-c", code, link.host, self.sha])
 
@@ -147,6 +172,7 @@ assert exchange(10,'claim',cpuset='16-19')=={'job':None}"""
         rounds.dump(rounds.smoke.index(old, cfg["host"]), proof)
         new = self.root / "new"
         self.assertEqual(rounds.coverage(new, cfg)["covered_by"], proof)
+        self.assertIsNone(rounds.coverage(new, rounds.select_slots(cfg, ["20-23"]))["covered_by"])
         self.assertIsNone(rounds.coverage(new, dict(cfg, round_policy={"seed": 3}))["covered_by"])
         self.assertIsNone(rounds.coverage(new, dict(cfg, host="elsewhere"))["covered_by"])
         (folder / "infra_error").touch()

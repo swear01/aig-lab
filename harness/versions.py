@@ -27,7 +27,7 @@ from statistics import mean
 
 from bench import run as bench_run
 from harness.audit import csv_value
-from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, task_statement
+from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, submission_policy, task_statement
 from harness.compare import cpu_memory, scheduling_mode, select_slots
 
 TIE = 1e-9
@@ -75,6 +75,7 @@ def arm(root, config):
     """Load one batch and check that it ran the given config with an image registered there."""
     batch = read(root / "batch.json")
     scheduling = scheduling_mode(batch)
+    policy = submission_policy(batch)
     cfg, _ = load_config(config)
     name = str(config.resolve().relative_to(ROOT))
     image = batch["identity"]["daemon_id"]
@@ -88,8 +89,10 @@ def arm(root, config):
         key = row["case"], row["model"]
         if key in rows or row["case"] not in cases:
             raise ValueError(f"duplicate or unknown case/model in {root.name}: {key}")
+        if row.get("submission_policy", policy) != policy:
+            raise ValueError("usage submission policy differs from batch")
         row.update(batch=batch["id"], host=batch.get("host"), cpu_model=batch.get("cpu_model"),
-                   scheduling_mode=scheduling)
+                   scheduling_mode=scheduling, submission_policy=policy)
         rows[key] = row
         if row["state"] != "verified":
             continue
@@ -97,6 +100,8 @@ def arm(root, config):
         if not label or Path(label).name != label or label == "..":
             raise ValueError("invalid run label")
         run = read(root / label / "run.json")
+        if run.get("submission_policy", policy) != policy:
+            raise ValueError(f"{label}: submission policy differs from batch")
         if run.get("scheduling_mode", "dedicated") != scheduling:
             raise ValueError(f"{label}: scheduling mode differs from batch")
         if ((run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"])
@@ -143,6 +148,8 @@ def pool(roots, config, slot_type=None):
     for data in batches:
         same_cases(first, data)
         batch = data["batch"]
+        if submission_policy(batch) != submission_policy(first["batch"]):
+            raise ValueError("cannot pool different submission policies within a version")
         if batch.get("environment") != first["batch"].get("environment"):
             raise ValueError("cannot pool different environments within a version")
         name = (batch["host"], batch["id"])
@@ -175,7 +182,8 @@ def compare(case, model, record, a, b, depth):
     groups = {}
     for prefix, rows in (("e0", a), ("e1", b)):
         fields = ("batch", "harness_commit", "host", "cpu_model", "label", "effort", "state", "stop", "passed",
-                  "scheduling_mode", "token_status", "seconds", "total", "reasoning", "model_wait", "error")
+                  "scheduling_mode", "submission_policy", "token_status", "seconds", "total", "reasoning",
+                  "model_wait", "error")
         if any(row.get("slot_type") for row in rows):
             fields += ("slot_type", "memory_mib")
         runs = [{k: row.get(k) for k in (*fields, "complete", "solutions")} for row in rows]
@@ -189,7 +197,7 @@ def compare(case, model, record, a, b, depth):
         return pair
     runs = groups["e0"] + groups["e1"]
     mismatch = [k for k in SAME if runs[0].get(k) is None or any(r.get(k) != runs[0][k] for r in runs)]
-    for key in ("slot_type", "memory_mib"):
+    for key in ("slot_type", "memory_mib", "submission_policy"):
         if any(r.get(key) != runs[0].get(key) for r in runs):
             mismatch.append(key)
     if mismatch or runs[0]["mode"] not in ("cpu", "gpu"):
@@ -254,6 +262,10 @@ def summarize(pairs):
               for r in p[side] if r["state"] == "verified"}
     if len(limits) > 1:
         raise ValueError("cannot summarize different CPU memory limits together")
+    policies = {r.get("submission_policy") for p in pairs if p["state"] == "paired" for side in ("e0_runs", "e1_runs")
+                for r in p[side] if r["state"] == "verified"}
+    if len(policies) > 1:
+        raise ValueError("cannot summarize different submission policies together")
     models = {}
     for model in dict.fromkeys(p["model"] for p in pairs):
         rows = [p for p in pairs if p["model"] == model]
@@ -317,6 +329,7 @@ def report(summary, e0, e1):
              f"成本：{COST}。", "",
              f"harness commit：E0 {summary['e0_harness_commit'] or 'unknown'}，"
              f"E1 {summary['e1_harness_commit'] or 'unknown'}。", "",
+             f"提交規則為 E0 {submission_policy(e0['batch'])}，E1 {submission_policy(e1['batch'])}。", "",
              "| 模型 | 配對 | E0 達標率 | E1 達標率 | E0 reward | E1 reward | 面積比幾何平均（樣本） | "
              "E1 優／平／劣 | 只有 E0／只有 E1 達標點 | E0／E1 tokens | E0／E1 秒 |",
              "|---|---:|---:|---:|---:|---:|---|---|---|---|---|"]

@@ -10,6 +10,7 @@ from bench import resources, run
 from harness import cpu_host, flash_capacity, identity, slots
 
 ROOT = Path(__file__).resolve().parents[1]
+SUBMISSION_POLICY = "trailing-blank-normalization"
 TASK = "configs/task.json"
 CPU_BATCH = "configs/batches/e3-cpu-mixed.json"
 VERSIONS = "configs/versions"
@@ -24,6 +25,20 @@ def dump(path, data):
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+def submission_policy(batch):
+    """GPU batches between the verifier change and explicit recording have frozen source hashes."""
+    if "submission_policy" in batch:
+        policy = batch["submission_policy"]
+        if not isinstance(policy, str) or not policy:
+            raise ValueError("invalid submission policy")
+        return policy
+    source = batch.get("source", {})
+    if all(source.get(name) == run.digest((ROOT / name).read_bytes())
+           for name in ("bench/loop.py", "bench/verify.py", "harness/bridge.py")):
+        return SUBMISSION_POLICY
+    return "legacy-unspecified"
 
 
 def label(batch, key, case):
