@@ -93,7 +93,10 @@ def pressure_probe(stack, batch, docker, name, deadline):
         report["host_min_available_mib"] = min(report["host_min_available_mib"], free)
         if free >= policy["shed_mib"]:
             return
-        used = int(current.read_text())
+        try:
+            used = int(current.read_text())
+        except FileNotFoundError as error:
+            raise MemoryPressure(f"container cgroup disappeared with {free} MiB available") from error
         if used <= share:
             return
         try:

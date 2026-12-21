@@ -50,6 +50,9 @@ class OvercommitTests(unittest.TestCase):
             second.close()
             with self.assertRaises(cpu_host.MemoryPressure):
                 a(report)
+            read_text.side_effect = FileNotFoundError()
+            with self.assertRaisesRegex(cpu_host.MemoryPressure, "disappeared"):
+                a(report)
         self.assertEqual(report["host_min_available_mib"], 5000)
 
     def test_ambiguous_host_kill_is_not_model_oom(self):

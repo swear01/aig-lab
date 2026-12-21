@@ -418,10 +418,15 @@ def resume_history(out, batch):
 def audit(out, truth_dir):
     batch = read(out / "batch.json")
     if "predecessor" in batch:
-        from harness import cpu_rollover
         prior = batch["predecessor"]
         check(Path(prior["batch"]).name == prior["batch"] and prior["batch"] != "..", "invalid predecessor")
-        check(cpu_rollover.freeze(out.parent / prior["batch"], batch) == prior, "previous CPU results changed")
+        previous = out.parent / prior["batch"]
+        verify_hash(previous, "batch.json", prior["batch_sha256"])
+        labels = {run_label(batch, k, c) for k in batch["models"] for c in batch["order"]}
+        check(bool(prior["completed"]) and prior["completed"].keys() < labels, "invalid predecessor coverage")
+        for name, digest in prior["completed"].items():
+            verify_hash(previous, f"{name}/run.json", digest)
+            check(not (previous / name / "infra_error").exists(), "invalidated predecessor result")
     if "subscription_stop_percent" in batch or "host_guard" in batch:
         progress = read(out / "progress.json")
         check(not any(progress.get(key) for key in ("awaiting_quota_review", "active", "pending", "halted"))
