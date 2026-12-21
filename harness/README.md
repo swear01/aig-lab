@@ -38,6 +38,32 @@ taskset -c 0-3 /usr/bin/python3 -m harness.cpu_segment --out "$OLD_BATCH" \
 
 DeepSeek Flash 每組上限 1 小時，排隊照常計時。[獨占模式](../configs/batches/e3-explore-flash.json)與[共用模式](../docs/environment.md#flash-共用運算槽)分開比較。啟用共用模式時，先在一台主機將 `BATCH_CONFIG` 設為 [單槽三題設定](../configs/batches/e3-flash-pilot.json)，依下節開批。核對各組 `run.json` 的 `scheduling_mode`、`queue_wait_seconds`、`compute_seconds` 和 cgroup CPU 用量後，再用[四槽十五題設定](../configs/batches/e3-flash-shared.json)。實際並行組數受主機可用記憶體限制。
 
+## 共用輪次
+
+一般三模型批次用[共用輪次](../docs/protocol.md#共用輪次)。協調端與工作端都使用同一個已合併的乾淨 commit。啟動前先在兩端執行 `git fetch origin main` 並確認固定的 SHA，保留舊工作樹以便收回舊輪未完成的組。每台工作機依原有批次步驟準備本機映像、題目、真值表及與該機設定相符的參考檔。沿用個人計費設定，GPU 端只在工作機載入個人 API 環境變數，CPU 端使用已登入的個人訂閱。不要在命令列或佇列中放憑證。
+
+在[設定](../configs/rounds/e3.json)指定的協調機執行一次 `activate`，每個工作端各開一條 `serve`。資料庫留在協調機的本機磁碟。每條連線是獨立程序，經由 SSH 標準輸入輸出交換訊息。工作端不要把日誌輸出到標準輸出。以下的 `$REMOTE_COMMAND` 是該主機已準備好的啟動命令，協調機本身也能以本機命令取代 SSH。
+
+```sh
+POLICY=configs/rounds/e3.json
+QUEUE=/var/tmp/aig-lab/shared-rounds
+taskset -c 0-15 /usr/bin/python3 -m harness.rounds --policy "$POLICY" activate --queue "$QUEUE"
+taskset -c 0-15 /usr/bin/python3 -m harness.rounds --policy "$POLICY" serve \
+  --queue "$QUEUE" --host "$HOST_SHORT" -- ssh -T -o BatchMode=yes "$SSH_ALIAS" "$REMOTE_COMMAND"
+```
+
+工作端在已固定的工作樹中執行下列命令。GPU 派題器使用 16–31，CPU 專組使用 0–3。每次連線用全新私有輸出目錄。只在原本的作業已排空、槽位可用時連入。嘗試目錄各自保存 `assignment.json`、預檢、批次與執行證據，模型看不到佇列內容。每模型首組按實際取得的題目核驗。經完整稽核才回傳成績。
+
+```sh
+taskset -c "$DISPATCH_CPUS" /usr/bin/python3 -m harness.rounds --policy configs/rounds/e3.json worker \
+  --inputs "$INPUTS" --truth-dir "$TRUTH_DIR" --manifest "$MANIFEST" \
+  --references "/var/tmp/aig-lab/refs/$REFS_ID.json" --out "/var/tmp/aig-lab/$BATCH_ID"
+```
+
+佇列會持續開輪並消耗模型用量，直到各主機排空、停批或換版。協調機使用系統時間計算到期，若時鐘大幅跳動，須核對活動中的租約和額外用量。每 15 秒續租，180 秒未續租可重派。工作端提前 45 秒停止未獲確認的工作。協調端建立 `$QUEUE/drain-$HOST_SHORT` 可讓單機停止領新題，待既有工作結束後移除標記再連線。若有資源、備份或基礎設施停批，檢查原始紀錄，條件恢復後另開新連線，原輪次由資料庫延續。切版時在新工作樹啟用新 pin。舊工作端在原輪全部派完後自行排空，再以新 commit 連線。若有舊輪待重派，用原 commit 重新連入，該版本不會再開新輪。
+
+整輪報表位於 `$QUEUE/round-<輪號>/`，以 `summary.json` 為完成標記。若成績入庫後發布中斷，用相同協調端命令將 `activate` 改成 `export`，並加上 `--round <輪號>`。未收齊不發布。個別主機的工作目錄不適用舊版整批稽核指令。
+
 ## 開批與核對
 
 指定新的私有目錄。以下命令會使用模型額度，僅在獲准後執行。
