@@ -6,6 +6,7 @@
 
 - 主機需要 Linux、cgroup v2、本機 Docker 及該批模型的用戶端。Pi、Claude Code 和 Codex CLI 依批次選用。先確認各模型路由、費用政策與機器上的可用核心。內圈只取得本題公開文字及離線容器的工具入口。
 - [Astra 上限參考](../configs/batches/e3-astra.json) 需要已登入 ChatGPT 且支援 `isolatedDynamicTools` 的 Codex CLI（已驗證 0.179.0）。同機並行時，一般批次用[其餘三槽](../configs/batches/e3-explore-three-slots.json)。兩批各自準備參考檔、紀錄目錄與稽核。
+- Astra 每批開始前，操作者先查共用訂閱剩餘配額，保留日常工作所需用量。`batch.json` 的 `clients.codex` 記錄 CLI 版本。啟用 `quota_review_after_first` 時，首組正常結束或逾時且通過基礎設施檢查後，派題器把 `awaiting_quota_review: true` 寫入 `progress.json`，以狀態 0 結束，尚未完成全批稽核。沿用前批試跑也會暫停。此時先查配額消耗與首組用量，確認足夠才用[原批次續跑](#開批與核對)的 `--resume` 接續。首組成績保留。餘額不足就暫緩續跑，讓一般批次使用空槽。請勿在暫停時串接獨立稽核。
 - 核對 `$BATCH_CONFIG` 的模型、允許的回應 ID、強度、題序、時限、子代理上限、深度與映像。每組主模型與助手共用單一時限。使用原生 token 政策。題單、函數與目標深度由外圈先行審核。
 - 將 `AIG_HOST_1` 匯出為指定主機的短名稱，只在該機啟動排程器。這台主機依設定的槽位處理完整題序。解析後的主機清單寫入私有 `batch.json`。
 - `resources` 指向 [E0 GPU 資源檔](../configs/resources/e0-gpu.json)。各運算槽按 `cpusets` 上鎖，每槽必須恰好是共用同一個 L2 的無 SMT 核心組。槽位共用 GPU，排隊計時。檢查 `run.json` 的 `host`、`cpu_model`、`cgroup`、`cpu_interference` 與 `gpu_sampling`。整卡程序數與顯存峰值含其他使用者，兩者都只代表取樣瞬間所見。

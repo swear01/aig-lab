@@ -36,9 +36,9 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
     if first.keys() <= done.keys() and (root / "smoke-passed.json").exists():
         first.clear()  # Resuming after a pass must not replace a newer host check.
 
-    def record():
+    def record(**extra):
         dump(root / "progress.json", dict(done=done, active=list(active.values()),
-             pending=len(pending), halted=halted))
+             pending=len(pending), halted=halted, **extra))
 
     checked = {}
     for name, alias in first.items():
@@ -86,6 +86,9 @@ def schedule(root, batch, truth_dir, completed, agents, endpoint):
                     record()
                     raise
                 first.clear()
+            if batch.get("quota_review_after_first") and not halted and len(done) == 1 and pending:
+                record(awaiting_quota_review=True)
+                return "quota_review"
     if halted:
         raise RuntimeError("dispatch halted, see private run records")
 
@@ -126,9 +129,12 @@ def main():
             # A dead dispatcher can leave workers that still write into their run dirs.
             with slots.batch_lock(args.out, "workers"):
                 done = resume.set_aside(args.out, batch, digest)
-            dispatch(args.out, batch, args.truth_dir, done)
+            result = dispatch(args.out, batch, args.truth_dir, done)
         else:
-            dispatch(args.out, preflight.prepare(args, cfg, profile), args.truth_dir)
+            result = dispatch(args.out, preflight.prepare(args, cfg, profile), args.truth_dir)
+        if result == "quota_review":
+            print("First run saved. Check subscription quota before --resume. Audit after completion.")
+            return 0
     return audit.export(args.out, audit.audit(args.out, args.truth_dir))
 
 

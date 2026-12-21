@@ -16,7 +16,14 @@ class AstraConfigTest(unittest.TestCase):
         self.assertEqual((model["adapter"], model["model"], model["effort"]), ("codex", "gpt-6.3-astra", "high"))
         self.assertEqual(billing.choose(model), dict(requested="subscription", effective="subscription"))
         original["machines"][0]["cpusets"] = original["machines"][0]["cpusets"][:1]
-        self.assertEqual(cfg, dict(original, models=cfg["models"]))
+        self.assertEqual(cfg, dict(original, models=cfg["models"], quota_review_after_first=True))
+
+    def test_quota_pause_requires_one_dedicated_slot(self):
+        raw = read(self.path)
+        raw["machines"][0]["cpusets"].append("20-23")
+        with patch("harness.common.read", side_effect=lambda p: raw if p == self.path else read(p)), \
+                self.assertRaisesRegex(ValueError, "single dedicated Codex slot"):
+            load_config(self.path)
 
     def test_other_models_use_remaining_slots(self):
         original, _ = load_config(self.path.with_name("e3-explore.json"))

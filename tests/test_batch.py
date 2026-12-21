@@ -97,6 +97,34 @@ class BatchTest(unittest.TestCase):
         (prior / name / "run.json").write_text("{}")
         self.assertIsNone(smoke.plan(current, cfg)["covered_by"])
 
+    def test_astra_quota_review_only_after_first_accepted_run(self):
+        cfg, _ = load_config(ROOT / "configs/batches/e3-astra.json")
+        cfg = dict(cfg, cpusets=cfg["machines"][0]["cpusets"])
+        name = label(cfg, "astra", cfg["order"][0])
+        for first in ({"astra": name}, {}):
+            cfg["smoke"] = dict(first=first)
+            with self.subTest(first=first), patch("harness.batch.ProcessPoolExecutor") as factory, \
+                    patch("builtins.print"), patch.object(smoke, "check_run", return_value="subscription"), \
+                    patch.object(smoke, "publish") as publish:
+                pool = factory.return_value.__enter__.return_value
+                result = Future()
+                result.set_result("auto")
+                pool.submit.return_value = result
+                self.assertEqual(batch.dispatch(self.root, cfg, self.root), "quota_review")
+                self.assertEqual(pool.submit.call_count, 1)
+                self.assertEqual(publish.call_count, int(bool(first)))
+                paused = read(self.root / "progress.json")
+                self.assertEqual(paused, dict(done={name: "auto"}, active=[], halted=False,
+                                              pending=len(cfg["order"]) - 1, awaiting_quota_review=True))
+                if first:
+                    dump(self.root / "smoke-passed.json", {})
+                self.assertIsNone(batch.dispatch(self.root, cfg, self.root, paused["done"]))
+                self.assertEqual(pool.submit.call_count, len(cfg["order"]))
+                progress = read(self.root / "progress.json")
+                self.assertNotIn("awaiting_quota_review", progress)
+                self.assertEqual(progress["pending"], 0)
+                self.assertEqual(len(progress["done"]), len(cfg["order"]))
+
     def test_inline_checks_do_not_block_refill(self):
         cfg = dict(self.cfg, cpusets=self.cfg["machines"][0]["cpusets"])
         cfg["smoke"] = dict(first={k: label(cfg, k, cfg["order"][0]) for k in cfg["models"]})
