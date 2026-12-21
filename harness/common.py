@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from bench import resources, run
-from harness import flash_capacity, identity, slots
+from harness import cpu_host, flash_capacity, identity, slots
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = "configs/task.json"
@@ -105,7 +105,7 @@ def render_prompt(env, task_text, seconds, children, public):
 
 MODEL_KEYS = {"adapter", "provider", "model", "effort", "allowed_responses"}
 # Absent in configs written before these existed; those batches ran with the clients' own defaults.
-OPTIONAL_KEYS = {"auto_compact_tokens", "scheduling", "subscription_stop_percent"}
+OPTIONAL_KEYS = {"cpu_layout", "host_guard", "auto_compact_tokens", "scheduling", "subscription_stop_percent"}
 OPTIONAL_MODEL_KEYS = {"context_window", "billing", "api"}
 
 
@@ -126,6 +126,11 @@ def validate_billing(model):
         raise ValueError("invalid billing settings")
 
 
+def environment_file(cfg):
+    name = "environment-cpu.json" if cfg.get("gpu") == "none" else "environment.json"
+    return ROOT / VERSIONS / cfg["version"] / name
+
+
 def load_config(path):
     if path.resolve().parent != ROOT / "configs/batches":
         raise ValueError("expected a repository batch config")
@@ -135,12 +140,20 @@ def load_config(path):
                 "machines", "sample_seconds", "gpu_query_seconds", "gpu", "provider_retry", "python"}
     if not isinstance(cfg, dict):
         raise ValueError("expected a batch object")
+    cpu = cfg.get("gpu") == "none"
+    if cpu:
+        required.remove("gpu_query_seconds")
+        required.update(("cpu_layout", "host_guard"))
+    elif "host_guard" in cfg or "cpu_layout" in cfg:
+        raise ValueError("CPU exceptions require the dedicated CPU profile")
     if not required <= cfg.keys() or cfg.keys() - required - OPTIONAL_KEYS:
         raise ValueError(f"missing or unexpected config keys: {required ^ (cfg.keys() - OPTIONAL_KEYS)}")
     compact = cfg.get("auto_compact_tokens")
     if "auto_compact_tokens" in cfg and (type(compact) is not int or compact < 100000):
         raise ValueError("invalid auto_compact_tokens")
     for field in ("sample_seconds", "gpu_query_seconds", "children", "duration", "archive_seconds", "preflight_seconds", "depth"):
+        if cpu and field == "gpu_query_seconds":
+            continue
         minimum = 0 if field in ("depth", "children") else 1
         if type(cfg[field]) is not int or cfg[field] < minimum:
             raise ValueError(f"invalid {field}")
@@ -160,7 +173,7 @@ def load_config(path):
     if cfg["task"] != TASK:
         raise ValueError("unexpected task statement file")
     cfg = dict(cfg, image=read(ROOT / VERSIONS / version / "image.json"),
-               environment=read(ROOT / VERSIONS / version / "environment.json"), task_text=read(ROOT / TASK))
+               environment=read(environment_file(cfg)), task_text=read(ROOT / TASK))
     validate_environment(cfg["environment"])
     if not isinstance(cfg["task_text"], dict) or cfg["task_text"].keys() != {"goal", "submit"} or not all(
             isinstance(v, str) for v in cfg["task_text"].values()):
@@ -196,16 +209,22 @@ def load_config(path):
             or not order or len(set(order)) != len(order)):
         raise ValueError("invalid case order")
     name = cfg["resources"]
-    if name != "configs/resources/e0-gpu.json" or cfg["gpu"] != "shared":
+    if cpu:
+        if (name != "configs/resources/cpu-mixed.json" or path.name != "e3-cpu-mixed.json"
+                or "scheduling" in cfg or cfg["version"] != "e3"):
+            raise ValueError("invalid CPU host configuration")
+    elif name != "configs/resources/e0-gpu.json" or cfg["gpu"] != "shared":
         raise ValueError("shared GPU runs require the E0 GPU profile")
     profile, _ = resources.load(ROOT / name)
-    if not profile["gpus"] or not cfg["machines"] or not isinstance(cfg["machines"], list):
+    if (not cpu and not profile["gpus"]) or not cfg["machines"] or not isinstance(cfg["machines"], list):
         raise ValueError("expected a GPU and machine list")
     for item in cfg["machines"]:
         if (not isinstance(item, dict) or set(item) != {"host", "cpusets", "root"}
                 or item["root"] != "/var/tmp/aig-lab/<batch>/"):
             raise ValueError("invalid machine configuration")
         slots.validate_slots(profile, item["cpusets"])
+    if cpu:
+        cpu_host.validate(cfg, profile)
     codex = any(m["adapter"] == "codex" for m in cfg["models"].values())
     if codex or "subscription_stop_percent" in cfg:
         stop = cfg.get("subscription_stop_percent")
@@ -222,7 +241,7 @@ def load_config(path):
 def fingerprint(config, cfg):
     version = ROOT / VERSIONS / cfg["version"]
     paths = [config.resolve(), ROOT / cfg["resources"], ROOT / TASK, ROOT / "configs/billing.json",
-             version / "environment.json", version / "image.json"]
+             environment_file(cfg), version / "image.json"]
     if "scheduling" in cfg:
         paths.append(ROOT / "configs/batches/e3-explore-flash.json")
     for folder in ("bench", "harness"):

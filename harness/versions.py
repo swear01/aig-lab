@@ -4,6 +4,7 @@
         --e1-config configs/batches/B.json --out /var/tmp/aig-lab/NEW_DIR
 
 Repeat --extra-e0 PATH or --extra-e1 PATH to add batches under the corresponding config.
+Select --slot-type P or E for mixed CPU batches.
 Each batch needs batch.json, cases.jsonl, usage.json from harness.audit and per-run records.
 A pair is one case and model. It is compared only when verified runs on both sides agree on
 effort, scheduling mode, CPU/GPU mode, resource profile, task statement, truth table, time
@@ -27,7 +28,7 @@ from statistics import mean
 from bench import run as bench_run
 from harness.audit import csv_value
 from harness.common import ROOT, dump, load_config, public_text, read, render_prompt, task_statement
-from harness.compare import scheduling_mode
+from harness.compare import scheduling_mode, select_slots
 
 TIE = 1e-9
 SAME = ("effort", "mode", "scheduling_mode", "profile", "task_sha256", "truth", "timeout", "children",
@@ -98,7 +99,8 @@ def arm(root, config):
         run = read(root / label / "run.json")
         if run.get("scheduling_mode", "dedicated") != scheduling:
             raise ValueError(f"{label}: scheduling mode differs from batch")
-        if (run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"]):
+        if ((run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"])
+                or run.get("slot_type") != row.get("slot_type")):
             raise ValueError(f"usage and run disagree: {label}")
         if run["versions"]["image_id"] != image:
             raise ValueError(f"{label} ran another image than its batch")
@@ -133,7 +135,7 @@ def same_cases(e0, e1):
         raise ValueError("the two batches use different depth targets")
 
 
-def pool(roots, config):
+def pool(roots, config, slot_type=None):
     batches = [arm(root, config) for root in roots]
     first = batches[0]
     rows, commits = {}, {}
@@ -146,7 +148,7 @@ def pool(roots, config):
         if name in commits:
             raise ValueError(f"duplicate batch: {name}")
         commits[name] = data["commit"] or "unknown"
-        for key, row in data["rows"].items():
+        for key, row in select_slots(batch, data["rows"], slot_type).items():
             rows.setdefault(key, []).append(dict(row, harness_commit=commits[name]))
     return dict(first, rows=rows, commit=", ".join(dict.fromkeys(commits.values())),
                 names=", ".join(f"{host}/{bid}" for host, bid in commits))
@@ -169,6 +171,8 @@ def compare(case, model, record, a, b, depth):
     for prefix, rows in (("e0", a), ("e1", b)):
         fields = ("batch", "harness_commit", "host", "cpu_model", "label", "effort", "state", "stop", "passed",
                   "scheduling_mode", "token_status", "seconds", "total", "reasoning", "model_wait", "error")
+        if any(row.get("slot_type") for row in rows):
+            fields += ("slot_type",)
         runs = [{k: row.get(k) for k in (*fields, "complete", "solutions")} for row in rows]
         pair[f"{prefix}_runs"] = runs
         if len(rows) == 1:
@@ -180,6 +184,8 @@ def compare(case, model, record, a, b, depth):
         return pair
     runs = groups["e0"] + groups["e1"]
     mismatch = [k for k in SAME if runs[0].get(k) is None or any(r.get(k) != runs[0][k] for r in runs)]
+    if any(r.get("slot_type") != runs[0].get("slot_type") for r in runs):
+        mismatch.append("slot_type")
     if mismatch or runs[0]["mode"] not in ("cpu", "gpu"):
         pair.update(state="environment_mismatch", mismatch=mismatch or ["mode"])
         return pair
@@ -234,6 +240,10 @@ def nested_mean(pairs, value):
 
 
 def summarize(pairs):
+    slots = {r.get("slot_type") for p in pairs for side in ("e0_runs", "e1_runs")
+             for r in p[side] if r["state"] == "verified"}
+    if len(slots) > 1:
+        raise ValueError("cannot summarize different CPU slot types together")
     models = {}
     for model in dict.fromkeys(p["model"] for p in pairs):
         rows = [p for p in pairs if p["model"] == model]
@@ -273,7 +283,10 @@ def summarize(pairs):
         overall[f"{field}_difference"] = (mean(diffs) if len(sets) == 1 and models
                                           and all(d is not None for d in diffs) else None)
     overall["same_cases_for_all_models"] = len(sets) == 1
-    return dict(models=models, overall=overall, cost=COST, tie_tolerance=TIE)
+    summary = dict(models=models, overall=overall, cost=COST, tie_tolerance=TIE)
+    if slots and None not in slots:
+        summary["slot_type"] = slots.pop()
+    return summary
 
 
 def report(summary, e0, e1):
@@ -284,7 +297,8 @@ def report(summary, e0, e1):
         missing = m[f"{name}_{field}_incomplete"]
         return f"不可用（{missing} 組不完整）" if missing else show(m[f"{name}_{field}_sum"])
 
-    lines = ["# E0 對 E1 比較", "",
+    slot = f"（CPU {summary['slot_type']} 核）" if "slot_type" in summary else ""
+    lines = ["# E0 對 E1 比較" + slot, "",
              f"E0 {e0['names']}（{e0['batch']['config']}），E1 {e1['names']}（{e1['batch']['config']}）。"
              f"成本：{COST}。", "",
              f"harness commit：E0 {summary['e0_harness_commit'] or 'unknown'}，"
@@ -313,9 +327,9 @@ def report(summary, e0, e1):
     return "\n".join(lines) + "\n"
 
 
-def export(e0_root, e1_root, e0_config, e1_config, out, extra_e0=(), extra_e1=()):
-    e0 = pool([e0_root, *extra_e0], e0_config)
-    e1 = pool([e1_root, *extra_e1], e1_config)
+def export(e0_root, e1_root, e0_config, e1_config, out, extra_e0=(), extra_e1=(), slot_type=None):
+    e0 = pool([e0_root, *extra_e0], e0_config, slot_type)
+    e1 = pool([e1_root, *extra_e1], e1_config, slot_type)
     same_cases(e0, e1)
     if e0["image"] == e1["image"]:
         raise ValueError("E0 and E1 ran the same image")
@@ -347,11 +361,13 @@ def main():
     parser.add_argument("--e1-config", required=True, type=Path)
     parser.add_argument("--extra-e0", action="append", type=Path, default=[])
     parser.add_argument("--extra-e1", action="append", type=Path, default=[])
+    parser.add_argument("--slot-type", choices=("P", "E"))
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if Path("/var/tmp/aig-lab").resolve() not in args.out.resolve().parents:
         parser.error("use a new private directory under /var/tmp/aig-lab/")
-    return export(args.e0, args.e1, args.e0_config, args.e1_config, args.out, args.extra_e0, args.extra_e1)
+    return export(args.e0, args.e1, args.e0_config, args.e1_config, args.out,
+                  args.extra_e0, args.extra_e1, args.slot_type)
 
 
 if __name__ == "__main__":

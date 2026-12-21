@@ -12,8 +12,8 @@ import tempfile
 
 from bench import loop, resources, run
 from bench.verify import truth_rows, verify
-from harness import adapters, slots, timing
-from harness.common import ROOT, VERSIONS, TASK, label as run_label, public_text, read, render_prompt, task_statement
+from harness import adapters, cpu_host, slots, timing
+from harness.common import ROOT, VERSIONS, TASK, environment_file, label as run_label, public_text, read, render_prompt, task_statement
 
 
 def check(condition, message):
@@ -260,14 +260,30 @@ def check_infrastructure(folder, batch, record, alias):
           for k in ("config_digest", "layers")), "wrong frozen image")
     check(record["host"] == batch["host"] and record["cpu_model"] == batch["cpu_model"], "wrong host")
     gpu = record["gpu_sampling"]
-    check(record["gpu"] == batch["gpu"] and gpu["count"] == len(gpu["samples"]) > 0
-          and "error" not in gpu, "missing or failed GPU measurement")
+    cpu = batch["gpu"] == "none"
+    if cpu:
+        check(record["mode"] == "cpu" and record["gpu"] == "none" and gpu is None
+              and batch["gpu_status"] is None, "unexpected GPU on CPU-only host")
+        check(run.digest(batch["host"].encode()) == batch["cpu_layout"]["host_sha256"], "wrong CPU-only host")
+        check(record["host_guard"] == batch["host_guard"], "CPU host policy mismatch")
+        cpu_host.check_run(record, batch["host_guard"])
+    else:
+        check(record["mode"] == "gpu" and record["gpu"] == batch["gpu"]
+              and gpu["count"] == len(gpu["samples"]) > 0 and "error" not in gpu, "missing or failed GPU measurement")
     check(record["cpu_interference"]["capacity_seconds"] > 0, "missing CPU measurement")
     verify_hash(folder.parent, "batch.json", record["batch_sha256"])
     limits = record["resources"]
     profile, raw = resources.load(run.ROOT / batch["resources"])
     check(profile == limits["profile"] and run.digest(raw) == limits["sha256"], "resource profile drift")
     scheduling = {}
+    if cpu:
+        cpu_host.validate(batch, profile)
+        layout = batch["cpu_layout"]
+        slot = limits["cpuset"]
+        expected = "P" if slot == layout["p_cpus"] else "E"
+        check(slot == record["cpuset"] and record["slot_type"] == expected
+              and slot in [layout["p_cpus"], *layout["e_cpus"]], "CPU slot type mismatch")
+        scheduling = dict(slot_type=expected, host_min_available_mib=record["host_min_available_mib"])
     if "scheduling" in batch:
         scheduling = shared_usage(batch, record, profile)
     else:
@@ -328,7 +344,7 @@ def audit_run(folder, batch, case, truth, alias):
     return dict(seconds=record["elapsed"], stop=record["stop_class"], cgroup=record["cgroup"],
                 host=record["host"], cpu_model=record["cpu_model"], mode=record["mode"],
                 cpu_interference=record["cpu_interference"],
-                gpu_sampling=dict({k: v for k, v in gpu.items() if k != "samples"},
+                gpu_sampling=None if gpu is None else dict({k: v for k, v in gpu.items() if k != "samples"},
                                   slowest_query_seconds=max((q["seconds"] for s in gpu["samples"] for q in s.get("queries", [])
                                                              if "seconds" in q), default=None)),
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
@@ -400,16 +416,16 @@ def resume_history(out, batch):
 
 def audit(out, truth_dir):
     batch = read(out / "batch.json")
-    if "subscription_stop_percent" in batch:
+    if "subscription_stop_percent" in batch or "host_guard" in batch:
         progress = read(out / "progress.json")
         check(not any(progress.get(key) for key in ("awaiting_quota_review", "active", "pending", "halted"))
               and len(progress["done"]) == len(batch["models"]) * len(batch["order"]),
-              "cannot audit incomplete Codex batch")
+              "cannot audit incomplete Codex or CPU batch")
     check(batch["models"] and batch["order"] and batch["source"], "empty batch")
     for name, digest in batch["source"].items():
         verify_hash(run.ROOT, name, digest)
     version = ROOT / VERSIONS / batch["version"]
-    check(batch["environment"] == read(version / "environment.json") and batch["image"] == read(version / "image.json")
+    check(batch["environment"] == read(environment_file(batch)) and batch["image"] == read(version / "image.json")
           and batch["task_text"] == read(ROOT / TASK), "batch copy differs from the version files")
     verify_hash(out, "cases.jsonl", batch["cases_sha256"])
     cases = [json.loads(line) for line in (out / "cases.jsonl").read_text().splitlines()]

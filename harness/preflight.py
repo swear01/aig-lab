@@ -143,7 +143,10 @@ def check_image(root, batch, records, profile):
             raise RuntimeError(f"container preflight failed in {folder.name}")
         return (folder / "solver.stdout").read_bytes()
 
-    with slots.reserve(profile, cpuset):
+    cpu = batch["gpu"] == "none"
+    if cpu != (profile["gpus"] == []):
+        raise ValueError("GPU selection does not match the resource profile")
+    with slots.reserve(profile, cpuset, **({"cpu_layout": batch["cpu_layout"]} if cpu else {})):
         for record in records:
             folder = root / "cases" / record["id"]
             if probe(folder, FUNCTION_CHECK).decode().strip() != record["normalized_truth_sha256"]:
@@ -162,12 +165,19 @@ def freeze(args, cfg, work):
     if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--", "bench", "harness", "configs"],
                                text=True):
         raise ValueError("uncommitted changes in bench, harness or configs")
+    cpu = cfg["gpu"] == "none"
+    if cpu and not cfg.get("cpu_layout"):
+        raise ValueError("CPU-only batch requires a CPU layout")
     batch = dict(cfg, mode="development",
                  id=args.out.name, config=str(args.config.resolve().relative_to(ROOT)),
                  references=REFERENCES, source=fingerprint(args.config, cfg),
-                 gpu_status=slots.gpu_status(timeout=cfg["gpu_query_seconds"]), host_verifier_python=sys.version,
-                 host_python=sys.executable,
+                 gpu_status=None if cpu else slots.gpu_status(timeout=cfg["gpu_query_seconds"]),
+                 host_verifier_python=sys.version, host_python=sys.executable,
                  cpu=platform.machine(), argv=sys.argv)
+    if cpu:
+        batch["references"] = [*REFERENCES, "docs/protocol.md#混合核心-cpu-專組",
+                               "docs/environment.md#混合核心-cpu-專組"]
+        batch["submission_policy"] = "trailing-blank-normalization"
     if "scheduling" in batch:
         batch["references"] = [*REFERENCES, "docs/proposal.md#實驗", "docs/protocol.md#環境與模型",
                                "docs/environment.md#flash-共用運算槽"]

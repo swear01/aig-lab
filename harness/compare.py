@@ -2,7 +2,7 @@
 
 Run python3 -m harness.compare A B --out NEW_DIR. Both inputs need usage.json
 and per-run records with the actual host and mode. Shared compute also requires
-batch.json. Unmatched rows remain visible.
+batch.json. Select --slot-type P or E for mixed CPU batches. Unmatched rows remain visible.
 """
 
 import argparse
@@ -25,7 +25,21 @@ def scheduling_mode(batch):
     return policy["mode"]
 
 
-def index(root):
+def select_slots(batch, rows, slot_type):
+    """Keep unverified rows without a known slot visible in either report."""
+    if batch.get("cpu_layout") or any(r.get("slot_type") is not None for r in rows.values()):
+        if slot_type not in ("P", "E"):
+            raise ValueError("mixed CPU batches require --slot-type P or E")
+        for row in rows.values():
+            if row["state"] == "verified" and (row.get("mode") != "cpu" or row.get("slot_type") not in ("P", "E")):
+                raise ValueError("missing or invalid CPU slot type")
+        return {k: r for k, r in rows.items() if r.get("slot_type") in (None, slot_type)}
+    if slot_type is not None:
+        raise ValueError("--slot-type requires a mixed CPU batch")
+    return rows
+
+
+def index(root, slot_type=None):
     try:
         batch = read(root / "batch.json")
     except FileNotFoundError:
@@ -46,19 +60,22 @@ def index(root):
         run = read(root / label / "run.json")
         if run.get("scheduling_mode", "dedicated") != scheduling:
             raise ValueError(f"{label}: scheduling mode differs from batch")
-        if (run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"]):
+        if ((run["case_name"], run["model"], run["requested_effort"]) != (*key, row["effort"])
+                or run.get("slot_type") != row.get("slot_type")):
             raise ValueError(f"usage and run disagree: {label}")
         row.update(host=run.get("host"), mode=run.get("mode"), profile=run["resources"]["sha256"],
                    image=run["versions"]["image_id"], truth=run["truth_sha256"],
                    timeout=run["timeout"], children=run["max_parallel_children"],
                    provider_retry=run.get("provider_retry"))
-    return rows
+    return select_slots(batch, rows, slot_type)
 
 
 def compare(case, model, a, b):
     pair = dict(case=case, model=model, state="missing_or_unusable")
     metrics = ("ands", "depth", "seconds", "first_seconds", "total", "output")
     for prefix, row in (("a", a), ("b", b)):
+        if row.get("slot_type"):
+            pair[f"{prefix}_slot_type"] = row["slot_type"]
         for field in ("effort", "host", "mode", "scheduling_mode", "state", "stop", "passed", "token_status", *metrics):
             pair[f"{prefix}_{field}"] = row.get(field)
     if any(row.get("state") != "verified" or not row.get("effort") for row in (a, b)):
@@ -69,7 +86,7 @@ def compare(case, model, a, b):
     required = ("host", "mode", "scheduling_mode", "profile", "image", "prompt_sha256", "truth", "timeout", "served",
                 "provider_retry")
     if (any(not a.get(k) or a[k] != b.get(k) for k in required) or a["children"] != b["children"]
-            or a["mode"] not in ("cpu", "gpu")):
+            or a["mode"] not in ("cpu", "gpu") or a.get("slot_type") != b.get("slot_type")):
         pair["state"] = "environment_mismatch"
         return pair
     pair["state"] = "paired"
@@ -85,8 +102,8 @@ def compare(case, model, a, b):
     return pair
 
 
-def export(left, right, out):
-    a, b = index(left), index(right)
+def export(left, right, out, slot_type=None):
+    a, b = index(left, slot_type), index(right, slot_type)
     keys = sorted(a.keys() | b.keys())
     if not keys:
         raise ValueError("no rows to compare")
@@ -104,11 +121,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("left", type=Path)
     parser.add_argument("right", type=Path)
+    parser.add_argument("--slot-type", choices=("P", "E"))
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if Path("/var/tmp/aig-lab").resolve() not in args.out.resolve().parents:
         parser.error("use a new private directory under /var/tmp/aig-lab/")
-    return export(args.left, args.right, args.out)
+    return export(args.left, args.right, args.out, args.slot_type)
 
 
 if __name__ == "__main__":
