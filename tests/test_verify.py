@@ -32,6 +32,46 @@ class VerifyTests(unittest.TestCase):
         data = b"aig 65 1 0 1 64\n130\n" + bytes([2, 0])*63 + bytes([128, 1, 0])
         self.assertEqual(verify(data, b"10")["ands"], 1)
 
+    def test_ascii_error_positions(self):
+        header = b"aag 2 1 0 1 1\n"
+        body = header + b"2\n4\n"
+        for data, message in (
+            (b"debug\n", "line 1.*aag M I 0 O A"),
+            (b"aag 2 1 0 x 1\n", "line 1, field 5.*decimal"),
+            (header + b"3\n", "literal 3 on line 2.*even"),
+            (header + b"2\n4", "line 3.*newline"),
+            (body, "Missing AIGER line 4"),
+            (b"aig 1 1 0 1 0\n4\n", "Undefined output literal 4 on line 2"),
+            (body + b"4 2 6\n", "Undefined AND operand 6 on line 4"),
+            (body + b"4 4 2\n", "Cycle through AND literal 4 on line 4"),
+            (body + b"4 2\n", "line 4.*lhs rhs rhs.*3 unsigned"),
+            (body + b"4 -1 2\n", "line 4.*field 2.*decimal"),
+            (body + b"2 0 2\n", "repeated literal 2 on line 4"),
+        ):
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, message):
+                verify(data, b"10")
+
+    def test_symbol_diagnostics_keep_strict_validation(self):
+        graph = b"aag 1 1 0 1 0\r\n2\r\n2\r\ni0 input\r\n"
+        for tail, message in (
+            (b"\n", "blank line at line 5.*Remove"),
+            (b"\r\n", "blank line at line 5.*Remove"),
+            (b"\no0 name\n", "blank line at line 5"),
+            (b"debug\n", "trailing data at line 5.*stderr"),
+            (b"i0 again\n", "symbol index 0 at line 5.*once"),
+            (b"o1 out\n", "symbol index 1 at line 5.*zero-based"),
+            (b"ox out\n", "symbol index at line 5.*decimal"),
+        ):
+            with self.subTest(tail=tail), self.assertRaisesRegex(ValueError, message):
+                verify(graph + tail, b"10")
+        self.assertTrue(verify(graph + b"o0 out\nc\nnotes\n", b"10")["equivalent"])
+
+    def test_binary_error_offsets(self):
+        prefix = b"aig 1 0 0 1 1\n2\n"
+        for body, offset in ((b"\x80", 1), (b"\x80" * 3, 2), (b"\0\0", 0), (b"\2\0\n", 2)):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, f"byte offset {len(prefix) + offset}"):
+                verify(prefix + body, b"0")
+
     def test_malformed(self):
         for data in (b"", b"aig 0 0 0 0 0\n", b"aig 1 0 1 1 0\n0\n0\n",
                      b"aig 1 0 0 1 1\n2\n\x80", b"aig 0 0 0 1 0\n2\n",
