@@ -16,7 +16,7 @@ class AstraConfigTest(unittest.TestCase):
         self.assertEqual((model["adapter"], model["model"], model["effort"]), ("codex", "gpt-6.3-astra", "high"))
         self.assertEqual(billing.choose(model), dict(requested="subscription", effective="subscription"))
         original["machines"][0]["cpusets"] = original["machines"][0]["cpusets"][:1]
-        self.assertEqual(cfg, dict(original, models=cfg["models"], quota_review_after_first=True))
+        self.assertEqual(cfg, dict(original, models=cfg["models"], subscription_stop_percent=30))
 
     def test_quota_pause_requires_one_dedicated_slot(self):
         raw = read(self.path)
@@ -24,6 +24,17 @@ class AstraConfigTest(unittest.TestCase):
         with patch("harness.common.read", side_effect=lambda p: raw if p == self.path else read(p)), \
                 self.assertRaisesRegex(ValueError, "single dedicated Codex slot"):
             load_config(self.path)
+
+    def test_require_bounded_quota(self):
+        raw = read(self.path)
+        with patch("harness.common.read", side_effect=lambda p: raw if p == self.path else read(p)):
+            for bad in (0, 101, True, "30", None):
+                raw["subscription_stop_percent"] = bad
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "subscription_stop_percent"):
+                    load_config(self.path)
+            del raw["subscription_stop_percent"]
+            with self.assertRaisesRegex(ValueError, "subscription_stop_percent"):
+                load_config(self.path)
 
     def test_other_models_use_remaining_slots(self):
         original, _ = load_config(self.path.with_name("e3-explore.json"))

@@ -105,7 +105,7 @@ def render_prompt(env, task_text, seconds, children, public):
 
 MODEL_KEYS = {"adapter", "provider", "model", "effort", "allowed_responses"}
 # Absent in configs written before these existed; those batches ran with the clients' own defaults.
-OPTIONAL_KEYS = {"auto_compact_tokens", "scheduling", "quota_review_after_first"}
+OPTIONAL_KEYS = {"auto_compact_tokens", "scheduling", "subscription_stop_percent"}
 OPTIONAL_MODEL_KEYS = {"context_window", "billing", "api"}
 
 
@@ -206,11 +206,14 @@ def load_config(path):
                 or item["root"] != "/var/tmp/aig-lab/<batch>/"):
             raise ValueError("invalid machine configuration")
         slots.validate_slots(profile, item["cpusets"])
-    if "quota_review_after_first" in cfg and (
-            cfg["quota_review_after_first"] is not True or "scheduling" in cfg or len(cfg["models"]) != 1
-            or next(iter(cfg["models"].values()))["adapter"] != "codex"
-            or any(len(item["cpusets"]) != 1 for item in cfg["machines"])):
-        raise ValueError("quota review requires a single dedicated Codex slot")
+    codex = any(m["adapter"] == "codex" for m in cfg["models"].values())
+    if codex or "subscription_stop_percent" in cfg:
+        stop = cfg.get("subscription_stop_percent")
+        if type(stop) is not int or not 0 < stop <= 100:
+            raise ValueError("Codex needs a valid subscription_stop_percent")
+        if (not codex or "scheduling" in cfg or len(cfg["models"]) != 1
+                or any(len(item["cpusets"]) != 1 for item in cfg["machines"])):
+            raise ValueError("quota review requires a single dedicated Codex slot")
     if "scheduling" in cfg:
         flash_capacity.validate(cfg, read(ROOT / "configs/batches/e3-explore-flash.json")["models"])
     return cfg, profile

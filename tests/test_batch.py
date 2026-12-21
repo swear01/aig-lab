@@ -97,13 +97,15 @@ class BatchTest(unittest.TestCase):
         (prior / name / "run.json").write_text("{}")
         self.assertIsNone(smoke.plan(current, cfg)["covered_by"])
 
-    def test_astra_quota_review_only_after_first_accepted_run(self):
+    def test_astra_quota_before_each_run_and_on_resume(self):
         cfg, _ = load_config(ROOT / "configs/batches/e3-astra.json")
         cfg = dict(cfg, cpusets=cfg["machines"][0]["cpusets"])
         name = label(cfg, "astra", cfg["order"][0])
         for first in ({"astra": name}, {}):
             cfg["smoke"] = dict(first=first)
-            with self.subTest(first=first), patch("harness.batch.ProcessPoolExecutor") as factory, \
+            decisions = [True, False] + [True] * (len(cfg["order"]) - 1)
+            with patch("harness.codex_quota.record", side_effect=decisions) as quota, \
+                    self.subTest(first=first), patch("harness.batch.ProcessPoolExecutor") as factory, \
                     patch("builtins.print"), patch.object(smoke, "check_run", return_value="subscription"), \
                     patch.object(smoke, "publish") as publish:
                 pool = factory.return_value.__enter__.return_value
@@ -121,9 +123,23 @@ class BatchTest(unittest.TestCase):
                 self.assertIsNone(batch.dispatch(self.root, cfg, self.root, paused["done"]))
                 self.assertEqual(pool.submit.call_count, len(cfg["order"]))
                 progress = read(self.root / "progress.json")
+                self.assertEqual(quota.call_count, len(decisions))
                 self.assertNotIn("awaiting_quota_review", progress)
                 self.assertEqual(progress["pending"], 0)
                 self.assertEqual(len(progress["done"]), len(cfg["order"]))
+
+    def test_quota_blocks_first_run_and_partial_audit(self):
+        cfg, _ = load_config(ROOT / "configs/batches/e3-astra.json")
+        cfg = dict(cfg, cpusets=cfg["machines"][0]["cpusets"], smoke=dict(first={}))
+        dump(self.root / "batch.json", cfg)
+        with patch("harness.codex_quota.record", return_value=False), patch("harness.batch.ProcessPoolExecutor") as pool:
+            self.assertEqual(batch.dispatch(self.root, cfg, self.root), "quota_review")
+            pool.return_value.__enter__.return_value.submit.assert_not_called()
+        progress = read(self.root / "progress.json")
+        self.assertTrue(progress["awaiting_quota_review"])
+        self.assertEqual(progress["pending"], len(cfg["order"]))
+        with self.assertRaisesRegex(ValueError, "incomplete Codex"):
+            batch.audit.audit(self.root, self.root)
 
     def test_inline_checks_do_not_block_refill(self):
         cfg = dict(self.cfg, cpusets=self.cfg["machines"][0]["cpusets"])
