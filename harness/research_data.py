@@ -114,7 +114,8 @@ def _tokens(records):
                    for kind, value in (("case", key), ("family", row["family"]), ("truth", row["normalized"]))})
 
 
-def reserve(registry: Path, study: str, heldout: dict, development: dict | None = None):
+def reserve(registry: Path, study: str, heldout: dict, development: dict | None = None, *,
+            fresh=False):
     """Under the host lock, bar all previous exposures from future unseen comparisons."""
     _check(study and heldout and not registry.is_symlink(), "invalid reservation")
     entries = read(_file(registry)) if registry.exists() else {}
@@ -122,10 +123,20 @@ def reserve(registry: Path, study: str, heldout: dict, development: dict | None 
     known = _tokens(development or {})
     _check(set(unseen).isdisjoint(known), "overlapping partitions")
     reservation = dict(heldout=unseen, development=known)
+    if fresh:
+        reservation["fresh"] = True
+        identities = {run.digest(f"{kind}:{value.casefold()}".encode())
+                      for key, row in development.items()
+                      for kind, value in (("case", key), ("truth", row["normalized"]))}
     if study in entries:
         _check(entries[study] == reservation, "changed reservation")
         return
     for prior in entries.values():
+        if fresh:
+            _check(identities.isdisjoint(prior["development"]) and set(known).isdisjoint(prior["heldout"]),
+                   "previously reserved stream data")
+        if prior.get("fresh"):
+            _check(set(known).isdisjoint(prior["heldout"]), "reserved stream holdout")
         _check(set(unseen).isdisjoint(prior["heldout"] + prior["development"]),
                "previously reserved holdout")
     entries[study] = reservation

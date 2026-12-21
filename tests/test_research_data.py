@@ -109,6 +109,21 @@ class ResearchDataTests(unittest.TestCase):
         reserve(ledger, "second", new, parts["development"] | parts["heldout"])
         self.assertEqual(len(read(ledger)), 2)
 
+    def test_stream_rejects_renamed_truth_and_reserved_family(self):
+        parts = prepare(self.root, self.manifest, 3)
+        ledger = self.base / "registry.json"
+        reserve(ledger, "pilot", parts["heldout"], parts["development"])
+        held = {"unseen": dict(family="new", normalized=digest(b"11"))}
+        for name, family, truth in [("newname", "pub", b"10"), ("REVIEWED", "otherdev", b"11xx"),
+                                    ("rename", "other", b"unique")]:
+            with self.assertRaisesRegex(ValueError, "reserved stream"):
+                reserve(ledger, "stream", held, {name: dict(family=family, normalized=digest(truth))}, fresh=True)
+        fresh = {"different": dict(family="pub", normalized=digest(b"unique"))}
+        reserve(ledger, "stream", held, fresh, fresh=True)
+        reserve(ledger, "stream", held, fresh, fresh=True)
+        with self.assertRaisesRegex(ValueError, "reserved stream"):
+            reserve(ledger, "late", {"unused": dict(family="later", normalized="a")}, held)
+
     def _archive(self):
         prepare(self.root, self.manifest, 3)
         inputs = self.root / "development/inputs"

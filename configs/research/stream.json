@@ -1,0 +1,8 @@
+{
+  "line": "astra-fresh-stream",
+  "iterations": 3,
+  "development_per_round": 10,
+  "evaluation_per_round": 2,
+  "final_cases": 3,
+  "max_slot_seconds": 68400
+}

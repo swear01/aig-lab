@@ -14,7 +14,7 @@ import traceback
 from bench import run
 from harness import audit, batch as dispatcher, codex_quota, identity, preflight, resume, slots, smoke
 from harness import research_compare as analysis, research_data as data, research_outer as outer
-from harness import research_probe, research_snapshot as trees
+from harness import research_probe, research_stream, research_snapshot as trees
 from harness.common import ROOT, assignments, dump, fingerprint, host_config, load_config, read
 from harness.research_runtime import CONFIG, REFERENCES, digest, environment
 
@@ -40,10 +40,12 @@ def conditions(index, plan):
             and len(index["heldout"]) == plan["heldout_cases"]
             and len({v["family"] for v in index["heldout"].values()}) == plan["heldout_families"],
             "partition does not meet registered sample size")
-    require(plan["schedule"] == ["development", "heldout"] and plan["compaction"] == "codex-native"
+    if "stream" not in plan:
+        require(plan["schedule"] == ["development", "heldout"]
+                and plan["stop"] == "planned-iterations-or-no-approved-change", "unsupported study policy")
+    require(plan["compaction"] == "codex-native"
             and plan["selection"] == "last-approved-without-human-solution-ancestry"
-            and plan["exposure"] == "all-completed-development-batches"
-            and plan["stop"] == "planned-iterations-or-no-approved-change", "unsupported study policy")
+            and plan["exposure"] == "all-completed-development-batches", "unsupported study policy")
     return host_config(cfg), profile
 
 
@@ -60,8 +62,15 @@ def pinned(cfg):
                 host=cfg["host"], cpusets=cfg["cpusets"], python=sys.version)
 
 
-def register(root, manifest, image_manifest, custody):
+def study_plan(stream):
     plan = read(CONFIG / "plan.json")
+    if stream:
+        return research_stream.configure(plan, read(CONFIG / "stream.json"), read(BATCH)["duration"])
+    return plan
+
+
+def register(root, manifest, image_manifest, custody, *, stream=False):
+    plan = study_plan(stream)
     require(custody.strip(), "identify the independent custodian")
     index = data.prepare(root, manifest, read(BATCH)["depth"])
     cfg, profile = conditions(index, plan)
@@ -78,10 +87,15 @@ def register(root, manifest, image_manifest, custody):
     start = trees.freeze(CONFIG / "start", root / "store", base, plan["workspace"])
     reg = dict(plan=plan, index=index, pin=pin, base=base, actual=actual, start=start, custodian=custody,
                image_sha256=sha(root / "image.json"), manifest_sha256=sha(root / "manifest.json"),
-               seconds_per_evaluation=sum(map(len, index.values())) * cfg["duration"] * plan["repeats"],
                outer_budget=plan["outer_seconds"] * plan["iterations"], weights_verified=False)
+    if stream:
+        reg["panels"] = research_stream.partitions(index, plan)
+        reg["inner_budget"] = cfg["duration"] * (len(index["development"]) + 2 * len(index["heldout"]))
+    else:
+        reg["seconds_per_evaluation"] = sum(map(len, index.values())) * cfg["duration"] * plan["repeats"]
     reg["fixed"] = digest(reg)
-    data.reserve(PRIVATE / ".research-exposures.json", root.name, index["heldout"], index["development"])
+    data.reserve(PRIVATE / ".research-exposures.json", root.name, index["heldout"], index["development"],
+                 fresh=stream)
     dump(root / "registration.json", reg)
     dump(root / "history.json", dict(fixed=reg["fixed"], snapshots=[start], stages=[], reviews=[], ended=False))
 
@@ -91,7 +105,7 @@ def validate(root):
     h = read(root / "history.json")
     cfg, profile = conditions(reg["index"], reg["plan"])
     require(reg["fixed"] == digest({k: v for k, v in reg.items() if k != "fixed"}) == h["fixed"]
-            and reg["pin"] == pinned(cfg) and reg["plan"] == read(CONFIG / "plan.json")
+            and reg["pin"] == pinned(cfg) and reg["plan"] == study_plan("panels" in reg)
             and sha(root / "manifest.json") == reg["manifest_sha256"]
             and sha(root / "image.json") == reg["image_sha256"]
             and h["snapshots"][0] == reg["start"], "changed study registration")
@@ -101,8 +115,11 @@ def validate(root):
 
 
 def schedule(reg, history):
-    """Evaluate every freeze including the origin before offering the next research budget."""
+    """Reconstruct the registered sequence from committed reviews."""
     plan = reg["plan"]
+    if "panels" in reg:
+        yield from research_stream.schedule(reg, history)
+        return
     for i, snap in enumerate(history["snapshots"]):
         for split in plan["schedule"]:
             for repeat in range(plan["repeats"]):
@@ -129,14 +146,15 @@ def inputs(root, reg, stage, cfg):
                 store=str(root / "store"), line=plan["line"])
     seconds = plan["outer_seconds"] if stage["role"] == "outer" else cfg["duration"]
     cfg = dict(cfg, role=stage["role"], research=spec, duration=seconds,
-               order=list(reg["index"][stage["split"]]), environment=environment(stage["role"], seconds, cfg["children"]))
+               order=stage.get("order", list(reg["index"][stage["split"]])),
+               environment=environment(stage["role"], seconds, cfg["children"]))
     return args, cfg
 
 
 def check_inputs(root, reg, stage, batch):
     rows = list(map(json.loads, (root / "cases.jsonl").read_text().splitlines()))
     keys = reg["index"][stage["split"]]
-    require(batch["order"] == [r["id"] for r in rows] == list(keys), "changed evaluation list")
+    require(batch["order"] == [r["id"] for r in rows] == stage.get("order", list(keys)), "changed evaluation list")
     locked = {c["id"]: c for c in read(root.parent / "manifest.json")["cases"]}
     for row in rows:
         key = row["id"]
@@ -306,7 +324,8 @@ def close_failed_outer(root, reg, h, cfg, rationale):
 
 
 def review(root, reg, h, decision):
-    require(h["stages"] and not h["ended"] and len(h["reviews"]) < len(h["snapshots"]),
+    awaiting = sum(r["stage"]["role"] == "outer" for r in h["stages"]) == len(h["reviews"]) + 1
+    require(h["stages"] and not h["ended"] and awaiting,
             "no outstanding review")
     result = h["stages"][-1]
     stage = result["stage"]
@@ -338,7 +357,7 @@ def review(root, reg, h, decision):
     result["cost"]["human_seconds"] = decision["human_seconds"]
     if new != previous:
         h["snapshots"].append(new)
-    else:
+    elif "panels" not in reg:
         h["ended"] = True
     dump(root / "history.json", h)
 
@@ -420,10 +439,18 @@ def report(root, reg, h, cfg):
     names = h["snapshots"]
     excluded = set(locked["leaks"])
     primary = locked["primary"]
+    if "panels" in reg:
+        comparison, evaluations = research_stream.comparisons(h["stages"], groups, excluded)
+        require(not comparison or comparison["right"] == primary, "wrong final snapshot")
+        require(h["ended"] or not primary or comparison, "missing final comparison")
+        comparisons = dict(primary=comparison, evaluations=evaluations)
+    else:
+        comparisons = dict(
+            primary=analysis.compare(groups[names[0]], groups[primary], excluded) if primary else None,
+            adjacent=[analysis.compare(groups[a], groups[b], excluded) for a, b in zip(names, names[1:])])
     result = dict(selection=locked, costs=analysis.summarize_costs(costs),
                   heldout={s: [r for r in rows if r["family"] not in excluded] for s, rows in groups.items()},
-                  primary=analysis.compare(groups[names[0]], groups[primary], excluded) if primary else None,
-                  adjacent=[analysis.compare(groups[a], groups[b], excluded) for a, b in zip(names, names[1:])],
+                  **comparisons,
                   reviews=h["reviews"], weights_verified=reg["weights_verified"])
     path = root / "results.json"
     if path.exists():
@@ -444,7 +471,8 @@ def command(args):
             require(not root.exists(), "study already registered")
             with tempfile.TemporaryDirectory(dir=PRIVATE) as staging:
                 target = Path(staging) / root.name
-                register(target, args.manifest, args.image_manifest, args.custodian)
+                register(target, args.manifest, args.image_manifest, args.custodian,
+                         stream=getattr(args, "stream", False))
                 target.rename(root)
         return
     require(root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077, "private custodian access required")
@@ -469,6 +497,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
     reg = commands.add_parser("register")
+    reg.add_argument("--stream", action="store_true", help="register disjoint rounds from stream.json")
     reg.add_argument("--manifest", type=Path, required=True)
     reg.add_argument("--image-manifest", type=Path, required=True)
     reg.add_argument("--custodian", required=True)

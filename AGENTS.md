@@ -33,6 +33,8 @@
 
 ## AIG Lab Rules
 
+- Dispatch hold (2026-12-22): E3 is closed. Keep drain markers, preserve incomplete runs and never backfill them. Do not start or resume any model experiment until the user explicitly authorizes launch. Preparation, audit and model-free tests may continue. Dispatch and utilization rules below apply only within an authorized active batch.
+
 - The research plan is authoritative: `docs/proposal.md` → `docs/protocol.md` → `docs/environment.md`. Before building or running any experiment, read the sections that govern it and cite them in the batch record. If code and plan disagree, stop and fix one of them; never silently pick the code.
 - No experiment parameter lives in code. Resources (CPU, memory, pids, tmpfs, GPU), image, models, effort, time limits, turns, case lists and depth targets come from files under `configs/` or explicit CLI arguments recorded in `run.json`. Code may only hold verifier format bounds. Do not add defaults for these.
 - `configs/resources/smoke.json` is for unit tests only. Experiments use `e0-cpu.json` / `e0-gpu.json` or a reviewed successor.
