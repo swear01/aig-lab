@@ -1,4 +1,4 @@
-"""Custodian CLI for a registered, sealed Astra study. One scheduled stage per step."""
+"""Host CLI for a registered, sealed Astra study. One scheduled stage per step."""
 
 import argparse
 import contextlib
@@ -14,7 +14,7 @@ import traceback
 from bench import run
 from harness import audit, batch as dispatcher, codex_quota, identity, preflight, resume, slots, smoke
 from harness import research_compare as analysis, research_data as data, research_outer as outer
-from harness import research_probe, research_stream, research_snapshot as trees
+from harness import research_generator as generator, research_probe, research_stream, research_snapshot as trees
 from harness.common import ROOT, assignments, dump, fingerprint, host_config, load_config, read
 from harness.research_runtime import CONFIG, REFERENCES, digest, environment
 
@@ -31,15 +31,18 @@ def sha(path):
     return run.digest(path.read_bytes())
 
 
-def conditions(index, plan):
-    cfg, profile = load_config(BATCH, research_order=list(index["development"]))
+def conditions(index, plan, panels=None):
+    order = ([k for block in panels["rounds"] for k in block["development"]]
+             if panels else list(index["development"]))
+    cfg, profile = load_config(BATCH, research_order=order)
     preflight.check_interpreter(cfg)
     for k in ("development_cases", "heldout_cases", "heldout_families", "outer_seconds", "iterations", "repeats"):
         require(type(plan[k]) is int and plan[k] > 0, "invalid study size")
-    require(len(index["development"]) == plan["development_cases"]
-            and len(index["heldout"]) == plan["heldout_cases"]
-            and len({v["family"] for v in index["heldout"].values()}) == plan["heldout_families"],
-            "partition does not meet registered sample size")
+    if panels is None:
+        require(len(index["development"]) == plan["development_cases"]
+                and len(index["heldout"]) == plan["heldout_cases"]
+                and len({v["family"] for v in index["heldout"].values()}) == plan["heldout_families"],
+                "partition does not meet registered sample size")
     if "stream" not in plan:
         require(plan["schedule"] == ["development", "heldout"]
                 and plan["stop"] == "planned-iterations-or-no-approved-change", "unsupported study policy")
@@ -69,11 +72,19 @@ def study_plan(stream):
     return plan
 
 
-def register(root, manifest, image_manifest, custody, *, stream=False):
+def register(root, manifest, image_manifest, custody, *, stream=False, generated=False):
     plan = study_plan(stream)
-    require(custody.strip(), "identify the independent custodian")
-    index = data.prepare(root, manifest, read(BATCH)["depth"])
-    cfg, profile = conditions(index, plan)
+    require(custody.strip(), "identify the host operator")
+    if generated:
+        require(stream, "generation requires stream mode")
+        root.mkdir(mode=0o700)
+        panels, spec = generator.layout(plan, read(manifest), PRIVATE / ".research-exposures.json")
+        index = None
+        plan["line"] = spec["settings"]["line"]
+        cfg, profile = conditions(index, plan, panels)
+    else:
+        index = data.prepare(root, manifest, read(BATCH)["depth"])
+        cfg, profile = conditions(index, plan)
     pin = pinned(cfg)
     require(not (root / "history.json").exists(), "study already registered")
     slots.check_topology(profile, cfg["cpusets"])
@@ -88,14 +99,18 @@ def register(root, manifest, image_manifest, custody, *, stream=False):
     reg = dict(plan=plan, index=index, pin=pin, base=base, actual=actual, start=start, custodian=custody,
                image_sha256=sha(root / "image.json"), manifest_sha256=sha(root / "manifest.json"),
                outer_budget=plan["outer_seconds"] * plan["iterations"], weights_verified=False)
+    if generated:
+        reg.update(generator=spec, panels=panels)
     if stream:
-        reg["panels"] = research_stream.partitions(index, plan)
-        reg["inner_budget"] = cfg["duration"] * (len(index["development"]) + 2 * len(index["heldout"]))
+        if not generated:
+            reg["panels"] = research_stream.partitions(index, plan)
+        reg["inner_budget"] = cfg["duration"] * (plan["development_cases"] + 2 * plan["heldout_cases"])
     else:
         reg["seconds_per_evaluation"] = sum(map(len, index.values())) * cfg["duration"] * plan["repeats"]
     reg["fixed"] = digest(reg)
-    data.reserve(PRIVATE / ".research-exposures.json", root.name, index["heldout"], index["development"],
-                 fresh=stream)
+    if not generated:
+        data.reserve(PRIVATE / ".research-exposures.json", root.name, index["heldout"], index["development"],
+                     fresh=stream)
     dump(root / "registration.json", reg)
     dump(root / "history.json", dict(fixed=reg["fixed"], snapshots=[start], stages=[], reviews=[], ended=False))
 
@@ -103,14 +118,20 @@ def register(root, manifest, image_manifest, custody, *, stream=False):
 def validate(root):
     reg = read(root / "registration.json")
     h = read(root / "history.json")
-    cfg, profile = conditions(reg["index"], reg["plan"])
+    generated = "generator" in reg
+    expected = study_plan("panels" in reg)
+    if generated:
+        expected["line"] = generator.settings()["line"]
+    cfg, profile = conditions(reg["index"], reg["plan"], reg["panels"] if generated else None)
     require(reg["fixed"] == digest({k: v for k, v in reg.items() if k != "fixed"}) == h["fixed"]
-            and reg["pin"] == pinned(cfg) and reg["plan"] == study_plan("panels" in reg)
+            and reg["pin"] == pinned(cfg) and reg["plan"] == expected
             and sha(root / "manifest.json") == reg["manifest_sha256"]
             and sha(root / "image.json") == reg["image_sha256"]
             and h["snapshots"][0] == reg["start"], "changed study registration")
     for snap in h["snapshots"]:
         trees.verify(root / "store", snap, reg["base"], reg["plan"]["workspace"])
+    if generated:
+        generator.restore(root, reg, h, schedule(reg, h))
     return reg, h, cfg, profile
 
 
@@ -136,14 +157,20 @@ def pending(reg, h):
     return todo[len(h["stages"])]
 
 
+def partition(root, reg, stage):
+    return generator.location(root, stage) if "generator" in reg else root / stage["split"]
+
+
 def inputs(root, reg, stage, cfg):
-    part = root / stage["split"]
+    part = partition(root, reg, stage)
     folder = root / stage["name"]
     args = argparse.Namespace(inputs=part / "inputs", truth_dir=part / "truth", config=BATCH, out=folder,
                               references=part / "references.json", manifest=root / "image.json")
     plan = reg["plan"]
     spec = dict(stage, fixed=reg["fixed"], base=reg["base"], policy=plan["workspace"], system=plan["system"],
                 store=str(root / "store"), line=plan["line"])
+    if "generator" in reg:
+        spec["draw_sha256"] = digest(read(part / "draw.json"))
     seconds = plan["outer_seconds"] if stage["role"] == "outer" else cfg["duration"]
     cfg = dict(cfg, role=stage["role"], research=spec, duration=seconds,
                order=stage.get("order", list(reg["index"][stage["split"]])),
@@ -155,7 +182,7 @@ def check_inputs(root, reg, stage, batch):
     rows = list(map(json.loads, (root / "cases.jsonl").read_text().splitlines()))
     keys = reg["index"][stage["split"]]
     require(batch["order"] == [r["id"] for r in rows] == stage.get("order", list(keys)), "changed evaluation list")
-    locked = {c["id"]: c for c in read(root.parent / "manifest.json")["cases"]}
+    locked = keys if "generator" in reg else {c["id"]: c for c in read(root.parent / "manifest.json")["cases"]}
     for row in rows:
         key = row["id"]
         require(row["artifacts"] == locked[key]["artifacts"] and row["truth_sha256"] == keys[key]["truth"]
@@ -166,6 +193,9 @@ def prepare(root, reg, h, cfg, profile):
     stage = pending(reg, h)
     require(stage and "ready" not in h and not (root / "analysis-lock.json").exists(),
             "no pending preflight")
+    if "generator" in reg:
+        with slots.batch_lock(PRIVATE / "research-exposures", "register"):
+            generator.ensure(root, reg, h, stage, cfg)
     args, cfg = inputs(root, reg, stage, cfg)
     folder = args.out
     if folder.exists():
@@ -181,7 +211,7 @@ def prepare(root, reg, h, cfg, profile):
             prior = next(s for s in h["stages"] if s["stage"]["name"] == d.name)
             require(sha(d / "usage.json") == prior["usage"]
                     and all(sha(d / k / "run.json") == v for k, v in prior["runs"].items())
-                    and audit.audit(d, root / "development/truth") == read(d / "usage.json"),
+                    and audit.audit(d, partition(root, reg, prior["stage"]) / "truth") == read(d / "usage.json"),
                     "changed dev records")
         delivery = folder / "development"
         listing = data.handoff(delivery, dev)
@@ -191,7 +221,11 @@ def prepare(root, reg, h, cfg, profile):
     batch, records = preflight.freeze(args, cfg, folder)
     check_inputs(folder, reg, stage, batch)
     require(batch["identity"] == reg["actual"], "image drift")
-    batch.update(mode=stage["split"], references=REFERENCES)
+    references = REFERENCES
+    if "generator" in reg:
+        references = [*references, "docs/families.md#astra-自動題流",
+                      "docs/protocol.md#連續新題的凍結與執行順序"]
+    batch.update(mode=stage["split"], references=references)
     if stage["role"] == "inner":
         batch["smoke"] = smoke.plan(folder, batch)
     dump(folder / "batch.json", batch)
@@ -256,7 +290,7 @@ def step(root, reg, h, cfg):
     result = dict(stage=stage, checks=h["ready"])
     require(not (root / "analysis-lock.json").exists(), "sealed study is closed")
     if stage["role"] == "inner":
-        truth = root / stage["split"] / "truth"
+        truth = partition(root, reg, stage) / "truth"
         with slots.batch_lock(folder, "workers"):
             done = resume.set_aside(folder, batch, sha(folder / "batch.json")) if (folder / "progress.json").exists() else {}
         if dispatcher.dispatch(folder, batch, truth, done) == "quota_review":
@@ -335,7 +369,7 @@ def review(root, reg, h, decision):
             and type(decision["human_solution"]) is bool
             and type(decision["human_seconds"]) is int and decision["human_seconds"] >= 0
             and decision["rationale"].strip() and decision["reviewer"].strip()
-            and decision["reviewer"] != reg["custodian"]
+            and ("generator" in reg or decision["reviewer"] != reg["custodian"])
             and decision["candidate_sha256"] == result["delivery"], "invalid decision")
     folder = root / stage["name"]
     require(result["evidence"] == sha(folder / "run/run.json"), "changed proposal provenance")
@@ -417,7 +451,7 @@ def report(root, reg, h, cfg):
             rows = [outer.audit(folder / "run", batch)]
             require(rows[0]["candidate_sha256"] == result["delivery"], "changed outer delivery")
         else:
-            rows = audit.audit(folder, root / stage["split"] / "truth")
+            rows = audit.audit(folder, partition(root, reg, stage) / "truth")
             require(result["runs"] == {r["label"]: sha(folder / r["label"] / "run.json") for r in rows}
                     and result["usage"] == sha(folder / "usage.json") and rows == read(folder / "usage.json")
                     and len(rows) == len(assignments(batch)) and all(r["state"] == "verified" for r in rows),
@@ -464,7 +498,9 @@ def command(args):
     root = args.root
     require(root.parent == PRIVATE and root.resolve() == root and root.name.isascii()
             and all(c.isalnum() or c in "-_" for c in root.name), "use a direct private study directory")
-    if args.action == "register":
+    if args.action == "generate":
+        args.manifest, args.custodian, args.stream = args.exposure, str(os.getuid()), True
+    if args.action in ("register", "generate"):
         for path in (args.manifest, args.image_manifest):
             require(path.resolve().is_relative_to(PRIVATE), "private inputs required")
         with slots.batch_lock(root, "dispatch"), slots.batch_lock(PRIVATE / "research-exposures", "register"):
@@ -472,10 +508,10 @@ def command(args):
             with tempfile.TemporaryDirectory(dir=PRIVATE) as staging:
                 target = Path(staging) / root.name
                 register(target, args.manifest, args.image_manifest, args.custodian,
-                         stream=getattr(args, "stream", False))
+                         stream=getattr(args, "stream", False), generated=args.action == "generate")
                 target.rename(root)
         return
-    require(root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077, "private custodian access required")
+    require(root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077, "private operator access required")
     with slots.batch_lock(root, "dispatch"):
         reg, h, cfg, profile = validate(root)
         if args.action == "prepare":
@@ -496,6 +532,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     commands = parser.add_subparsers(dest="action", required=True)
+    gen = commands.add_parser("generate", help="register post-freeze draws under the current host account")
+    gen.add_argument("--exposure", type=Path, required=True)
+    gen.add_argument("--image-manifest", type=Path, required=True)
     reg = commands.add_parser("register")
     reg.add_argument("--stream", action="store_true", help="register disjoint rounds from stream.json")
     reg.add_argument("--manifest", type=Path, required=True)
@@ -520,7 +559,7 @@ def main():
     if args.root.parent == PRIVATE and args.root.resolve() == args.root and args.root.is_dir() and (
             args.root.stat().st_uid == os.getuid() and not args.root.stat().st_mode & 0o077):
         Path(log.name).rename(args.root / Path(log.name).name)
-    print({None: "Stage complete", os.EX_TEMPFAIL: "Quota pause"}.get(status, "Stopped; custodian review required"))
+    print({None: "Stage complete", os.EX_TEMPFAIL: "Quota pause"}.get(status, "Stopped; inspect private operator log"))
     return status
 
 

@@ -330,3 +330,53 @@ class Study(unittest.TestCase):
                    seconds=6, cpu_seconds=2, total=10, reasoning=2, token_status="complete")
         dump(out / "run.json", row)
         return row
+
+    def test_generated_stream_only_materializes_current_panel(self):
+        base = self.root.parent
+        self.root = base / "generated"
+        exposure = base / "exposure.json"
+        dump(exposure, dict(cases=[], families=[], truths=[]))
+        r.command(r.argparse.Namespace(action="generate", root=self.root, exposure=exposure,
+                                       image_manifest=base / "image.json"))
+        reg, h, *_ = r.validate(self.root)
+        self.assertFalse((self.root / "draws").exists())
+        self.assertFalse(set(reg["generator"]["development"]) & set(reg["generator"]["heldout"]))
+        self.assertFalse(set(reg["generator"]["heldout"]) & set(reg["generator"]["settings"]["development_only"]))
+
+        def synth(folder, task, rtl, *args):
+            env = {}
+            exec(task["function.py"], env)
+            spec = json.loads(task["case.json"])
+            values = [env["f"](x) for x in range(1 << spec["inputs"])]
+            truth = b"\n".join(bytes(48 + ((v >> i) & 1) for v in reversed(values))
+                               for i in range(spec["outputs"]))
+            return truth, b"test fixture", dict(ands=2, depth=2)
+
+        with patch.object(r.run, "local_docker", return_value=([], [])), \
+             patch.object(r.generator, "synthesize", side_effect=synth) as synthesis, \
+             patch.object(r.outer, "execute", side_effect=self.stream_proposal):
+            self.advance()
+            reg, h, *_ = r.validate(self.root)
+            dev = reg["index"]["development"]
+            self.assertEqual(len({x["family"] for x in dev.values()}), len(dev))
+            self.assertFalse(reg["index"]["heldout"])
+            self.advance()
+            reg, h, decision = self.decision()
+            decision["reviewer"] = reg["custodian"]
+            r.review(self.root, reg, h, decision)
+            self.assertFalse(reg["index"]["heldout"])
+            self.advance()
+            count = synthesis.call_count
+            self.advance()
+            self.assertEqual(synthesis.call_count, count)
+            reg, h, *_ = r.validate(self.root)
+            self.assertEqual(len(reg["index"]["heldout"]), reg["plan"]["stream"]["evaluation_per_round"])
+            self.assertFalse(set(reg["panels"]["final"]) & reg["index"]["heldout"].keys())
+            self.advance()
+            self.advance()
+            revealed = read(self.root / "r1-outer/exposure.json")
+            self.assertFalse({v["case"] for v in revealed.values()} & reg["index"]["heldout"].keys())
+            record = next((self.root / "draws").glob("*/draw.json"))
+            dump(record, {})
+            with self.assertRaisesRegex(ValueError, "changed problem draw"):
+                r.validate(self.root)

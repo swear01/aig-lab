@@ -40,13 +40,17 @@ def _case(source, key, depth):
     return record, public, truth
 
 
+def validate_exposure(history):
+    for field, pattern in (("cases", r"[a-zA-Z0-9_]+"), ("families", r"[a-zA-Z0-9_.:-]+"), ("truths", r"[a-f0-9]{64}")):
+        _check(isinstance(history[field], list) and all(re.fullmatch(pattern, s) for s in history[field]),
+               "invalid prior exposure list")
+
+
 def _validate(source, selection, depth):
     _check(type(depth) is int and isinstance(selection["sampling"], str) and selection["sampling"].strip(),
            "missing sampling plan or depth")
     history = selection["exposure"]
-    for field, pattern in (("cases", r"[a-zA-Z0-9_]+"), ("families", r"[a-zA-Z0-9_.:-]+"), ("truths", r"[a-f0-9]{64}")):
-        _check(isinstance(history[field], list) and all(re.fullmatch(pattern, s) for s in history[field]),
-               "invalid prior exposure list")
+    validate_exposure(history)
     seen, truths, families = set(), set(), {}
     previous = {k: {v.casefold() for v in history[k]} for k in ("cases", "families", "truths")}
     for case in selection["cases"]:
@@ -115,19 +119,19 @@ def _tokens(records):
 
 
 def reserve(registry: Path, study: str, heldout: dict, development: dict | None = None, *,
-            fresh=False):
+            fresh=False, generated=False):
     """Under the host lock, bar all previous exposures from future unseen comparisons."""
-    _check(study and heldout and not registry.is_symlink(), "invalid reservation")
+    _check(study and (heldout or (generated and development)) and not registry.is_symlink(), "invalid reservation")
     entries = read(_file(registry)) if registry.exists() else {}
     unseen = _tokens(heldout)
     known = _tokens(development or {})
     _check(set(unseen).isdisjoint(known), "overlapping partitions")
     reservation = dict(heldout=unseen, development=known)
     if fresh:
-        _check(development, "missing stream development partition")
+        _check(development or (generated and heldout), "missing stream development partition")
         reservation["fresh"] = True
         identities = {run.digest(f"{kind}:{value.casefold()}".encode())
-                      for key, row in development.items()
+                      for key, row in (development or {}).items()
                       for kind, value in (("case", key), ("truth", row["normalized"]))}
     if study in entries:
         _check(entries[study] == reservation, "changed reservation")
