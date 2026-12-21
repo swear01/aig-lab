@@ -124,6 +124,7 @@ def reserve(registry: Path, study: str, heldout: dict, development: dict | None 
     _check(set(unseen).isdisjoint(known), "overlapping partitions")
     reservation = dict(heldout=unseen, development=known)
     if fresh:
+        _check(development, "missing stream development partition")
         reservation["fresh"] = True
         identities = {run.digest(f"{kind}:{value.casefold()}".encode())
                       for key, row in development.items()

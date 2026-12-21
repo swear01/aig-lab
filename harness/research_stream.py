@@ -5,8 +5,11 @@ from harness import research_compare
 
 def configure(base, stream, duration):
     for key in ("iterations", "development_per_round", "evaluation_per_round", "final_cases", "max_slot_seconds"):
-        if type(stream[key]) is not int or stream[key] <= 0:
+        value = stream.get(key)
+        if type(value) is not int or value <= 0:
             raise ValueError("invalid stream size or budget")
+    if not isinstance(stream.get("line"), str) or not stream["line"].strip():
+        raise ValueError("missing stream identity")
     n = stream["iterations"]
     dev = n * stream["development_per_round"]
     held = n * stream["evaluation_per_round"] + stream["final_cases"]
@@ -77,6 +80,8 @@ def comparisons(stages, groups, excluded):
             panels.setdefault(stage["panel"], {})[stage["arm"]] = stage
     comparisons = {}
     for name, arms in panels.items():
+        if set(arms) != {"origin", "current"} or arms["origin"]["order"] != arms["current"]["order"]:
+            raise ValueError("incomplete stream panel")
         rows = []
         for arm in ("origin", "current"):
             stage = arms[arm]

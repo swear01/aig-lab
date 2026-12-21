@@ -269,6 +269,10 @@ class Study(unittest.TestCase):
     def test_stream_budget_and_exposure(self):
         plan = r.study_plan(True)
         cfg = plan["stream"]
+        with self.assertRaisesRegex(ValueError, "stream size"):
+            r.research_stream.configure(plan, {}, read(r.BATCH)["duration"])
+        with self.assertRaisesRegex(ValueError, "incomplete stream panel"):
+            r.research_stream.comparisons([dict(stage=dict(split="heldout", panel="r0", arm="origin"))], {}, set())
         with self.assertRaisesRegex(ValueError, "budget"):
             r.research_stream.configure(plan, dict(cfg, max_slot_seconds=1), read(r.BATCH)["duration"])
         with self.assertRaisesRegex(ValueError, "previously exposed"):

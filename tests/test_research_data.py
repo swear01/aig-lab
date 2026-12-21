@@ -112,6 +112,8 @@ class ResearchDataTests(unittest.TestCase):
     def test_stream_rejects_renamed_truth_and_reserved_family(self):
         parts = prepare(self.root, self.manifest, 3)
         ledger = self.base / "registry.json"
+        with self.assertRaisesRegex(ValueError, "missing stream"):
+            reserve(ledger, "empty", parts["heldout"], fresh=True)
         reserve(ledger, "pilot", parts["heldout"], parts["development"])
         held = {"unseen": dict(family="new", normalized=digest(b"11"))}
         for name, family, truth in [("newname", "pub", b"10"), ("REVIEWED", "otherdev", b"11xx"),
