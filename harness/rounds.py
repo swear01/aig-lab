@@ -76,7 +76,9 @@ class Link:
                 raise ValueError("unregistered CPU slot")
             if (self.root / f"drain-{self.host}").exists():
                 return dict(job=None)
-            job = self.store.claim(self.host, slot, self.commit, cfg["version"], assignments(cfg).values())
+            budget = cfg.get("host_guard", {}).get("overcommit", {}).get("max_retries")
+            job = self.store.claim(self.host, slot, self.commit, cfg["version"], assignments(cfg).values(),
+                                   pressure_budget=budget)
             if job:
                 self.jobs[job["token"]] = job
             return dict(job=job)
@@ -100,7 +102,10 @@ class Link:
                 raise ValueError("invalid audit evidence")
             self.store.complete(token, row)
             del self.jobs[token]
-            round_results.export(self.store, number, self.root)
+            try:
+                round_results.export(self.store, number, self.root)
+            except OSError as error:
+                print(f"Round {number} stored. Retry export after {type(error).__name__}.", file=sys.stderr)
             return {}
         if event != "fail" or data["reason"] not in {"host_memory_pressure", "infrastructure_error"}:
             raise ValueError("invalid queue event")
@@ -108,7 +113,8 @@ class Link:
         self.store.fail(token, reason)
         del self.jobs[token]
         if reason == "host_memory_pressure" and "host_guard" in cfg:
-            count = sum(f["alias"] == job["alias"] and f["case"] == job["case"] and f["reason"] == reason
+            count = sum(f["alias"] == job["alias"] and f["case"] == job["case"]
+                        and f["reason"] == reason and f["host"] == self.host
                         for f in self.store.failures(number))
             return dict(retry=count <= cfg["host_guard"]["overcommit"]["max_retries"])
         return dict(retry=False)

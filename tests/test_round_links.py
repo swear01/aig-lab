@@ -77,6 +77,22 @@ class RoundLinkTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.bind(self.sha, "0"*64)
 
+    def test_pressure_budget_stops_only_the_affected_host(self):
+        small, gpu = self.links[-1], self.links[0]
+        attempts = small.cfg["host_guard"]["overcommit"]["max_retries"]
+        keys = []
+        for n in range(attempts + 1):
+            job = small.request("claim", cpuset="12-15")["job"]
+            keys.append((job["alias"], job["case"]))
+            answer = small.request("fail", reason="host_memory_pressure", token=job["token"])
+            self.assertEqual(answer["retry"], n < attempts)
+        self.assertEqual(len(set(keys)), 1)
+        alternate = small.request("claim", cpuset="12-15")["job"]
+        self.assertNotEqual(keys[0], (alternate["alias"], alternate["case"]))
+        recovered = gpu.request("claim", cpuset="16-19")["job"]
+        self.assertEqual(keys[0], (recovered["alias"], recovered["case"]))
+        self.complete(gpu, recovered)
+
     def test_activation_prevents_old_round_creation(self):
         first = self.store.claim("a", "0", self.sha, "e3", [("a", "c"), ("a", "d")])
         self.store.activate("b"*40, "e4")

@@ -65,7 +65,7 @@ class Store:
             if db.execute("SELECT cases_sha256 FROM snapshots WHERE revision=?", (commit,)).fetchone()[0] != digest:
                 raise ValueError("workers disagree on frozen cases or references")
 
-    def claim(self, host, cpuset, commit, version, tasks):
+    def claim(self, host, cpuset, commit, version, tasks, *, pressure_budget=None):
         tasks = list(tasks)
         if (not tasks or not all(isinstance(item, (list, tuple)) and len(item) == 2 for item in tasks)
                 or not all(isinstance(s, str) and s for item in tasks for s in item)
@@ -82,9 +82,14 @@ class Store:
                                (commit, version)).fetchone()
             if known and known["manifest"] != manifest:
                 raise ValueError("round plan changed for the same pin")
+            # Exhaustion follows the host, even after reconnect. Other hosts may recover the task.
             job = db.execute("""SELECT round, alias, task FROM jobs JOIN rounds ON round=id
                                 WHERE revision=? AND version=? AND result IS NULL AND token IS NULL
-                                ORDER BY round, host IS NULL, position LIMIT 1""", (commit, version)).fetchone()
+                                AND (? IS NULL OR (SELECT count(*) FROM failures f WHERE f.round=jobs.round
+                                    AND f.alias=jobs.alias AND f.task=jobs.task AND f.host=?
+                                    AND f.reason='host_memory_pressure') <= ?)
+                                ORDER BY round, host IS NULL, position LIMIT 1""",
+                             (commit, version, pressure_budget, host, pressure_budget)).fetchone()
             if job:
                 number, alias, case = job
             else:
