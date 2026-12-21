@@ -179,6 +179,13 @@ def record_run(root, key, case, cpuset, truth_dir, endpoint=None):
     if "scheduling" in batch:
         report.update(scheduling_mode=batch["scheduling"]["mode"], queue_wait_seconds=0, compute_seconds=0)
     try:
+        if "round_policy" in batch:
+            job = read(root / "assignment.json")
+            if (job["commit"], job["host"], job["alias"], job["case"], job["cpuset"]) != (
+                    batch["harness_commit"], batch["host"], key, case, cpuset):
+                raise ValueError("run differs from assignment")
+            report.update(round=job["round"], attempt=job["attempt"], harness_commit=job["commit"],
+                          slot_type="E", memory_mib=read(ROOT / batch["resources"])["memory_mib"])
         if report["mode"] == "cpu":
             layout = batch["cpu_layout"]
             if cpuset not in [layout["p_cpus"], *layout["e_cpus"]]:
@@ -192,7 +199,8 @@ def record_run(root, key, case, cpuset, truth_dir, endpoint=None):
         report["infrastructure_errors"].append(repr(error)[:500])
     if report.get("billing", {}).get("effective") == "api":
         try:
-            usd, exhausted = billing.settle(out, model, report["billing"], f"{batch['id']}/{out.name}")
+            relative = out.relative_to(root.parent.parent) if "round_policy" in batch else out.name
+            usd, exhausted = billing.settle(out, model, report["billing"], f"{batch['id']}/{relative}")
             report["billing"]["estimated_usd"] = None if usd is None else round(usd, 6)
             if usd is None:
                 report["infrastructure_errors"].append("billing: cost could not be estimated")

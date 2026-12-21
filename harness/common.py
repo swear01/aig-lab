@@ -257,6 +257,8 @@ def fingerprint(config, cfg):
              environment_file(cfg), version / "image.json"]
     if "overcommit" in cfg.get("host_guard", {}):
         paths.extend((ROOT / CPU_BATCH, ROOT / read(ROOT / CPU_BATCH)["resources"]))
+    if "round_policy" in cfg:
+        paths.append(ROOT / cfg["round_policy_file"])
     if "scheduling" in cfg:
         paths.append(ROOT / "configs/batches/e3-explore-flash.json")
     for folder in ("bench", "harness"):

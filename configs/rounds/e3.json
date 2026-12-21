@@ -1,0 +1,17 @@
+{
+  "version": "e3",
+  "queue": "/var/tmp/aig-lab/shared-rounds",
+  "gpu_config": "configs/batches/e3-explore.json",
+  "cpu_config": "configs/batches/e3-cpu-overcommit.json",
+  "coordinator_sha256": "4af6928ef4d58a4478b1444dae4f6e81c882928596c13034297b73700bd0d81b",
+  "gpu_hosts_sha256": [
+    "084328c53a9de563b83b23b6f500521ff442af7cfe60f104574c2c8cce22cf2a",
+    "4af6928ef4d58a4478b1444dae4f6e81c882928596c13034297b73700bd0d81b",
+    "8a4262979b06fa58a105b926c7f6def0a0cd3b70b4c5321f06792879053b4366"
+  ],
+  "seed": 20261221,
+  "lease_seconds": 180,
+  "heartbeat_seconds": 15,
+  "rpc_timeout_seconds": 10,
+  "worker_grace_seconds": 45
+}

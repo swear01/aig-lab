@@ -82,8 +82,12 @@ def monitor(report, profile, cpuset, interval, query_seconds, progress=None, pre
         elif cpu_only and "host_guard" in report:
             free = cpu_host.memory(report["host_guard"], 0)
             report["host_min_available_mib"] = min(report["host_min_available_mib"], free)
-        if progress is not None and read(progress)["halted"]:
-            raise RuntimeError("batch halted by dispatcher")
+        if progress is not None:
+            status = read(progress)
+            if status["halted"]:
+                raise RuntimeError("batch halted by dispatcher")
+            if "lease_deadline" in status and time.monotonic() >= status["lease_deadline"]:
+                raise RuntimeError("round lease no longer confirmed")
 
     check_dispatch()
     cores = slots._cores(cpuset)
