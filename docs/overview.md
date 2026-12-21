@@ -1,11 +1,11 @@
 # Overview
 
 ## What This Is
-Research on whether a better tool environment helps an LLM synthesize smaller combinational AIGs, within a depth limit, from executable high-level functions. Each model is compared between the initial environment E0 and the improved environment E1. Full design: [proposal](./proposal.md).
+Can an LLM improve its own problem-solving environment? The Astra study compares frozen environments on unseen function families under a fixed solving budget. The existing E series compares researcher-assisted versions. See the [proposal](./proposal.md).
 
 ## Key Concepts / Domain
 - **Inner loop**: the solving LLM gets one case (semantics, `function.py`, bit order, depth target) and freely writes or changes tools. It never sees private truth tables, other runs, or research notes.
-- **Outer loop**: researcher plus LLM read every record and improve the tool environment for the next frozen version.
+- **Outer loop**: Astra uses development records to change the environment for the next snapshot. Researchers maintain the harness and independent evaluation, audit changes and record interventions. Held-out results stay isolated.
 - **E0 / E1**: frozen starting environments. Paired per model, same budget and permissions. See [protocol](./protocol.md).
 - **Infrastructure error**: a failure of the runner, Docker, limits or verifier. Never scored as a model failure.
 
