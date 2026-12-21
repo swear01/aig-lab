@@ -72,6 +72,7 @@ flowchart LR
 - **批次內試跑**　`batch.json` 的 `smoke.identity` 記錄主機、commit、驗證過的映像摘要、批次設定（含模型與強度）、資源與計費設定的雜湊，以及各模型實際計費方式。只有這些資料與本機最近一次通過的試跑一致、通過紀錄也可驗證，才沿用並在 `smoke.covered_by` 註明來源批次。否則，在實際批次中逐一檢查每個模型最先派出的那一組，該組結束就檢查，結果照常計分。全部通過後寫入 `smoke-passed.json`，不另開試跑批次。
 - **基礎設施檢查**　每組都要確認容器存活、cgroup 限制符合資源檔，並核對程序數與記憶體事件、工具與 Docker exec 錯誤、計費方式與 API 組織。沿用試跑也一樣。cgroup 探測讀取 `pids.peak`，主機需 Linux 6.1 以上。一旦發生基礎設施錯誤，立即停止派題，由監控程序中斷執行中的模型呼叫，保留紀錄供續跑，並另列錯誤。模型造成的記憶體耗盡（`memory.events` 的 `oom`、`oom_kill`、`max` 增加、呼叫期間 `oom_kill` 增加且結束碼 137／-9、`MemoryError` 或 `Cannot allocate memory`）依[協定](protocol.md)屬模型結果，只記錄不停批，稽核摘要列出每個耗盡記憶體的組。容器停止、限制值與設定檔不符、`pids.events` 的 `max`、Docker exec 錯誤仍是基礎設施錯誤。
 - **主機直譯器**　批次設定的 `python` 是主機端 harness 的直譯器絕對路徑，必填。`harness.batch` 的 `sys.executable` 與它不同時，在建立輸出目錄前停止。`batch.json` 與每組 `run.json` 記下 `host_python`（`sys.executable`）和 `host_verifier_python`（`sys.version`）。
+- **Codex CLI**　Astra 透過 `codex app-server` 建立短期隔離對話，先核對 ChatGPT 登入、解析後的模型和強度，拒絕模型回退。沿用 E3 的提示與 Claude 介面工具說明，只註冊 `run_python`、`submit` 及主模型的 `delegate`，仍由原有 bridge 在容器中執行。用量取累計計數的逐次差額。CLI 未提供逐次請求耗時，模型等待時間列為未知。
 - **續跑**　中斷的開發批次以 `--resume <原輸出目錄>` 取代 `--out`，其餘參數不變。沿用原批次的試跑安排。派題前重新凍結一次批次紀錄，設定、harness commit 與來源雜湊、映像身分、client 版本、主機、GPU 裝置、參考面積、題目輸入和工具 manifest 必須與原 `batch.json` 完全相同（`argv`、即時 GPU 用量與計費快照除外），任一不符即拒絕。停批紀錄因此只能用產生它的那一版程式續跑。已正常結束（`auto` 或 `timeout`，且無基礎設施錯誤）的組沿用；出錯或未完成的組整個目錄移到 `aside/` 保留後重跑。`batch.json` 不改寫，每次續跑的時間、沿用與重跑的組別及原因追加到同目錄的 `resume.json`，稽核核對後列入摘要。移開的組不計分，但供應端重試與記憶體耗盡仍計入摘要的對應表格。
 - **映像**　跨機映像身分以 config digest 相同且 RootFS 各層 DiffID 逐項同序相同為準。批次與每組紀錄另存當地 Docker daemon 的 `.Id`，它可能指向 OCI index、manifest 或 config。固定 Linux、GPU 驅動、[離線工具清單](./tools.md#離線工具清單)全部元件、相依套件與文件版本。預編譯 Python 綁定並測試同一程序內連續查圖。runner 存映像摘要、模型 ID、參數、硬體、種子、工具與輸入雜湊。
 - **模型**　固定主模型、可選子模型與總 token 額度。允許自訂強度、子 agent 與自寫程式，所有分支共用預算，禁止所有分支選用 Fable 模型。發題只給任務與[工具索引](./discovery.md)。一次規劃組結束規劃後，連子 agent 也不能再呼叫模型。
@@ -129,6 +130,7 @@ flowchart LR
   - Pi 不會重試 Codex 的 `Request blocked.`。`harness/pi.ts` 只在錯誤字串完全相同時加上可重試標記，harness 記錄時會去掉這個標記。
   - `capture()` 收 `auto_retry_start`/`auto_retry_end`。只有同一請求在 `auto_retry_end` 成功後，才清除觸發這次重試的錯誤。
   - Claude Code 以 `CLAUDE_CODE_MAX_RETRIES` 設定上限，重試間隔由 CLI 自行決定，不受 `base_delay_ms` 控制。harness 記錄它的 `system`/`api_retry` 事件。
+  - Codex CLI 自行控制重試間隔，harness 按 `error.willRetry` 事件記錄並限制重試次數。下一次用量增加代表已恢復，錯誤結束或超過上限則停批。
   - `run.json` 的 `provider_retries` 彙整主模型與助手的重試事件。Claude 的重試在下一則回應時記為成功，在錯誤結果時記為用盡。
   - 稽核摘要按模型列出重試成功、重試用盡的請求數與重試次數。未通過稽核的組（例如重試用盡而判為基礎設施錯誤）也計入。
   - `harness.compare` 只配對 `provider_retry` 相同的兩組，不同或缺值時判為 `environment_mismatch`。

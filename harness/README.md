@@ -4,7 +4,8 @@
 
 ## 發題前
 
-- 主機需要 Linux、cgroup v2、本機 Docker、已登入的 Pi 與 Claude Code。先確認各模型路由、費用政策與機器上的可用核心。內圈只取得本題公開文字及離線容器的工具入口。
+- 主機需要 Linux、cgroup v2、本機 Docker 及該批模型的用戶端。Pi、Claude Code 和 Codex CLI 依批次選用。先確認各模型路由、費用政策與機器上的可用核心。內圈只取得本題公開文字及離線容器的工具入口。
+- [Astra 上限參考](../configs/batches/e3-astra.json) 需要已登入 ChatGPT 且支援 `isolatedDynamicTools` 的 Codex CLI（已驗證 0.179.0）。同機並行時，一般批次用[其餘三槽](../configs/batches/e3-explore-three-slots.json)。兩批各自準備參考檔、紀錄目錄與稽核。
 - 核對 `$BATCH_CONFIG` 的模型、允許的回應 ID、強度、題序、時限、子代理上限、深度與映像。每組主模型與助手共用單一時限。使用原生 token 政策。題單、函數與目標深度由外圈先行審核。
 - 將 `AIG_HOST_1` 匯出為指定主機的短名稱，只在該機啟動排程器。這台主機依設定的槽位處理完整題序。解析後的主機清單寫入私有 `batch.json`。
 - `resources` 指向 [E0 GPU 資源檔](../configs/resources/e0-gpu.json)。各運算槽按 `cpusets` 上鎖，每槽必須恰好是共用同一個 L2 的無 SMT 核心組。槽位共用 GPU，排隊計時。檢查 `run.json` 的 `host`、`cpu_model`、`cgroup`、`cpu_interference` 與 `gpu_sampling`。整卡程序數與顯存峰值含其他使用者，兩者都只代表取樣瞬間所見。
