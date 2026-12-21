@@ -125,22 +125,36 @@ def pi_cost(prices, usage):
             + usage.get("cacheRead", 0) * rate["cache_read"] + usage.get("cacheWrite", 0) * rate["cache_write"]) / 1e6
 
 
+def interrupted_claude_cost(cfg, messages):
+    """Conservative cost of a Claude call that ended without a result event.
+
+    Per-message output counts are only stream-start placeholders. The next prompt contains this
+    message's output plus tool results, so prompt growth stands in for output. The last message
+    has no successor and takes the largest growth seen.
+    """
+    # The CLI repeats a message once per content block.
+    latest = {}
+    for message in messages:
+        if message.get("usage") and message.get("model") != "<synthetic>":
+            latest[message.get("id") or id(message)] = message
+    calls = list(latest.values())
+    prompts = [sum(m["usage"].get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
+                                                  "cache_creation_input_tokens")) for m in calls]
+    growth = [max(0, after - before) for before, after in zip(prompts, prompts[1:])]
+    growth.append(max(growth, default=0))
+    return sum(claude_cost(cfg["prices_usd_per_mtok"][m["model"]],
+                           dict(m["usage"], output_tokens=max(m["usage"].get("output_tokens") or 0, output)))
+               for m, output in zip(calls, growth))
+
+
 def call_cost(cfg, report, adapter):
-    """Estimated cost of one client call from its per-request usage and the configured prices."""
-    total = 0.0
+    """Cost of one client call: the CLI's own total for Claude, else usage times configured prices."""
     if adapter == "claude":
-        # The CLI repeats a message once per content block; the last copy carries its final usage.
-        latest = {}
-        for message in report.get("messages", []):
-            if message.get("usage") and message.get("model") != "<synthetic>":
-                latest[message.get("id") or id(message)] = message
-        for message in latest.values():
-            total += claude_cost(cfg["prices_usd_per_mtok"][message["model"]], message["usage"])
-    else:
-        for message in report.get("messages", []):
-            if message.get("usage"):
-                total += pi_cost(cfg["prices_usd_per_mtok"][report["model"]], message["usage"])
-    return total
+        if report.get("modelUsage"):
+            return sum(usage["costUSD"] for usage in report["modelUsage"].values())
+        return interrupted_claude_cost(cfg, report.get("messages", []))
+    return sum(pi_cost(cfg["prices_usd_per_mtok"][report["model"]], message["usage"])
+               for message in report.get("messages", []) if message.get("usage"))
 
 
 def settle(out, spec, billing, label):

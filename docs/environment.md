@@ -189,7 +189,7 @@ flowchart LR
   - 金鑰不寫進參數或檔案：Claude Code 以 `--settings` 的 `apiKeyHelper` 執行 `printenv` 取得；Pi 的 `auth.json` 改成 `!printenv` 指令。
   - 批次 preflight 和每組開始前都會用該金鑰查詢模型清單，比對回應標頭的組織（Anthropic 為 `anthropic-organization-id`，OpenAI 為 `openai-organization`），不符就判為基礎設施錯誤並停下。
   - Claude 的 init 事件 `apiKeySource` 在訂閱時須為 `none`，API 時須為 `apiKeyHelper`。
-  - [configs/billing.json](../configs/billing.json) 記帳本位置、各帳戶預算與停止餘裕，以及官方單價。每組結束後依各請求的 usage 和單價估算花費，寫入私有帳本（不進 git）。帳本只放在共用的 home，所以只有能讀到它的主機會用 API；其他主機與預算用完（累計估算達到預算減餘裕）或額度不足之後，新的組自動改用訂閱，正在跑的組不中斷。API 回報額度不足時判為基礎設施錯誤，並在帳本記下該帳戶額度已用完；補充額度後，要刪掉帳本裡那一行才會再用 API。預算只在每組開始時檢查，同時進行的組可能稍微超出，停止餘裕就是為此保留。無法估算花費的組仍寫入帳本（`usd` 為空並附原因），並判為基礎設施錯誤。帳本有損壞的行時，所有 API 組都會停下，不會略過。
+  - [configs/billing.json](../configs/billing.json) 記帳本位置、各帳戶預算與停止餘裕，以及官方單價。每組結束後計算花費，寫入私有帳本（不進 git）。Claude 採用 CLI 最終結果回報的費用；逐則訊息的輸出 token 只是串流開始時的數字，不能用來計費。中斷而沒有最終結果時，以下一則請求的 prompt 增量當作輸出，做保守估算。Pi 依各請求的 usage 和單價估算。帳本只放在共用的 home，所以只有能讀到它的主機會用 API；其他主機與預算用完（累計估算達到預算減餘裕）或額度不足之後，新的組自動改用訂閱，正在跑的組不中斷。API 回報額度不足時判為基礎設施錯誤，並在帳本記下該帳戶額度已用完；補充額度後，要刪掉帳本裡那一行才會再用 API。預算只在每組開始時檢查，同時進行的組可能稍微超出，停止餘裕就是為此保留。無法估算花費的組仍寫入帳本（`usd` 為空並附原因），並判為基礎設施錯誤。帳本有損壞的行時，所有 API 組都會停下，不會略過。
   - 計費方式不改變量尺（模型、強度、時間都相同），所以 API 與訂閱的組可以配對。`batch.json` 與每組 `run.json` 都記下 `billing`（要求與實際方式、帳戶、組織、改用訂閱的原因、估算花費）。
 - Claude Code 以 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` 執行，關閉在背景以小模型產生 session 標題的請求（見 [Claude Code 環境變數](https://code.claude.com/docs/en/env-vars)）。這個請求會讓 Haiku 出現在 `modelUsage`，被 `allowed_responses` 檢查判為基礎設施錯誤；請求是否在結果事件前完成並不固定，所以只會偶發。`modelUsage` 的檢查維持不變。
 - `response_models` 保存回應提供的 `responseModel`，`provider_efforts` 僅列上游明報的強度。模型字串未必能識別實際路由，請求的強度也無法證明上游已採用。推理 token 數見 `reasoning_tokens`，完整性見 `reasoning_status`。

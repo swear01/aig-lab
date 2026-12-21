@@ -57,18 +57,32 @@ class BillingTests(unittest.TestCase):
         with patch.dict(os.environ, KEY_ENV=""), self.assertRaisesRegex(RuntimeError, "KEY_ENV is not set"):
             billing.organization(self.spec)
 
-    def test_costs_use_tiers_and_count_each_message_once(self):
+    def test_costs_use_tiers(self):
+        prices = self.cfg["prices_usd_per_mtok"]["claude-haiku-5-5"]
         small = dict(input_tokens=1000, output_tokens=1000, cache_read_input_tokens=0,
                      cache_creation=dict(ephemeral_5m_input_tokens=0, ephemeral_1h_input_tokens=1000))
         large = dict(small, cache_read_input_tokens=200000)
-        report = dict(messages=[dict(id="a", model="claude-haiku-5-5", usage=small),
-                                dict(id="a", model="claude-haiku-5-5", usage=small),
-                                dict(id="b", model="claude-haiku-5-5", usage=large)])
-        expected = (1000 * 0.1 + 1000 * 0.5 + 1000 * 0.2
-                    + 1000 * 0.5 + 1000 * 2.5 + 200000 * 0.05 + 1000 * 1.0) / 1e6
-        self.assertAlmostEqual(billing.call_cost(self.cfg, report, "claude"), expected)
+        self.assertAlmostEqual(billing.claude_cost(prices, small), (1000 * 0.1 + 1000 * 0.5 + 1000 * 0.2) / 1e6)
+        self.assertAlmostEqual(billing.claude_cost(prices, large),
+                               (1000 * 0.5 + 1000 * 2.5 + 200000 * 0.05 + 1000 * 1.0) / 1e6)
         luna = dict(model="gpt-6-luna", messages=[dict(usage=dict(input=300000, output=10, cacheRead=0, cacheWrite=0))])
         self.assertAlmostEqual(billing.call_cost(self.cfg, luna, "pi"), (300000 * 0.2 + 10 * 0.75) / 1e6)
+
+    def test_claude_cost_ignores_placeholder_output_counts(self):
+        # As recorded from the CLI: message usage has the stream-start output count, repeated per content block.
+        def message(name, read, written):
+            return dict(id=name, model="claude-haiku-5-5", usage=dict(
+                input_tokens=2, output_tokens=7, cache_read_input_tokens=read, cache_creation_input_tokens=written,
+                cache_creation=dict(ephemeral_5m_input_tokens=written, ephemeral_1h_input_tokens=0)))
+        first, second = message("a", 0, 5000), message("b", 5000, 3000)
+        messages = [first, first, second, dict(id="c", model="<synthetic>", usage=dict(output_tokens=0))]
+        finished = dict(messages=messages, modelUsage={"claude-haiku-5-5": dict(outputTokens=4000, costUSD=0.42)})
+        self.assertAlmostEqual(billing.call_cost(self.cfg, finished, "claude"), 0.42)
+        # Without a result, output is bounded by prompt growth (3000), also for the last message.
+        expected = (4 * 0.1 + 8000 * 0.125 + 5000 * 0.01 + 6000 * 0.5) / 1e6
+        self.assertAlmostEqual(billing.call_cost(self.cfg, dict(messages=messages), "claude"), expected)
+        self.assertAlmostEqual(billing.call_cost(self.cfg, dict(messages=messages, modelUsage={}), "claude"), expected)
+        self.assertEqual(billing.call_cost(self.cfg, dict(messages=[]), "claude"), 0)
 
     def test_settle_appends_and_flags_exhausted_credit(self):
         out = self.root / "run"
