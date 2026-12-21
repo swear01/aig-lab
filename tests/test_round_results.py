@@ -30,6 +30,15 @@ class RoundResultsTests(unittest.TestCase):
             cpu_model="cpu", slot_type=slot, mode="gpu" if gpu else "cpu", gpu="shared" if gpu else "none",
             memory_mib=memory, passed=passed, token="private", diagnostic="private", batch={"nested": "private"}))
 
+    def test_mixed_submission_policies_block_publication(self):
+        for i in range(5):
+            self.finish()
+        rows = self.store.results(1)
+        rows[0]["submission_policy"] = "trailing-blank-normalization"
+        with patch.object(self.store, "results", return_value=rows), self.assertRaisesRegex(ValueError, "policy"):
+            export(self.store, 1, self.root)
+        self.assertFalse(self.out.exists())
+
     def test_round_is_invisible_until_exactly_complete(self):
         job = self.claim()
         self.assertIsNone(export(self.store, 1, self.root))

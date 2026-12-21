@@ -13,7 +13,7 @@ import tempfile
 from bench import loop, resources, run
 from bench.verify import truth_rows, verify
 from harness import adapters, cpu_host, slots, timing
-from harness.common import ROOT, VERSIONS, TASK, assignments, environment_file, label as run_label, public_text, read, render_prompt, task_statement
+from harness.common import ROOT, VERSIONS, TASK, assignments, environment_file, label as run_label, public_text, read, render_prompt, submission_policy, task_statement
 
 
 def check(condition, message):
@@ -246,6 +246,8 @@ def shared_usage(batch, record, profile):
 
 def check_infrastructure(folder, batch, record, alias):
     model = batch["models"][alias]
+    if "submission_policy" in record:
+        check(record["submission_policy"] == submission_policy(batch), "submission policy mismatch")
     check(record["infrastructure_errors"] == [], f"infra errors: {record['infrastructure_errors']}")
     check(not (folder / "infra_error").exists(), "infrastructure failure marker")
     check(record["stop_class"] in {"auto", "timeout"}, "harness failure")
@@ -343,6 +345,7 @@ def audit_run(folder, batch, case, truth, alias):
     measured = timing.summarize(folder, record, model["adapter"])
     check(all(record[k] == v for k, v in measured.items()), "timing or inference differs from archive")
     return dict(seconds=record["elapsed"], stop=record["stop_class"], cgroup=record["cgroup"],
+                submission_policy=submission_policy(batch),
                 host=record["host"], cpu_model=record["cpu_model"], mode=record["mode"],
                 cpu_interference=record["cpu_interference"],
                 gpu_sampling=None if gpu is None else dict({k: v for k, v in gpu.items() if k != "samples"},

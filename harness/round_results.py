@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 
 # Export only audit metrics and provenance. Lease credentials and client diagnostics stay out.
 FIELDS = (
-    "round", "commit", "version", "alias", "case", "model", "effort", "state", "host", "cpu_model",
+    "round", "commit", "version", "submission_policy", "alias", "case", "model", "effort", "state", "host", "cpu_model",
     "cpuset", "slot_type", "mode", "gpu", "memory_mib", "host_min_available_mib", "batch", "label",
     "task_sha256", "prompt_sha256", "run_sha256", "stop", "passed", "ands", "depth", "first_seconds",
     "best_seconds", "seconds", "calls", "valid", "token_status", "total", "input", "output", "reasoning",
@@ -62,7 +62,11 @@ def export(store, round_id, root):
     if (summary["round"] != round_id or not tasks or len(rows) != len(tasks) or len(rows) != summary["planned"]
             or {(r["alias"], r["case"]) for r in rows} != tasks):
         raise ValueError("round coverage does not match its manifest")
-    summary.update(groups=list(_groups(rows, summary)), failed_attempts=len(store.failures(round_id)))
+    policies = {r.get("submission_policy", "legacy-unspecified") for r in rows}
+    if len(policies) != 1 or not all(isinstance(v, str) and v for v in policies):
+        raise ValueError("inconsistent submission policy")
+    summary.update(groups=list(_groups(rows, summary)), failed_attempts=len(store.failures(round_id)),
+                   submission_policy=policies.pop())
     usage = [{k: row[k] for k in FIELDS if k in row and not isinstance(row[k], (list, dict))} for row in rows]
     out = Path(root) / f"round-{round_id}"
     out.mkdir(mode=0o700, parents=True, exist_ok=True)

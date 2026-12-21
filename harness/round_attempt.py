@@ -98,7 +98,8 @@ def execute(folder, job, truth_dir):
     if "round_policy" in batch:
         audit.check(record["round"] == job["round"] and record["attempt"] == folder.name
                     and record["harness_commit"] == job["commit"]
-                    and record["memory_mib"] == record["resources"]["profile"]["memory_mib"],
+                    and record["memory_mib"] == record["resources"]["profile"]["memory_mib"]
+                    and record.get("submission_policy") == batch["submission_policy"],
                     "run metadata differs from the lease")
     truth = run.read_file(truth_dir / (key + ".truth"), run.MAX_TRUTH)
     row = audit.audit_run(path, batch, case, truth, alias)
