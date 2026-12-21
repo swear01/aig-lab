@@ -80,7 +80,15 @@ def pressure_probe(stack, batch, docker, name, deadline):
     guard = batch["host_guard"]
     policy = guard["overcommit"]
     pid = run.container_state(docker, name, deadline)["Pid"]
-    group = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::")
+    try:
+        if type(pid) is not int or pid <= 0:
+            raise ProcessLookupError("container exited before memory monitoring")
+        group = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::")
+    except (FileNotFoundError, ProcessLookupError) as error:
+        free = memory(guard, 0)
+        if free < policy["shed_mib"]:
+            raise MemoryPressure(f"container disappeared with {free} MiB available") from error
+        raise
     if not group.startswith("/") or group == "/" or ".." in Path(group).parts:
         raise ValueError("missing container cgroup")
     current = Path("/sys/fs/cgroup") / group.lstrip("/") / "memory.current"

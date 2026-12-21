@@ -55,6 +55,18 @@ class OvercommitTests(unittest.TestCase):
                 a(report)
         self.assertEqual(report["host_min_available_mib"], 5000)
 
+    def test_lost_init_requires_host_pressure_to_retry(self):
+        with ExitStack() as stack, patch.object(cpu_host, "memory", return_value=5000) as free:
+            for pid in (0, 123):
+                with patch.object(run, "container_state", return_value={"Pid": pid}), \
+                        patch.object(Path, "read_text", side_effect=FileNotFoundError):
+                    free.return_value = 5000
+                    with self.assertRaises(cpu_host.MemoryPressure):
+                        cpu_host.pressure_probe(stack, self.cfg, [], "fixture", 0)
+                    free.return_value = 24000
+                    with self.assertRaises(OSError):
+                        cpu_host.pressure_probe(stack, self.cfg, [], "fixture", 0)
+
     def test_ambiguous_host_kill_is_not_model_oom(self):
         r = dict(host_min_available_mib=22000, memory_events=dict(oom=4, oom_kill=4, max=160))
         cpu_host.check_run(r, self.guard)
