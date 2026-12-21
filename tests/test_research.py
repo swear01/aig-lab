@@ -29,6 +29,7 @@ class Study(unittest.TestCase):
         self.enterContext(patch.object(r.slots, "check_topology"))
         self.enterContext(patch.object(r.slots, "gpu_status", return_value={}))
         self.enterContext(patch.object(r.slots, "batch_lock", return_value=nullcontext()))
+        self.enterContext(patch.object(r.slots, "reserve", return_value=nullcontext()))
         self.enterContext(patch.object(r.preflight, "check_interpreter"))
         self.enterContext(patch.object(r, "pinned", side_effect=lambda cfg: dict(
             revision="fixture", source=fingerprint(r.BATCH, cfg), codex="fixture")))
@@ -159,6 +160,59 @@ class Study(unittest.TestCase):
         r.review(self.root, reg, h, decision)
         self.assertIsNone(r.selection(reg, h))
         self.assertEqual(h["snapshots"], [reg["start"]])
+
+    def test_terminal_outer_infrastructure_incident_preserves_budget(self):
+        self.advance()
+        self.advance()
+        r.prepare(self.root, *r.validate(self.root))
+        reg, h, cfg, _ = r.validate(self.root)
+        folder = self.root / "v0-outer"
+        (folder / "run").mkdir()
+        self.quota(folder, cfg)
+        with self.assertRaises(ValueError):
+            r.step(self.root, reg, h, cfg)
+        dump(folder / "run/run.json", dict(stop_class="auto"))
+        with self.assertRaises(ValueError):
+            r.close_failed_outer(self.root, reg, h, cfg, "fixture")
+        dump(folder / "run/run.json", dict(stop_class="infrastructure_error",
+                                           infrastructure_errors=["fixture"], elapsed=5))
+        r.close_failed_outer(self.root, reg, h, cfg, "fixture")
+        r.lock(self.root, reg, h, {})
+        result = r.report(self.root, reg, h, cfg)
+        self.assertIsNone(result["primary"])
+        self.assertEqual(len(result["heldout"][reg["start"]]), 1)
+        cost = result["costs"]["by_role"]["outer"]
+        self.assertEqual(cost["budget_seconds"], reg["outer_budget"])
+        self.assertEqual(cost["seconds"], 5)
+        self.assertIsNone(cost["total_tokens"])
+
+    def test_outer_recovery_replays_instead_of_spending_twice(self):
+        self.advance()
+        self.advance()
+        r.prepare(self.root, *r.validate(self.root))
+        reg, h, cfg, _ = r.validate(self.root)
+        folder = self.root / "v0-outer"
+        self.quota(folder, cfg)
+        row = self.execute(folder / "run", read(folder / "batch.json"),
+                           folder / "development", folder / "candidate")
+        dump(folder / "run/run.json", dict(row, stop_class="auto"))
+        r.step(self.root, reg, h, cfg)
+        r.outer.execute.assert_not_called()
+        self.assertIsNone(h["stages"][-1]["cost"]["subscription_points"])
+
+    def test_register_recovers_after_failed_admission(self):
+        base = self.root.parent
+        args = r.argparse.Namespace(action="register", root=base / "new", custodian="operator",
+                                    manifest=base / "manifest.json", image_manifest=base / "image.json")
+        with patch.object(r.data, "reserve"), patch.object(r.identity, "verify_image", side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                r.command(args)
+        self.assertFalse(args.root.exists())
+        with patch.object(r.data, "reserve"):
+            r.command(args)
+            r.validate(args.root)
+            with self.assertRaises(ValueError):
+                r.command(args)
 
     def test_quota_pause_never_audits_partial_work(self):
         r.prepare(self.root, *r.validate(self.root))

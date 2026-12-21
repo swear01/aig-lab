@@ -103,8 +103,12 @@ def _listing(rows, admit=False):
     items = []
     for path, mode, data in rows:
         raw = b"" if data is None else base64.b64decode(data, validate=True)
+        try:
+            text = raw.decode("utf-8") if admit else ""
+        except UnicodeDecodeError as error:
+            raise ValueError("snapshot requires reviewable UTF-8 sources") from error
         if admit and (_RESERVED.search(path) or _PRIVATE.search(path)
-                      or b"\0" in raw or _PRIVATE.search(raw.decode("utf-8"))):
+                      or b"\0" in raw or _PRIVATE.search(text)):
             raise ValueError("snapshot requires reviewable sources without private artifacts")
         items.append(dict(path=path, mode=mode, size=len(raw), sha256=None if data is None else _hash(raw)))
     return items

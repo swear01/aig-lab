@@ -37,7 +37,9 @@ def environment(role, seconds, children):
 
 def check_interface(folder, agent, role, child):
     cfg = read(folder / "config.json")
-    spec = agent["interface"]
+    spec = agent.get("interface")
+    if not isinstance(spec, dict):
+        raise ValueError("missing research agent interface evidence")
     if (cfg["role"] != role or cfg["research_system"] != spec["system"] or spec["sources"]
             or spec["provider"] != cfg["model"]["provider"] or agent.get("failure")
             or spec["tools"] != codex.tools(adapters.tools_env(cfg, folder, child))):

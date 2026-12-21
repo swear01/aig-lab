@@ -209,7 +209,7 @@ def cost(folder, batch, rows):
     quota = [json.loads(s) for s in (folder / "codex-quota.jsonl").read_text().splitlines()]
     before, after = (q.get("primary", {}) for q in (quota[0], quota[-1]))
     points = None
-    if (before.get("resetsAt") and before["resetsAt"] == after.get("resetsAt")
+    if (len(quota) >= 2 and before.get("resetsAt") and before["resetsAt"] == after.get("resetsAt")
             and after["usedPercent"] >= before["usedPercent"]):
         points = after["usedPercent"] - before["usedPercent"]
     total = all(r["token_status"] == "complete" for r in rows)
@@ -250,14 +250,20 @@ def step(root, reg, h, cfg):
         result["usage"] = sha(folder / "usage.json")
         result["runs"] = {r["label"]: sha(folder / r["label"] / "run.json") for r in rows}
     else:
-        require(not (folder / "run").exists(), "outer attempt already consumed")
-        if not codex_quota.record(folder, batch):
-            return os.EX_TEMPFAIL
-        dump(folder / "progress.json", dict(halted=False))
-        try:
-            row = outer.execute(folder / "run", batch, folder / "development", folder / "candidate")
-        finally:
-            codex_quota.record(folder, batch)
+        if (folder / "run").exists():
+            # Recover a crash between archive and journal commit without another model turn.
+            record = folder / "run/run.json"
+            require(record.is_file() and read(record).get("stop_class") in ("auto", "timeout"),
+                    "interrupted outer attempt requires a custodian ruling")
+            row = outer.audit(folder / "run", batch)
+        else:
+            if not codex_quota.record(folder, batch):
+                return os.EX_TEMPFAIL
+            dump(folder / "progress.json", dict(halted=False))
+            try:
+                row = outer.execute(folder / "run", batch, folder / "development", folder / "candidate")
+            finally:
+                codex_quota.record(folder, batch)
         result["delivery"] = row["candidate_sha256"]
         result["evidence"] = sha(folder / "run/run.json")
         rows = [row]
@@ -269,6 +275,33 @@ def step(root, reg, h, cfg):
     result["quota"] = sha(folder / "codex-quota.jsonl")
     h["stages"].append(result)
     del h["ready"]
+    dump(root / "history.json", h)
+
+
+def failed_outer(folder, batch, rationale):
+    """A failed or interrupted outer attempt still consumes its one allocation."""
+    path = folder / "run/run.json"
+    require((folder / "run").is_dir() and rationale.strip(), "no interrupted outer attempt")
+    record = read(path) if path.exists() else {}
+    require(not path.exists() or (record["stop_class"] == "infrastructure_error"
+            and record["infrastructure_errors"]), "cannot cancel a completed outer run")
+    return dict(evidence=sha(path) if path.exists() else None, incident=rationale, delivery=None,
+                cost=dict(snapshot=batch["research"]["snapshot"], role="outer",
+                          budget_seconds=batch["duration"], seconds=record.get("elapsed"),
+                          cpu_seconds=None, gpu_seconds=None, total_tokens=None, reasoning_tokens=None,
+                          human_seconds=None, subscription_points=None))
+
+
+def close_failed_outer(root, reg, h, cfg, rationale):
+    stage = pending(reg, h)
+    require(stage and stage["role"] == "outer" and "ready" in h, "not an outer stage")
+    folder, batch = verify_stage(root, reg, cfg, stage, h["ready"])
+    with slots.reserve(read(ROOT / batch["resources"]), batch["cpusets"][0]):
+        failed = failed_outer(folder, batch, rationale)
+    h["stages"].append(dict(stage=stage, checks=h.pop("ready"), quota=sha(folder / "codex-quota.jsonl"), **failed))
+    h["reviews"].append(dict(parent=stage["snapshot"], snapshot=stage["snapshot"], action="infrastructure_error",
+                             reviewer=reg["custodian"], rationale=rationale, human_solution=False))
+    h["ended"] = True
     dump(root / "history.json", h)
 
 
@@ -354,6 +387,12 @@ def report(root, reg, h, cfg):
         stage = result["stage"]
         folder, batch = verify_stage(root, reg, cfg, stage, result["checks"])
         require(sha(folder / "codex-quota.jsonl") == result["quota"], "changed quota evidence")
+        if "incident" in result:
+            require(stage["role"] == "outer" and result is h["stages"][-1], "invalid terminal incident")
+            failed = failed_outer(folder, batch, result["incident"])
+            require(all(result[k] == v for k, v in failed.items()), "changed outer incident")
+            costs.append(failed["cost"])
+            continue
         if stage["role"] == "outer":
             require(sha(folder / "run/run.json") == result["evidence"], "changed outer evidence")
             rows = [outer.audit(folder / "run", batch)]
@@ -382,6 +421,7 @@ def report(root, reg, h, cfg):
     excluded = set(locked["leaks"])
     primary = locked["primary"]
     result = dict(selection=locked, costs=analysis.summarize_costs(costs),
+                  heldout={s: [r for r in rows if r["family"] not in excluded] for s, rows in groups.items()},
                   primary=analysis.compare(groups[names[0]], groups[primary], excluded) if primary else None,
                   adjacent=[analysis.compare(groups[a], groups[b], excluded) for a, b in zip(names, names[1:])],
                   reviews=h["reviews"], weights_verified=reg["weights_verified"])
@@ -400,18 +440,22 @@ def command(args):
     if args.action == "register":
         for path in (args.manifest, args.image_manifest):
             require(path.resolve().is_relative_to(PRIVATE), "private inputs required")
-        root.mkdir(mode=0o700)
+        with slots.batch_lock(root, "dispatch"), slots.batch_lock(PRIVATE / "research-exposures", "register"):
+            require(not root.exists(), "study already registered")
+            with tempfile.TemporaryDirectory(dir=PRIVATE) as staging:
+                target = Path(staging) / root.name
+                register(target, args.manifest, args.image_manifest, args.custodian)
+                target.rename(root)
+        return
     require(root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o077, "private custodian access required")
     with slots.batch_lock(root, "dispatch"):
-        if args.action == "register":
-            with slots.batch_lock(PRIVATE / "research-exposures", "register"):
-                register(root, args.manifest, args.image_manifest, args.custodian)
-            return
         reg, h, cfg, profile = validate(root)
         if args.action == "prepare":
             prepare(root, reg, h, cfg, profile)
         elif args.action == "step":
             return step(root, reg, h, cfg)
+        elif args.action == "close-failed-outer":
+            close_failed_outer(root, reg, h, cfg, args.rationale)
         elif args.action == "review":
             review(root, reg, h, read(args.decision))
         elif args.action == "lock":
@@ -430,6 +474,7 @@ def main():
     reg.add_argument("--custodian", required=True)
     commands.add_parser("prepare")
     commands.add_parser("step")
+    commands.add_parser("close-failed-outer").add_argument("--rationale", required=True)
     commands.add_parser("review").add_argument("--decision", type=Path, required=True)
     commands.add_parser("lock").add_argument("--disclosures", type=Path, required=True)
     commands.add_parser("report")
