@@ -247,7 +247,7 @@ def shared_usage(batch, record, profile):
 def check_infrastructure(folder, batch, record, alias):
     model = batch["models"][alias]
     if "submission_policy" in record:
-        check(record["submission_policy"] == batch.get("submission_policy"), "submission policy mismatch")
+        check(record["submission_policy"] == submission_policy(batch), "submission policy mismatch")
     check(record["infrastructure_errors"] == [], f"infra errors: {record['infrastructure_errors']}")
     check(not (folder / "infra_error").exists(), "infrastructure failure marker")
     check(record["stop_class"] in {"auto", "timeout"}, "harness failure")

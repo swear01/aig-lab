@@ -10,7 +10,9 @@ from bench import resources, run
 from harness import cpu_host, flash_capacity, identity, slots
 
 ROOT = Path(__file__).resolve().parents[1]
-SUBMISSION_POLICY = "trailing-blank-normalization"
+POLICY_FILE = ROOT / "configs/submission-policy.json"
+POLICIES = json.loads(POLICY_FILE.read_bytes())
+SUBMISSION_POLICY = POLICIES["current"]
 TASK = "configs/task.json"
 CPU_BATCH = "configs/batches/e3-cpu-mixed.json"
 VERSIONS = "configs/versions"
@@ -35,9 +37,9 @@ def submission_policy(batch):
             raise ValueError("invalid submission policy")
         return policy
     source = batch.get("source", {})
-    if all(source.get(name) == run.digest((ROOT / name).read_bytes())
-           for name in ("bench/loop.py", "bench/verify.py", "harness/bridge.py")):
-        return SUBMISSION_POLICY
+    for known in POLICIES["legacy"]:
+        if known["source"] and known["source"].items() <= source.items():
+            return known["policy"]
     return "legacy-unspecified"
 
 
@@ -268,7 +270,7 @@ def load_config(path):
 
 def fingerprint(config, cfg):
     version = ROOT / VERSIONS / cfg["version"]
-    paths = [config.resolve(), ROOT / cfg["resources"], ROOT / TASK, ROOT / "configs/billing.json",
+    paths = [config.resolve(), POLICY_FILE, ROOT / cfg["resources"], ROOT / TASK, ROOT / "configs/billing.json",
              environment_file(cfg), version / "image.json"]
     if "overcommit" in cfg.get("host_guard", {}):
         paths.extend((ROOT / CPU_BATCH, ROOT / read(ROOT / CPU_BATCH)["resources"]))

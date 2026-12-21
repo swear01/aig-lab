@@ -4,8 +4,7 @@ import shutil
 import unittest
 
 from harness import versions
-from bench import run
-from harness.common import ROOT, SUBMISSION_POLICY, dump, read, submission_policy
+from harness.common import POLICIES, SUBMISSION_POLICY, dump, read, submission_policy
 import test_compare
 import test_versions
 
@@ -13,7 +12,8 @@ import test_versions
 class SubmissionPolicyTests(unittest.TestCase):
     def test_unmarked_gpu_source_requires_all_submission_hashes(self):
         paths = ("bench/loop.py", "bench/verify.py", "harness/bridge.py")
-        source = {name: run.digest((ROOT / name).read_bytes()) for name in paths}
+        source = POLICIES["legacy"][0]["source"]
+        self.assertEqual(set(source), set(paths))
         self.assertEqual(submission_policy(dict(source=source)), SUBMISSION_POLICY)
         for name in paths:
             self.assertEqual(submission_policy(dict(source={**source, name: "older"})), "legacy-unspecified")

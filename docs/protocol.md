@@ -20,7 +20,7 @@ GPU 主機可只登錄配置中的完整槽位。啟動時兩端核對可用清�
 
 每輪集齊 45 個相異、通過稽核的組合才發表整輪統計，未達標也保留。每組附主機、CPU 型號、邏輯核心、P／E 槽、GPU 模式及記憶體上限。CPU 專組同樣領題，依核心型別及上限分開統計。重試不重複計分，失敗嘗試另列。[執行程序](../harness/README.md#共用輪次)
 
-每輪與每組另記 `submission_policy`。採用 AIGER 尾端空行正規化的批次標記為 `trailing-blank-normalization`。既有 GPU 批次若未填欄位，僅在凍結的提交程式、驗收器與工具橋接程式雜湊均符合此版時補判，其他未標示批次歸為 `legacy-unspecified`。兩類不得合併或直接計算版本差值，即使都標為 E3。
+每輪與每組另記 `submission_policy`。採用 AIGER 尾端空行正規化的批次標記為 `trailing-blank-normalization`。既有 GPU 批次若未填欄位，僅在凍結的提交程式、驗收器與工具橋接程式雜湊均符合[登錄的歷史版本](../configs/submission-policy.json)時補判，其他未標示批次歸為 `legacy-unspecified`。兩類不得合併或直接計算版本差值，即使都標為 E3。
 
 ## 工作次序
 

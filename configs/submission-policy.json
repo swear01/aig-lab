@@ -1,0 +1,14 @@
+{
+  "current": "trailing-blank-normalization",
+  "legacy": [
+    {
+      "commit": "1ec2b6e4d7923eaef9bf51197b8a9542052d117e",
+      "policy": "trailing-blank-normalization",
+      "source": {
+        "bench/loop.py": "7e5c7900cc10f05d03dd00817d665dd479adf6f03a3dcd858c201d59782eb078",
+        "bench/verify.py": "e3c9cdf0f9f8517dca1dce4df4a7d228138b806d89d23aa70c92ffba986b2c1b",
+        "harness/bridge.py": "8dc1940c548e4e2d4c0d2873efeb471dd4aa49753ea9131991439a9e5f33e08c"
+      }
+    }
+  ]
+}

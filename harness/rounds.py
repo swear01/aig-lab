@@ -62,7 +62,8 @@ def select_slots(cfg, requested):
     selected = [c for c in available if c in requested]
     if "cpu_layout" in cfg and selected != available:
         raise ValueError("the CPU-only layout requires all three slots")
-    return dict(cfg, cpusets=selected, machines=[dict(m, cpusets=selected) for m in cfg["machines"]])
+    return dict(cfg, cpusets=selected, machines=[dict(m, cpusets=selected) if m["host"] == cfg["host"] else m
+                                                for m in cfg["machines"]])
 
 
 class Link:
@@ -76,7 +77,9 @@ class Link:
 
     def request(self, event, **data):
         cfg = self.cfg
-        if event == "ready" and not self.ready:
+        if event == "ready":
+            if self.ready:
+                raise ValueError("worker already ready")
             if (data["commit"] != self.commit or data["host"] != self.host or data["version"] != cfg["version"]
                     or not re.fullmatch("[0-9a-f]{64}", data["cases_sha256"])):
                 raise ValueError("wrong worker pin or host")
