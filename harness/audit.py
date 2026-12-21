@@ -63,7 +63,7 @@ def count_tokens(agent, adapter):
     return dict(counts, reasoning=reasoning), bool(partial)
 
 
-def audit_agents(folder, alias, model, child_limit, stop):
+def audit_agents(folder, alias, model, child_limit, stop, *, role=None):
     agents = {}
     intervals = []
     responses, served, levels = set(), set(), set()
@@ -87,7 +87,7 @@ def audit_agents(folder, alias, model, child_limit, stop):
             check(stop == expected, "stop classification mismatch")
         if agent.get("effort"):
             check(agent["effort"] == model["effort"], "wrong effort")
-        allowed = adapters.tool_names({"children": child_limit}, child)
+        allowed = adapters.tool_names({"children": child_limit, "role": role}, child)
         if model["adapter"] == "claude" and agent.get("tools") is not None:
             check(set(agent["tools"]) == {"mcp__lab__" + name for name in allowed}, "unexpected tools")
         elif model["adapter"] == "pi":
@@ -95,6 +95,9 @@ def audit_agents(folder, alias, model, child_limit, stop):
                 if line.startswith("AIG_TOOLS="):
                     check(set(json.loads(line.split("=", 1)[1])) == set(allowed), "unexpected tools")
         elif model["adapter"] == "codex":
+            if role:
+                from harness.research_runtime import check_interface
+                check_interface(folder, agent, role, child)
             check(agent.get("auth") == "chatgpt", "missing Codex subscription evidence")
             check(agent.get("isolated_dynamic_tools") is True and isinstance(agent.get("tools"), list)
                   and sorted(agent["tools"]) == sorted(allowed), "unexpected Codex tools")
@@ -313,6 +316,12 @@ def audit_run(folder, batch, case, truth, alias):
     model = batch["models"][alias]
     record = read(folder / "run.json")
     scheduling = check_infrastructure(folder, batch, record, alias)
+    if "research" in batch:
+        reg = batch["research"]
+        check(record["research"] == {k: reg[k] for k in ("snapshot", "split", "repeat", "fixed")}
+              and read(folder / "config.json")["research_system"] == reg["system"]
+              and record["batch_sha256"] == run.digest((folder.parent / "batch.json").read_bytes()),
+              "wrong research snapshot or fixed interface")
     gpu = record["gpu_sampling"]
     check(case["id"] == record["case_name"] and case["case"] == record["case"], "wrong task")
     check(case["case"]["depth"] == batch["depth"], "wrong depth target")
@@ -353,7 +362,7 @@ def audit_run(folder, batch, case, truth, alias):
                                                              if "seconds" in q), default=None)),
                 snapshot_ok=record["snapshot_ok"], prompt_sha256=run.digest(prompt),
                 task_sha256=record["task_sha256"], version=record["version"],
-                **audit_agents(folder, alias, model, batch["children"], record["stop_class"]),
+                **audit_agents(folder, alias, model, batch["children"], record["stop_class"], role=batch.get("role")),
                 **replayed, **measured, **scheduling)
 
 
@@ -438,9 +447,13 @@ def audit(out, truth_dir):
     check(batch["models"] and batch["order"] and batch["source"], "empty batch")
     for name, digest in batch["source"].items():
         verify_hash(run.ROOT, name, digest)
-    version = ROOT / VERSIONS / batch["version"]
-    check(batch["environment"] == read(environment_file(batch)) and batch["image"] == read(version / "image.json")
-          and batch["task_text"] == read(ROOT / TASK), "batch copy differs from the version files")
+    if "research" in batch:
+        from harness.research_runtime import check_inner
+        check_inner(out, batch)
+    else:
+        version = ROOT / VERSIONS / batch["version"]
+        check(batch["environment"] == read(environment_file(batch)) and batch["image"] == read(version / "image.json")
+              and batch["task_text"] == read(ROOT / TASK), "batch copy differs from the version files")
     verify_hash(out, "cases.jsonl", batch["cases_sha256"])
     cases = [json.loads(line) for line in (out / "cases.jsonl").read_text().splitlines()]
     check([entry["id"] for entry in cases] == batch["order"], "case list mismatch")

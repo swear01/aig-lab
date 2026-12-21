@@ -1,0 +1,6 @@
+Working directory    /work
+Environment files    /work/INDEX.txt
+Executables          /opt/eda/bin (ABC, Yosys, CaDiCaL, aig)
+Source and headers   /opt/src
+Python modules       /opt/python (aigtools, taskaig, aigwords, aigblocks, aigsearch)
+Python interface     help(module)

@@ -37,6 +37,30 @@ class CodexTests(unittest.TestCase):
         codex.solve(proc, self.cfg, "fixture", self.report, self.root / "metrics.json", self.env, Mock())
         return [json.loads(line) for line in proc.stdin.getvalue().splitlines()]
 
+    def test_registered_research_model_interface_without_model_calls(self):
+        from harness.research_runtime import CONFIG, environment
+        from harness.common import read
+        cfg, _ = load_config(CONFIG / "batch.json", research_order=["fixture"])
+        model = dict(cfg["models"]["astra"], billing_effective="subscription")
+        self.thread["reasoningEffort"] = model["effort"]
+        system = read(CONFIG / "plan.json")["system"]
+        for role in ("inner", "outer"):
+            self.cfg = dict(cfg, model=model, role=role, research_system=system,
+                            environment=environment(role, cfg["duration"], cfg["children"]))
+            for child in (True, False):
+                self.env = adapters.tools_env(self.cfg, self.root, child)
+                calls = self.solve(self.usage, self.end)
+                start = next(c["params"] for c in calls if c.get("method") == "thread/start")
+                turn = next(c["params"] for c in calls if c.get("method") == "turn/start")
+                self.assertEqual((start["baseInstructions"], start["developerInstructions"]), (system, ""))
+                self.assertEqual(turn["effort"], "medium")
+                self.assertTrue(start["isolatedDynamicTools"])
+                self.assertFalse(start["allowProviderModelFallback"])
+                self.assertEqual(set(self.report["interface"]["tools"]), set(adapters.tool_names(self.cfg, child)))
+        self.thread["instructionSources"] = ["unexpected"]
+        with self.assertRaisesRegex(RuntimeError, "configuration mismatch"):
+            self.solve(self.usage, self.end)
+
     def test_dynamic_tools_and_subscription(self):
         call = dict(method="item/tool/call", id=40, params=dict(tool="run_python", arguments=dict(code="pass")))
         with patch("harness.codex.invoke", return_value=dict(success=True)) as invoke:

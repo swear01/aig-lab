@@ -116,7 +116,7 @@ def solve(proc, cfg, prompt, report, state, env, cleanup):
     if not account or account["type"] != "chatgpt" or spec["billing_effective"] != "subscription":
         raise RuntimeError("Codex requires a ChatGPT subscription")
     thread = request(proc, report, 3, "thread/start", model=spec["model"], ephemeral=True, environments=[],
-                     baseInstructions="", developerInstructions="", isolatedDynamicTools=True,
+                     baseInstructions=cfg.get("research_system", ""), developerInstructions="", isolatedDynamicTools=True,
                      allowProviderModelFallback=False, dynamicTools=list(specs.values()))
     if (thread["isolatedDynamicTools"] is not True or thread.get("instructionSources")
             or thread["model"] != spec["model"] or thread["modelProvider"] != spec["provider"]
@@ -124,6 +124,10 @@ def solve(proc, cfg, prompt, report, state, env, cleanup):
         raise RuntimeError("Codex thread configuration mismatch")
     report.update(auth=account["type"], isolated_dynamic_tools=True, tools=list(specs),
                   model=thread["model"], effort=thread["reasoningEffort"])
+    if "research_system" in cfg:
+        report["interface"] = dict(system=cfg["research_system"], tools=specs,
+                                   sources=thread.get("instructionSources"), provider=thread["modelProvider"])
+        report["compactions"] = []
     dump(state, report)
     tid = thread["thread"]["id"]
     turn = request(proc, report, 4, "turn/start", threadId=tid, effort=spec["effort"],
@@ -147,6 +151,8 @@ def solve(proc, cfg, prompt, report, state, env, cleanup):
                 continue
             report["messages"].append(dict(time=time.time(), model=spec["model"], usage=usage))
             recovered(report)
+        elif method == "thread/compacted" and "interface" in report:
+            report["compactions"].append(time.time())
         elif method == "item/completed":
             item = params["item"]
             if item["type"] == "agentMessage":

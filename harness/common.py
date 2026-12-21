@@ -155,8 +155,11 @@ def environment_file(cfg):
     return ROOT / VERSIONS / cfg["version"] / name
 
 
-def load_config(path):
-    if path.resolve().parent != ROOT / "configs/batches":
+def load_config(path, *, research_order=None):
+    if research_order is not None:
+        if path.resolve() != ROOT / "configs/research/batch.json":
+            raise ValueError("unregistered research config")
+    elif path.resolve().parent != ROOT / "configs/batches":
         raise ValueError("expected a repository batch config")
     cfg = read(path)
     required = {"models", "order", "duration", "archive_seconds", "children",
@@ -164,6 +167,8 @@ def load_config(path):
                 "machines", "sample_seconds", "gpu_query_seconds", "gpu", "provider_retry", "python"}
     if not isinstance(cfg, dict):
         raise ValueError("expected a batch object")
+    if research_order is not None:
+        cfg["order"] = research_order
     cpu = cfg.get("gpu") == "none"
     if cpu:
         required.remove("gpu_query_seconds")
@@ -192,13 +197,22 @@ def load_config(path):
     if cfg["stop"] != "autonomous" or cfg["token_policy"] != "native":
         raise ValueError("unsupported stop or token policy")
     version = cfg["version"]
-    if not isinstance(version, str) or not re.fullmatch(r"e[0-9]+", version) or not (ROOT / VERSIONS / version).is_dir():
-        raise ValueError("unknown research version")
-    if cfg["task"] != TASK:
-        raise ValueError("unexpected task statement file")
-    cfg = dict(cfg, image=read(ROOT / VERSIONS / version / "image.json"),
-               environment=read(environment_file(cfg)), task_text=read(ROOT / TASK))
-    validate_environment(cfg["environment"])
+    if research_order is not None:
+        if (version != "astra" or cfg["task"] != "configs/research/task.json"
+                or set(cfg["models"]) != {"astra"} or cfg["models"]["astra"]["adapter"] != "codex"
+                or cpu or "scheduling" in cfg or len(cfg["machines"]) != 1):
+            raise ValueError("invalid research settings")
+        from harness.research_runtime import environment
+        cfg.update(image=read(ROOT / read(path.parent / "plan.json")["base_image"]),
+                   environment=environment("inner", cfg["duration"], cfg["children"]), task_text=read(ROOT / cfg["task"]))
+    else:
+        if not isinstance(version, str) or not re.fullmatch(r"e[0-9]+", version) or not (ROOT / VERSIONS / version).is_dir():
+            raise ValueError("unknown research version")
+        if cfg["task"] != TASK:
+            raise ValueError("unexpected task statement file")
+        cfg = dict(cfg, image=read(ROOT / VERSIONS / version / "image.json"),
+                   environment=read(environment_file(cfg)), task_text=read(ROOT / TASK))
+        validate_environment(cfg["environment"])
     if not isinstance(cfg["task_text"], dict) or cfg["task_text"].keys() != {"goal", "submit"} or not all(
             isinstance(v, str) for v in cfg["task_text"].values()):
         raise ValueError("invalid task statement")
@@ -270,8 +284,13 @@ def load_config(path):
 
 def fingerprint(config, cfg):
     version = ROOT / VERSIONS / cfg["version"]
-    paths = [config.resolve(), POLICY_FILE, ROOT / cfg["resources"], ROOT / TASK, ROOT / "configs/billing.json",
-             environment_file(cfg), version / "image.json"]
+    paths = [config.resolve(), POLICY_FILE, ROOT / cfg["resources"], ROOT / "configs/billing.json"]
+    if config.resolve() == ROOT / "configs/research/batch.json":
+        directory = config.resolve().parent
+        paths.extend(p for p in directory.rglob("*") if p.is_file())
+        paths.append(ROOT / read(directory / "plan.json")["base_image"])
+    else:
+        paths.extend([ROOT / TASK, environment_file(cfg), version / "image.json"])
     if "overcommit" in cfg.get("host_guard", {}):
         paths.extend((ROOT / CPU_BATCH, ROOT / read(ROOT / CPU_BATCH)["resources"]))
     if "round_policy" in cfg:

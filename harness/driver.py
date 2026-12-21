@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, nullcontext
 import hashlib
+from pathlib import Path
 import json
 import subprocess
 import sys
@@ -128,6 +129,9 @@ def solve(out, batch, key, case, cpuset, truth, report, endpoint=None):
             report["host_guard"] = batch["host_guard"]
             if policy and report["host_min_available_mib"] < policy["admit_mib"]:
                 raise cpu_host.MemoryPressure("CPU host pressure during admission")
+        if "research" in batch:
+            from harness.research_runtime import neutralize
+            neutralize(out, limits)
         start = time.monotonic()
         deadline = start + batch["duration"]
         report["start"] = time.time()
@@ -136,7 +140,14 @@ def solve(out, batch, key, case, cpuset, truth, report, endpoint=None):
             run.checked([*docker, "start", name], run.remaining(deadline))
             initial = compute.idle_profile if compute else profile
             report["cgroup_start"] = slots.measure(docker, name, deadline, initial, cpuset)
-            dump(out / "config.json", dict(deadline=deadline, key=key,
+            extra = {}
+            if "research" in batch:
+                from harness.research_snapshot import stage
+                reg = batch["research"]
+                stage(docker, name, deadline, Path(reg["store"]), reg["snapshot"], reg["base"], reg["policy"])
+                extra = dict(role=batch["role"], research_system=reg["system"])
+                report["research"] = {k: reg[k] for k in ("snapshot", "split", "repeat", "fixed")}
+            dump(out / "config.json", dict(deadline=deadline, key=key, **extra,
                  model=dict(batch["models"][key], billing_effective=report["billing"]["effective"]),
                  children=batch["children"], environment=batch["environment"],
                  provider_retry=batch["provider_retry"], auto_compact_tokens=batch.get("auto_compact_tokens"),
