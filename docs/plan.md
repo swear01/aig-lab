@@ -2,9 +2,9 @@
 
 ## Current decision · 2026-12-22
 
-E3 dispatch is closed. Keep the drain markers and incomplete work intact. See [audited results](e3-results.md). Do not resume, backfill or start a model run until explicitly authorized.
+E3 dispatch is closed. Keep the drain markers and incomplete work intact. See [audited results](e3-results.md). Do not resume or backfill E3.
 
-The next study uses GPT-6.3 Astra Medium throughout, with a fixed minimal harness and separate development and sealed evaluation. The [proposal](proposal.md), [protocol](protocol.md), [environment](environment.md) and [runbook](astra-run.md) govern the study. Previously discussed budgets are planning bounds only.
+The next study uses GPT-6.3 Astra Medium throughout, with a fixed minimal harness and separate development and sealed evaluation. The [proposal](proposal.md), [protocol](protocol.md), [environment](environment.md) and [runbook](astra-run.md) govern the study. Host-side [generation](families.md#astra-自動題流) samples new tasks after each freeze, with a separate RTL reference and exhaustive verification. The initial authorization covers one generated stream within the 19 slot-hour cap.
 
 ## Historical E-series operations
 

@@ -1,12 +1,12 @@
 # Astra 自主研究執行手冊
 
-**2026-12-22｜[E3 已停止派題](./e3-results.md)。[Astra Medium](./plan.md) 尚未開跑。未經使用者明確通知，不得啟動模型、續派或補跑。**
+**2026-12-22｜[E3 已停止派題](./e3-results.md)。[Astra Medium](./plan.md) 採單帳號自動出題，依核定預算執行。舊線不續派、不補跑。**
 
 適用於[研究提案](proposal.md#astra-自主研究)、[執行規格](protocol.md#astra-自主研究)及[環境邊界](environment.md#astra-自主研究)。僅使用合併後乾淨的固定 commit。現有 E 系列仍用原本的 CLI 和配置，不可拿既有 high 成績當起點。
 
 ## 先選研究設計
 
-**下一階段採連續新題。** [題流設定](../configs/research/stream.json) 繼承 [求解預算](../configs/research/batch.json) 與 [外圈設定](../configs/research/plan.json)，覆寫固定題單的分組與迭代。下列是未啟用的首份規劃，登錄後不可改題單或加輪。
+**使用 `generate` 登錄自動題流。** [題流設定](../configs/research/stream.json) 繼承 [求解預算](../configs/research/batch.json) 與 [外圈設定](../configs/research/plan.json)，覆寫固定題單的分組與迭代。登錄後固定抽樣規則和輪數。每次凍結後由主機自動抽題，不需人工選題。
 
 | 項目 | 每輪 | 3 輪上限 |
 |---|---:|---:|
@@ -15,42 +15,31 @@
 | 最終保留 | 研究結束後 3 題，兩臂各一次 | 6 次內圈 |
 | 外圈 | 1 次 | 3 次 |
 
-共需 39 道不同函數，含 9 個評測或最終保留家族。48 次內圈各 1,200 秒，加上三次外圈各 3,600 秒，最多 68,400 秒（19 槽時）。這是排定的模型時限總和，另計預檢、稽核及基礎設施中斷。訂閱可用量並無保證。小樣本只用於確認流程，不能據此推論廣泛收益。擴大樣本前先審查新設定、容量與額度上限，再另行登錄。
+最多生成 39 道不同函數，含 9 個評測或最終保留家族。48 次內圈各 1,200 秒，加上三次外圈各 3,600 秒，最多 68,400 秒（19 槽時）。這是排定的模型時限總和，另計預檢、稽核及基礎設施中斷。訂閱可用量並無保證。小樣本只用於確認流程，不能據此推論廣泛收益。擴大樣本前先審查新設定、容量與額度上限，再另行登錄。
 
-依下節製作私有 manifest。連續新題在登錄指令的 `register` 後加 `--stream`。保管人依 `selection.json` 原順序在各分區切塊，前 6 道 heldout 用於逐輪配對，最後 3 道只用於最終配對。先核對歷史題目與暴露登錄，缺題時停止，禁止重用舊題。每輪依序執行開發、外圈、審核、當輪配對，最後再做最終配對。每個執行階段各走一次 `prepare` 和 `step`。若退件或無改動，題流仍按原計畫繼續。若目前環境與起點相同，該次配對略過。詳見[連續新題規格](protocol.md#連續新題的凍結與執行順序)。
+## 自動出題與驗收
 
-`registration.json` 的 `panels` 記錄題目順序。解封報告以 `evaluations` 分列各輪起點對當前版，取代固定題單的鄰版比較。只有 `primary` 使用最後保留題。每輪樣本不同，請勿將各輪的面積直接相減。
+使用一個可信的主機帳號操作。只把明確允許的內容送入內外圈容器，禁止掛載主機目錄、Docker socket、憑證、歷史對話或未來題目。主機操作員可讀主機資料，因此這是針對模型的隔離。操作員須避免以保留結果選版，接觸時依規格披露。
 
-## 上線前
-
-[專用設定](../configs/research/)選擇 Astra medium、個人 Codex 訂閱、每次一槽。固定題單模式（未加 `--stream`）每版 15 題開發、12 個外圈未見家族各一題，各一次，每題 1200 秒。起點評測後一次外圈 3600 秒。最多 54 次內圈與一次外圈，共 19 槽時，另計預檢與稽核。使用者核定正式預算、題單及保管人後才登錄。任一回報視窗達 30% 或無法確認即暫停新派工。這個機制不能截斷在途耗用。助手與主模型共用當次時限、算力和工作區。無 API 回退。
-
-保管人使用與選版者分離的帳號和工作目錄。研究根目錄只許保管人讀寫，保留題、歷次輸出、狀態檔和日誌不可交給選版者。不得讓選版者使用可讀取這些資料的共用帳號或 Docker 權限。若無獨立保管條件，停止正式評測。程式檢查私有目錄與角色識別，無法查證不同名稱背後的人員或管理者權限。
-
-在同一台受控主機維護私有暴露登錄。從其他主機帶入歷史時，先合併已知暴露清單。保管人預先審核語意、位寬變體、來源、參考 R 與歷史開發資料，輸入均放在 `/var/tmp/aig-lab/<private-input>/`。每個來源需有下列資料。
-
-- `inputs/cases/<id>/{case.json,task.txt,function.py}` 和 `truth/<id>.truth`，依照發題契約。題目識別碼不可出現在公開文字。
-- `selection.json` 包含抽樣方法 `sampling`、歷史暴露 `exposure`（`cases`、`families`、`truths` 分別為已見識別碼、家族與正規化真值表 SHA-256 陣列），以及依序列出 `id`、`family`、`split`、整數 `reference` 的 `cases`。分區使用 `development` 或 `heldout`。跨研究登錄檔預先保留兩區雜湊，拒絕重用已登錄家族作未見資料。已知家族可列開發回測。
-
-從 worktree 執行。先執行 `git fetch origin main`，核對登錄用的 commit 屬於最新合併歷史。以下變數代表已審核的私有來源、工具映像清單、新研究目錄、保管人代號與可用測試核心。評測槽從 batch.json 讀取，發放前確認與其他作業不衝突。
+從乾淨、已合併的固定 worktree 執行。令 `STUDY` 為 `/var/tmp/aig-lab/` 下不存在的直接子目錄，`MANIFEST` 為已驗證的工具映像清單，`EXPOSURE` 為私有歷史暴露 JSON（`cases`、`families`、`truths` 陣列）。控制器另查本機歷史登錄、IWLS 與公開模板的正規化真值表雜湊。跨主機先合併歷史。確認訂閱、主機和配置槽可用。提供登錄檔不需要指定新題或保管人。
 
 ```bash
 umask 077
 export AIG_HOST_1="$(hostname -s)"
-taskset -c "$CHECK_CPUS" /usr/bin/python3 -B - "$INPUT" <<'PY'
-from pathlib import Path
-import sys
-from harness.common import dump, read
-from harness.research_data import build_manifest
-p = Path(sys.argv[1])
-dump(p / "manifest.json", build_manifest(p, read(p / "selection.json"), read(Path("configs/research/batch.json"))["depth"]))
-PY
+SLOT=$(/usr/bin/python3 -c 'import json;print(json.load(open("configs/research/batch.json"))["machines"][0]["cpusets"][0])')
 ctl=(/usr/bin/python3 -B -m harness.research --root "$STUDY")
-taskset -c "$CHECK_CPUS" "${ctl[@]}" register --manifest "$INPUT/manifest.json" --image-manifest "$MANIFEST" --custodian "$CUSTODIAN"
-taskset -c "$CHECK_CPUS" "${ctl[@]}" prepare
+taskset -c "$SLOT" "${ctl[@]}" generate --exposure "$EXPOSURE" --image-manifest "$MANIFEST"
+taskset -c "$SLOT" "${ctl[@]}" prepare
 ```
 
-`register` 固定條件、映像、來源和首次快照。每個階段先跑一次 `prepare`，以無模型容器測試函數、正反例、檔案發現、掛載、重建和重置。這兩個命令不發出模型請求。若保管、資源、額度或版本條件不符合，禁止派題。登錄成功才發布研究目錄，登錄失敗可按原識別碼重試。預檢留下的失敗資料會保留。
+- `generate` 固定 [生成器](../configs/research/generator.json)、抽樣母體、開發與評測家族邊界、題位與預算。只保存不帶語意的識別碼，尚未建立具體題目。註冊與預檢均不呼叫模型。
+- 每個新的開發或評測區塊在 `prepare` 才產生私有種子與具體函數。先抽不同家族，再抽位寬。用 CPU 隔離容器內的 Yosys 建立參考電路，主機逐輸入比對。超深與重複題保留排除原因。工具錯誤、語意不符或題源不足則停下，不以舊題補足。
+- 兩臂共用同一次抽題。主機保存 `draws/` 下的抽樣證據、參考圖與題目。重試沿用原抽樣。外圈只能取得此前已核對的開發紀錄。模型可自行建立文件、演算法或研究用驗證器。
+- 每輪依序為開發、外圈、環境審核、當輪配對。相同快照略過配對，退件不增加預算。最後才生成最終保留題。報告用 `evaluations` 分列每輪對照，只有 `primary` 使用最終保留題。額度視窗達 30% 或無法確認時停止新派題，不截斷在途執行，不轉用 API。
+
+### 歷史模式
+
+先前的 `register --manifest ... --image-manifest ... --custodian ...` 接收已審核的固定題單，加 `--stream` 時依預先提供的順序切塊。它仍按原設計檢查不同的保管與審核角色。只有重播舊研究時使用該流程，不可將既有登錄切換為自動出題。
 
 ## 執行與交付
 
@@ -60,18 +49,18 @@ taskset -c "$CHECK_CPUS" "${ctl[@]}" prepare
 taskset -c "$SLOT" "${ctl[@]}" step
 ```
 
-固定題單模式依序為起點開發、起點保留、外圈、審核、通過後新版開發與新版保留。退出 75 為額度暫停，恢復後重下同一 `step`。內圈中斷待保管人確認基礎設施恢復後，沿用原目錄續跑，完成紀錄不重跑。外圈開始後不得再領取同一筆預算，基礎設施中斷由保管人確認工作已停，執行 `close-failed-outer --rationale "$REASON"` 記錄事故，保留該次預算與已知耗時，停止研究後依下述程序鎖定及解封。只傳遞必要的基礎設施狀態。
+固定題單模式依序為起點開發、起點保留、外圈、審核、通過後新版開發與新版保留。退出 75 為額度暫停，恢復後重下同一 `step`。內圈中斷待主機操作員確認基礎設施恢復後，沿用原目錄續跑，完成紀錄不重跑。外圈開始後不得再領取同一筆預算，基礎設施中斷由主機操作員確認工作已停，執行 `close-failed-outer --rationale "$REASON"` 記錄事故，保留該次預算與已知耗時，停止研究後依下述程序鎖定及解封。只傳遞必要的基礎設施狀態。
 
-外圈收到開發題公開檔案、過濾後的呼叫程式與驗收結果。主機保留 `exposure.json`。保管人只提供已核准的開發資料、父版、`proposal.json` 與 `candidate/` 給獨立審核者。檢查程式碼是否可重建且正確，拒絕私有內容、按題查表和答案。自動格式過濾無法辨識全部語意。僅接收可審閱的 UTF-8 文件及原始碼，辨識檔名、權限及內容變更。決策 JSON 包含下列欄位。
+外圈收到開發題公開檔案、過濾後的呼叫程式與驗收結果。主機保留 `exposure.json`。審核只使用已核准的開發資料、父版、`proposal.json` 與 `candidate/` 。自動題流允許同一個主機帳號審核環境。檢查程式碼是否可重建且正確，拒絕私有內容、按題查表和答案。自動格式過濾無法辨識全部語意。僅接收可審閱的 UTF-8 文件及原始碼，辨識檔名、權限及內容變更。決策 JSON 包含下列欄位。
 
 - `candidate_sha256` 與交付相同、`action` 為 `approve` 或 `reject`、`reviewer`、`rationale`、`human_seconds` 與布林 `human_solution`。
 - 通過需 `isolated`、`reproducible`、`correct`、`no_leakage` 全為 true。不得修改已封存的候選。固定題單模式退件或未改動即停止，保留成本。人工加入解法的版本與後代排除於主要對照。
 
 ```bash
-taskset -c "$CHECK_CPUS" "${ctl[@]}" review --decision "$DECISION"
+taskset -c "$SLOT" "${ctl[@]}" review --decision "$DECISION"
 # 通過且產生新快照時，逐階段執行 prepare 與 step。完成所有預定評測後才可鎖定。
-taskset -c "$CHECK_CPUS" "${ctl[@]}" lock --disclosures "$DISCLOSURES"
-taskset -c "$CHECK_CPUS" "${ctl[@]}" report
+taskset -c "$SLOT" "${ctl[@]}" lock --disclosures "$DISCLOSURES"
+taskset -c "$SLOT" "${ctl[@]}" report
 ```
 
 `DISCLOSURES` 是家族到洩漏說明的 JSON 物件，無洩漏為 `{}`。鎖定後才產生私有 `results.json`，可在保留的登錄主機及相同工具版本重跑 report 重播驗收。主比較取最後符合資格的版本與起點，固定題單另列鄰版。另列未配對點、家族標準誤與重複波動。家族不足時只解讀逐族結果。訂閱差額含帳號其他活動，跨週或無法取得為缺值。記錄容器 CPU 秒與共享 GPU 採樣，無法歸屬的 GPU 秒和不完整 token 保留缺值。服務端權重不可直接核實。能力觀察與實測收益另列。

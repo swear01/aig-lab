@@ -1,6 +1,6 @@
 # 開發批次
 
-**2026-12-22｜[E3 已停止派題](../docs/e3-results.md)。[Astra Medium](../docs/plan.md) 尚未開跑。未經使用者明確通知，不得啟動模型、續派或補跑。**
+**2026-12-22｜[E3 已停止派題](../docs/e3-results.md)。[Astra Medium](../docs/plan.md) 採單帳號自動出題，依核定預算執行。舊線不續派、不補跑。**
 
 新的 [Astra 自主研究](../docs/astra-run.md) 使用獨立入口。以下說明僅適用於 E 系列。
 
