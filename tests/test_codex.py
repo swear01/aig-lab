@@ -18,7 +18,7 @@ class CodexTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.cfg, _ = load_config(ROOT / "configs/batches/e3-astra.json")
         self.cfg["model"] = dict(self.cfg["models"]["astra"], billing_effective="subscription")
-        self.report = dict(messages=[], provider_retries=[])
+        self.report = dict(messages=[], provider_retries=[], provider_retry=self.cfg["provider_retry"])
         self.thread = dict(thread=dict(id="thread"), isolatedDynamicTools=True, instructionSources=[],
                            model=self.cfg["model"]["model"], modelProvider="openai", reasoningEffort="high")
         self.env = adapters.tools_env(self.cfg, self.root, False)
@@ -28,9 +28,10 @@ class CodexTests(unittest.TestCase):
         self.usage = dict(method="thread/tokenUsage/updated", params=dict(tokenUsage=dict(total=self.total)))
         self.end = dict(method="turn/completed", params=dict(turn=dict(id="turn", status="completed")))
 
-    def solve(self, *events):
+    def solve(self, *events, before_thread=(), before_turn=()):
         init = [dict(id=1, result={}), dict(id=2, result=dict(account=dict(type=self.auth))),
-                dict(id=3, result=self.thread), dict(id=4, result=dict(turn=dict(id="turn")))]
+                *before_thread, dict(id=3, result=self.thread), *before_turn,
+                dict(id=4, result=dict(turn=dict(id="turn")))]
         lines = [json.dumps(msg).encode() + b"\n" for msg in (*init, *events)]
         proc = Mock(stdin=BytesIO(), stdout=BytesIO(b"".join(lines)))
         codex.solve(proc, self.cfg, "fixture", self.report, self.root / "metrics.json", self.env, Mock())
@@ -66,6 +67,22 @@ class CodexTests(unittest.TestCase):
                       dict(method="item/tool/call", id=41, params=dict(tool="shell", arguments={}))):
             with self.subTest(event=event), self.assertRaises(RuntimeError):
                 self.solve(event, self.usage, self.end)
+
+    def test_retry_across_startup_and_turn(self):
+        retry = dict(method="error", params=dict(willRetry=True))
+        self.solve(retry, self.usage, self.end, before_thread=[retry], before_turn=[retry])
+        events = self.report["provider_retries"]
+        self.assertEqual([x.get("attempt") for x in events], [1, None, 1, 2, None])
+        self.assertTrue(events[1]["success"] and events[-1]["success"])
+
+    def test_startup_errors_still_fail_closed(self):
+        retry = dict(method="error", params=dict(willRetry=True))
+        with self.assertRaisesRegex(RuntimeError, "provider failure"):
+            self.solve(before_thread=[dict(method="error", params=dict(willRetry=False))])
+        with self.assertRaisesRegex(RuntimeError, "server request"):
+            self.solve(before_thread=[dict(method="item/tool/call", id=3)])
+        with self.assertRaisesRegex(RuntimeError, "provider failure"):
+            self.solve(retry, before_turn=[retry] * self.cfg["provider_retry"]["max_retries"])
 
     def test_usage_retries_and_completion(self):
         retry = dict(method="error", params=dict(willRetry=True))

@@ -130,7 +130,7 @@ flowchart LR
   - Pi 不會重試 Codex 的 `Request blocked.`。`harness/pi.ts` 只在錯誤字串完全相同時加上可重試標記，harness 記錄時會去掉這個標記。
   - `capture()` 收 `auto_retry_start`/`auto_retry_end`。只有同一請求在 `auto_retry_end` 成功後，才清除觸發這次重試的錯誤。
   - Claude Code 以 `CLAUDE_CODE_MAX_RETRIES` 設定上限，重試間隔由 CLI 自行決定，不受 `base_delay_ms` 控制。harness 記錄它的 `system`/`api_retry` 事件。
-  - Codex CLI 自行控制重試間隔，harness 按 `error.willRetry` 事件記錄並限制重試次數。下一次用量增加代表已恢復，錯誤結束或超過上限則停批。
+  - Codex CLI 自行控制重試間隔，harness 從啟動階段起按 `error.willRetry` 事件記錄並限制重試次數。初始化、帳號和對話建立請求收到成功回覆即視為恢復，模型回合要等到用量增加才算恢復，錯誤結束或超過上限則停批。
   - `run.json` 的 `provider_retries` 彙整主模型與助手的重試事件。Claude 的重試在下一則回應時記為成功，在錯誤結果時記為用盡。
   - 稽核摘要按模型列出重試成功、重試用盡的請求數與重試次數。未通過稽核的組（例如重試用盡而判為基礎設施錯誤）也計入。
   - `harness.compare` 只配對 `provider_retry` 相同的兩組，不同或缺值時判為 `environment_mismatch`。

@@ -73,29 +73,49 @@ def send(proc, **msg):
     proc.stdin.flush()
 
 
-def request(proc, seq, method, **params):
+def retry(report, params):
+    attempt = report.get("retrying", 0) + 1
+    if params.get("willRetry") is not True or attempt > report["provider_retry"]["max_retries"]:
+        raise RuntimeError("Codex provider failure")
+    report["retrying"] = attempt
+    report["provider_retries"].append(dict(event="start", time=time.time(), attempt=attempt))
+
+
+def recovered(report):
+    if report.pop("retrying", None):
+        report["provider_retries"].append(dict(event="end", time=time.time(), success=True))
+
+
+def request(proc, report, seq, method, **params):
     send(proc, id=seq, method=method, params=params)
     for line in proc.stdout:
         msg = json.loads(line)
         if "id" in msg:
+            if "method" in msg:
+                raise RuntimeError("unexpected Codex server request during startup")
             if msg["id"] != seq or "result" not in msg:
                 raise RuntimeError(f"Codex {method} failed")
+            # The turn acknowledgement is not proof of a model response.
+            if method != "turn/start":
+                recovered(report)
             return msg["result"]
-        if msg.get("method") in ("model/rerouted", "error"):
-            raise RuntimeError("Codex startup failed")
+        if msg.get("method") == "error":
+            retry(report, msg["params"])
+        elif msg.get("method") == "model/rerouted":
+            raise RuntimeError("Codex changed model")
     raise RuntimeError("Codex disconnected")
 
 
 def solve(proc, cfg, prompt, report, state, env, cleanup):
     spec = cfg["model"]
     specs = tools(env)
-    request(proc, 1, "initialize", clientInfo=dict(name="aig_lab", version="1"),
+    request(proc, report, 1, "initialize", clientInfo=dict(name="aig_lab", version="1"),
             capabilities=dict(experimentalApi=True))
     send(proc, method="initialized")
-    account = request(proc, 2, "account/read", refreshToken=False).get("account")
+    account = request(proc, report, 2, "account/read", refreshToken=False).get("account")
     if not account or account["type"] != "chatgpt" or spec["billing_effective"] != "subscription":
         raise RuntimeError("Codex requires a ChatGPT subscription")
-    thread = request(proc, 3, "thread/start", model=spec["model"], ephemeral=True, environments=[],
+    thread = request(proc, report, 3, "thread/start", model=spec["model"], ephemeral=True, environments=[],
                      baseInstructions="", developerInstructions="", isolatedDynamicTools=True,
                      allowProviderModelFallback=False, dynamicTools=list(specs.values()))
     if (thread["isolatedDynamicTools"] is not True or thread.get("instructionSources")
@@ -106,11 +126,10 @@ def solve(proc, cfg, prompt, report, state, env, cleanup):
                   model=thread["model"], effort=thread["reasoningEffort"])
     dump(state, report)
     tid = thread["thread"]["id"]
-    turn = request(proc, 4, "turn/start", threadId=tid, effort=spec["effort"],
+    turn = request(proc, report, 4, "turn/start", threadId=tid, effort=spec["effort"],
                    input=[dict(type="text", text=prompt)])
     turn_id = turn["turn"]["id"]
     previous = {}
-    retries = 0
     for line in proc.stdout:
         event = json.loads(line)
         method, params = event.get("method"), event.get("params", {})
@@ -127,23 +146,18 @@ def solve(proc, cfg, prompt, report, state, env, cleanup):
             if not usage["totalTokens"]:
                 continue
             report["messages"].append(dict(time=time.time(), model=spec["model"], usage=usage))
-            if retries:
-                report["provider_retries"].append(dict(event="end", time=time.time(), success=True))
-                retries = 0
+            recovered(report)
         elif method == "item/completed":
             item = params["item"]
             if item["type"] == "agentMessage":
                 report["text"] = item["text"]
         elif method == "error":
-            if not params["willRetry"] or retries >= cfg["provider_retry"]["max_retries"]:
-                raise RuntimeError("Codex provider failure")
-            retries += 1
-            report["provider_retries"].append(dict(event="start", time=time.time(), attempt=retries))
+            retry(report, params)
         elif method == "model/rerouted":
             raise RuntimeError("Codex changed model")
         elif method == "turn/completed":
             if (params["turn"]["id"] != turn_id or params["turn"]["status"] != "completed"
-                    or not report["messages"] or retries):
+                    or not report["messages"] or report.get("retrying")):
                 raise RuntimeError("incomplete Codex turn")
             report["finish"] = "stop"
             return
@@ -158,6 +172,8 @@ def run(cfg, prompt, report, state, cwd, env, child, cleanup):
     cmd = ["codex", "app-server", "--stdio", "--log-dir", str(cwd),
            "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
            "-c", "model_reasoning_effort=" + json.dumps(model["effort"])]
+    # Keep API credentials out of both processes. The bridge gets the Docker endpoint
+    # and config directory from the run record, not from inherited Docker variables.
     client_env = {k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME", "LANG", "USER") if k in os.environ}
     with subprocess.Popen(cmd, cwd=cwd, env=client_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=not child) as proc:
