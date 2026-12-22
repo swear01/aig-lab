@@ -1,0 +1,245 @@
+"""Read complete diagnostic panels without training or invoking a solver."""
+import argparse
+from collections import Counter, defaultdict
+from math import sqrt
+import os
+from pathlib import Path
+import secrets
+import random
+from statistics import mean, stdev
+
+from harness.diagnosis import digest, dump, load, pin, read, require, sha
+
+
+def seal(path, value):
+    if path.exists():
+        require(digest(read(path)) == digest(value), "changed evidence")
+    else:
+        dump(path, value)
+
+
+def estimate(values):
+    return dict(n=len(values), mean=mean(values) if values else None,
+                se=stdev(values)/sqrt(len(values)) if len(values)>1 else None)
+
+
+def cpu_panel(root, plan, extra):
+    folder = root / ("speed" if extra else "cpu")
+    batch = read(folder / "batch.json")
+    source = read(folder / "summary.json")
+    cpu = plan["cpu"]
+    keys = {(job["graph"],job["solver"],job["seed"]):job
+            for lane in batch["schedule"] for job in lane}
+    long, branches = {}, {}
+    cost = Counter()
+    for row in source:
+        j = row["job"]
+        kind = row["kind"]
+        seed = j["seed"]
+        key = (j["graph"],j["solver"],seed)
+        record = read(folder / ("-".join(map(str,(*key,kind)))) / "run.json")
+        raw = record["raw"]
+        require(record["job"] == j and record["batch_sha256"] == digest(batch)
+                and row["cpu"] == raw["seconds"] and row["candidates"] == raw["candidates"]
+                and row["trace"] == [[e["seconds"],e["ands"]] for e in record["improvements"]],
+                "changed CPU summary")
+        cost[kind+"_cpu"] += row["cpu"]
+        cost[kind+"_setup_cpu"] += record["setup_cpu"]
+        cost[kind+"_setup_wall"] += record["setup_wall"]
+        require(raw["files"]==batch["builds"][j["solver"]], "changed solver")
+        row.update(sibling_busy=record["busy"][str(record["sibling"])], slot=record["cpuset"])
+        if kind == "long":
+            require(key not in long and keys[key] == j, "unpaired seed")
+            long[key] = row
+        else:
+            k = key[:2]+(seed-cpu["restart"]["seed_offset"],)
+            require(not extra and kind=="restart" and k not in branches, "unexpected branch")
+            branches[k] = row
+    require(long.keys()==keys.keys() and set(branches)=={k for k,v in long.items()
+            if v["branch"]=="restart"}, "incomplete CPU sample")
+    return long, branches, cost
+
+
+def best_at(start, trace, t):
+    return min([start]+[n for sec,n in trace if sec<=t])
+
+
+def crossing(trace, threshold):
+    return next((t for t,n in trace if n<=threshold),None)
+
+
+def cpu_report(root, reg, extra):
+    p = reg["plan"]
+    long, branches, cost = cpu_panel(root,p,False)
+    if extra:
+        add, _, extra_cost = cpu_panel(root,p,True)
+        parent = read(root/"speed/batch.json")["meter"]["parent"]
+        require({(g,s) for g,x,s in long if x==parent}=={(g,s) for g,x,s in add}
+                and all(long[g,parent,s]["slot"]==v["slot"] for (g,x,s),v in add.items()), "different cores")
+        long.update(add)
+        cost.update({"additional_"+k:v for k,v in extra_cost.items()})
+    cells = defaultdict(list)
+    tails = []
+    for key,row in long.items():
+        graph, solver, seed = key
+        curve = row["trace"]
+        metrics = {f"best_{t}":best_at(p["start_ands"],curve,t) for t in p["cpu"]["checkpoints"]}
+        metrics.update(best=best_at(p["start_ands"],curve,p["cpu"]["seconds"]),
+                       candidates_per_cpu=row["candidates"]/row["cpu"] if row["candidates"] is not None else None,
+                       sibling_busy=row["sibling_busy"])
+        for k in ("target","secondary"):
+            sec = crossing(curve,p[k])
+            metrics[k] = int(sec is not None)
+            metrics[k+"_time"] = sec
+        cells[graph,solver].append(metrics)
+        if key in branches:
+            branch = branches[key]
+            end = p["cpu"]["seconds"]-row["entry_seconds"]
+            require(branch["entry_seconds"]==row["entry_seconds"] and row["slot"]==branch["slot"],
+                    "restart alignment")
+            tails.append(dict(graph=graph,solver=solver,seed=seed,seconds=end,long=metrics["best"],
+                              restart=best_at(p["cpu"]["restart"]["entry_ands"],branch["trace"],end)))
+    means = {}
+    for k,rows in cells.items():
+        require(len(rows)==len(p["cpu"]["seeds"]), "wrong cell size")
+        means[k]={x:estimate([r[x] for r in rows if r[x] is not None])["mean"] for x in rows[0]}
+    result = {}
+    for group in ["all", *p["source_areas"]]:
+        graphs = sorted({g for (g,x,_),row in long.items() if group=="all" or row["job"]["arm"]==group})
+        solvers = list(dict.fromkeys(x for g,x in means))
+        arms = {}
+        contrasts = {}
+        for i,x in enumerate(solvers):
+            arms[x]={k:estimate([means[g,x][k] for g in graphs if means[g,x][k] is not None])
+                     for k in means[graphs[0],x]}
+            for y in solvers[:i]:
+                contrasts[x+" minus "+y]={k:estimate([means[g,x][k]-means[g,y][k] for g in graphs
+                    if None not in (means[g,x][k],means[g,y][k])])
+                    for k in ("target","secondary","best","candidates_per_cpu")}
+        result[group]=dict(arms=arms,contrasts=contrasts)
+    return dict(groups=result,cost=dict(cost),restart_pairs=tails,
+                branches=dict(Counter(x["branch"] for x in long.values())),
+                cells=[dict(graph=g,solver=x,mean=m,observations=cells[g,x]) for (g,x),m in means.items()])
+
+
+def sessions(root, reg):
+    h = read(root / "behavior.json")
+    require(len(h["completed"])==len(reg["order"]) and h["fixed"]==digest(reg)
+            and h["cost_review"] == sha(root/"projection.json"), "unverified behavior batch")
+    for i, row in enumerate(h["completed"]):
+        folder = root / row["name"]
+        require(row["name"]==f"session-{i:02d}" and all(sha(folder/k)==v for k,v in row["files"].items()),
+                "changed behavior evidence")
+        usage, = read(folder/"usage.json")
+        require(usage["state"]=="verified", "unaudited session")
+        path = folder / usage["label"]
+        yield i, usage, path, read(path/"run.json")
+
+
+def blind(root, reg):
+    import re
+    out = root/"blind"
+    out.mkdir(mode=0o700)
+    key = {}
+    cfg = reg["plan"]["behavior"]
+    tasks=list(sessions(root,reg))
+    random.SystemRandom().shuffle(tasks)
+    for index, _, folder, rec in tasks:
+        tag = secrets.token_hex()
+        key[tag] = index
+        evidence = []
+        best = None
+        last = rec["start"]
+        for call in sorted(rec["calls"],key=lambda x:x["end"]):
+            elapsed = call["end"]-rec["start"]
+            stalled = call["start"]-last >= cfg["stall_seconds"]
+            if call["status"]=="passed" and (best is None or call["verdict"]["ands"]<best):
+                best = call["verdict"]["ands"]
+                last = call["end"]
+            if call["tool"]!="run_python":
+                continue
+            path = folder/call["id"]/"solver.py"
+            require(sha(path)==call["artifacts"]["solver.py"], "changed call")
+            code=path.read_text()
+            for text in (cfg["neutral"],cfg["reminder"],cfg["note"]):
+                code=code.replace(text,"[masked]")
+            code=re.sub(r"(?i)\b(environment|pearl|aigwords|aigtools|aigsearch|aigblocks)\b", "module", code)
+            evidence.append(dict(t=elapsed, stalled=stalled, executed=call["status"]=="executed", code=code))
+        dump(out/(tag+".json"),evidence)
+    dump(root/"blind-key.json",key)
+    dump(root/"blind-digest.json",{k:sha(out/(k+".json")) for k in key})
+
+
+def effects(rows, fields):
+    output={}
+    for field in fields:
+        out = defaultdict(list)
+        for block in rows:
+            a,b,c,d=[block[k][field] for k in ("origin-neutral","origin-reminder","current-neutral","current-reminder")]
+            if None in (a,b,c,d):
+                continue
+            out["environment"].append((c+d-a-b)/2)
+            out["reminder"].append((b+d-a-c)/2)
+            out["interaction"].append((d-c)-(b-a))
+            out["reminder_origin"].append(b-a)
+            out["reminder_current"].append(d-c)
+        output[field]={k:dict(estimate(v),positive=sum(x>0 for x in v),negative=sum(x<0 for x in v))
+                       for k,v in out.items()}
+    return output
+
+
+def validate_tags(entries, labels):
+    strategies = {"structured", "general", "local", "restart", "other"}
+    require(isinstance(labels, dict) and set(labels)=={"strategies","custom","modified","post_stall"},
+            "unexpected label set")
+    for key,field in labels.items():
+        require(isinstance(field,dict) and (set(field) <= strategies if key=="strategies"
+                else set(field) <= {"evidence","uncertain"}), "invalid annotation")
+        for refs in field.values():
+            require(isinstance(refs,list) and refs and all(type(i) is int and 0<=i<len(entries)
+                    and (key!="post_stall" or entries[i]["stalled"]) for i in refs),
+                    "missing behavioral evidence")
+
+
+def behavior_report(root,reg):
+    key = read(root/"blind-key.json")
+    audit = read(root/"blind-digest.json")
+    tags = read(root/"annotations.json")
+    require(tags.keys()==key.keys()==audit.keys() and set(key.values())==set(range(len(reg["order"])))
+            and len(key)==len(reg["order"]), "missing labels")
+    labels={}
+    for tag, index in key.items():
+        require(sha(root/"blind"/(tag+".json"))==audit[tag],"changed blind evidence")
+        validate_tags(read(root/"blind"/(tag+".json")), tags[tag])
+        labels[index]=tags[tag]
+    seal(root/"annotation-lock.json",dict(key=digest(key),audit=digest(audit),labels=digest(tags)))
+    p = reg["plan"]
+    rows=[{} for _ in range(p["behavior"]["blocks"])]
+    n=len(set(map(tuple,reg["order"])))
+    for index,u,path,rec in sessions(root,reg):
+        arm="-".join(reg["order"][index])
+        area=u.get("ands")
+        rows[index//n][arm]=dict(target=int(area is not None and area<=p["target"]),
+            secondary=int(area is not None and area<=p["secondary"]),passed=int(u["passed"]),
+            first=u.get("first_ands"),first_seconds=u.get("first_seconds"),best=area,
+            best_seconds=u.get("best_seconds"),seconds=u["seconds"],stop=u["stop"],
+            cpu=(rec["cgroup"]["usage_usec"]-rec["cgroup_start"]["usage_usec"])/1e6,
+            tokens=u.get("total"),reasoning=u.get("reasoning"),token_status=u["token_status"],
+            strategy_count=len(labels[index]["strategies"]),annotation=labels[index])
+    return dict(blocks=rows,contrasts=effects(rows,("target","secondary","passed","seconds","cpu","tokens")))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("action", choices=("cpu","combined","blind","behavior"))
+    args = parser.parse_args()
+    os.umask(0o077)
+    root=args.root
+    reg=load(root)
+    revision=pin()
+    if args.action=="blind":
+        blind(root,reg)
+    else:
+        result = behavior_report(root,reg) if args.action=="behavior" else cpu_report(root,reg,args.action=="combined")
+        seal(root/(args.action+"-analysis.json"), dict(registration=digest(reg), revision=revision, **result))
