@@ -24,7 +24,7 @@ def census(src, ref):
         signature, = re.findall(r"^\(define-fun .*", path.read_text(), re.M)
         widths = re.findall(r"BitVec (\d+)", signature)
         require(set(widths) == {"32"} and len(widths) > 1, "unexpected bitvector")
-        wide[sum(map(int, widths[:-1]))] += 1
+        wide[str(sum(map(int, widths[:-1])))] += 1
     for year, rev in cfg["iwls"].items():
         require(read(src / f"tree{year}.json")["sha"] == rev, "changed contest revision")
     # Execute only tracked reference files, never a local shadow module.
@@ -32,16 +32,23 @@ def census(src, ref):
         return subprocess.check_output(["git", "-C", ref, *args])
 
     require(git("rev-parse", "HEAD").decode().strip() == cfg["ref"], "changed ref commit")
-    for name in git("ls-files", "ref/").decode().splitlines():
+    with (ROOT / "data/iwls-widths.csv").open() as stream:
+        expected = {"ref/" + row["example"] + ".py" for row in csv.DictReader(stream)
+                    if row["edition"] == "2026"} | {"ref/unified_ca.py"}
+    tracked = set(git("ls-tree", "-r", "--name-only", "HEAD", "ref/").decode().splitlines())
+    require(tracked == expected and not git("status", "--porcelain", "--", "ref/"), "reference coverage")
+    for name in tracked:
         path = ref / name
         require(not path.is_symlink() and path.read_bytes() == git("show", "HEAD:" + name),
                 "changed reference")
-    prior = set()
+    prior, seen = set(), set()
     by_year = Counter()
     failures = []
     with (ROOT / "data/iwls-widths.csv").open() as stream:
         for row in csv.DictReader(stream):
             year, key = row["edition"], row["example"]
+            require((year, key) not in seen, "duplicate inventory key")
+            seen.add((year, key))
             part = {"2025/new": "2025", "2025/old": "2022", "2026": "truth"}.get(year, "")
             path = src / year[:4] / "benchmarks" / part / (key + ".truth")
             lines = path.read_bytes().splitlines()
@@ -59,7 +66,9 @@ def census(src, ref):
                         and all(bytes(48 + ((v >> j) & 1) for v in reversed(values)) == line
                                 for j, line in enumerate(lines))):
                     failures.append(key)
-    return dict(rows=by_year, distinct=len(prior), wide=wide, ref_mismatches=failures)
+    result = dict(rows=dict(by_year), distinct=len(prior), wide=dict(wide))
+    require(result == cfg["counts"], "inventory count mismatch")
+    return dict(result, ref_mismatches=failures)
 
 
 if __name__ == "__main__":

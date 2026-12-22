@@ -34,12 +34,12 @@
 | fixed_point.add、sub、mul、round_ne_target_width | 定點尺度、旗標或捨入變體，與算術和 round_even 同組 |
 | apfloat.add、mul、fma、round、to_int_rne | 浮點回測或捨入近親，fma 兩設定均過寬 |
 | apfloat.has_fractional_part | 只讀指數，輸入位元未全有效 |
-| [std.find_index](https://github.com/google/xls/blob/8085a0d0eefc59e86a8cd63c9a3be2eaa46dddc0/xls/dslx/stdlib/std.x) | 關聯查找候選，保留 found 和完整索引。輸入是陣列與獨立查詢，無法由掩碼優先編碼或元素全異判斷直接換位取得 |
+| [std.find_index](https://github.com/google/xls/blob/8085a0d0eefc59e86a8cd63c9a3be2eaa46dddc0/xls/dslx/stdlib/std.x) | 關聯查找候選，保留 found 和完整索引，索引位 2–31 恆零亦逐位驗收。輸入是陣列與獨立查詢，無法由掩碼優先編碼或元素全異判斷直接換位取得 |
 | 同檔 upow | 兩個可變整數的定寬次方候選。不同於二次乘積、浮點冪及是否二的冪，pow、spow 不另立族 |
 | [gcd](https://github.com/google/xls/blob/8085a0d0eefc59e86a8cd63c9a3be2eaa46dddc0/xls/examples/gcd.x) | 最大公因數候選，整除判斷只給布林，無法還原公因數。兩種算法只取 Euclidean |
 | [capitalize](https://github.com/google/xls/blob/8085a0d0eefc59e86a8cd63c9a3be2eaa46dddc0/xls/examples/capitalize.x) | ASCII 轉大寫候選，交替大小寫視為近親 |
 
 補充邊界為上述明列規格，未嘗試枚舉 XLS 全庫。只取單次純函數、無外部狀態、原生參數允許且有獨立 RTL 的運算。參數域見配置，整數至少 3 位，公因數用五個連續寬度，大小寫保留整位元組。專案範例、測試輔助、常數、接線及已有運算的包裝不另立族。
 
-SOURCE/xls 是上述版號的原庫，SOURCE/xls-bin 是 [XLS release](https://github.com/google/xls/releases) 解開目錄。設定 AIG_XLS_SOURCE 為其共同絕對根目錄、AIG_GENERATOR_TEST_CPU 為測試用核心，執行
+SOURCE/xls 是上述版號的原庫，SOURCE/xls-bin 是 [XLS release](https://github.com/google/xls/releases) 解開目錄。保留原始 xls.tar.gz 和 xls-bin.tar.gz 供摘要核對。設定 AIG_XLS_SOURCE 為其共同絕對根目錄、AIG_GENERATOR_TEST_CPU 為測試用核心，執行
 `python3 -B -m unittest tests.test_source_xls`。測試先核對檔案摘要，在既有 CPU 沙箱獨立合成，驗收器逐位比對，再執行原 DSLX 逐輸入斷言。名稱相符但規格、工具或輸出不符時停止。

@@ -34,7 +34,20 @@
     "xls-bin/interpreter_main": "eb2f33b6f040db9163494b00a240d3cdfd67763af916850d0b8d5ef8035e9e06",
     "xls/xls/dslx/stdlib/std.x": "64aa5fcc137d7230f60edf70fe22e82946bef207860f6b0e5691415418af6c04",
     "xls/xls/examples/capitalize.x": "b6ee7b46b6ee954e90639d47c73650de7853a7463bfd8b66d4f9acb7d1ac3b52",
-    "xls/xls/examples/gcd.x": "d32c5902f0c64e664a5dfa6bb5a2016d8de32a610f64e4e5ae098e18e5c48ce2"
+    "xls/xls/examples/gcd.x": "d32c5902f0c64e664a5dfa6bb5a2016d8de32a610f64e4e5ae098e18e5c48ce2",
+    "xls.tar.gz": "de980a7904edda9358c5ffd0eae46b6b108d140d6767e54c3e1cd2c1c582e999",
+    "xls-bin.tar.gz": "43aaeedd357ebc123dd3270825cfa1b0142958c0e06bb537a6843fdf371c3b45",
+    "xls/xls/dslx/stdlib/abs_diff.x": "9006b878c3762aeea72bc42be9a012cd0c050a78364a1c09ea4f547e06059eae",
+    "xls/xls/dslx/stdlib/acm_random.x": "47093ca764f983b34adaeb0f694b2a3b711815eb8beeba656d3a39ed157f7ac7",
+    "xls/xls/dslx/stdlib/apfloat.x": "800b4e2284b9b8fd14f76970eabbe3744b5548427bb6a24860f385786bf35f33",
+    "xls/xls/dslx/stdlib/bfloat16.x": "f16b77ccb2db88382d6ecd838699850438dc4f06df6131bbd651a9585fe2f62d",
+    "xls/xls/dslx/stdlib/fixed_point.x": "53da99c8982c58e31df1f491cf37f2defc443d185a0cfebaf87f75e0cc4fc52d",
+    "xls/xls/dslx/stdlib/float32.x": "c97a97951a7d391de1f230aa762e021a74bffda01208e478b637a0cb1e61d96f",
+    "xls/xls/dslx/stdlib/float64.x": "186e40914bdcd0be7c478e6c85204cfa9858b660a8a1dcfffab20e3e4d1ba071",
+    "xls/xls/dslx/stdlib/float_instances.x": "4c89968e94e045c51c354b8f18507f727b0b85b8dcd01b0af69db25314f314cd",
+    "xls/xls/dslx/stdlib/hfloat16.x": "767b0b70354aa15437f689898a0dd168eba47161e999382adcbdc150b6df4243",
+    "xls/xls/dslx/stdlib/lza.x": "6717f61514829d52e9ead876d42e5dc33cd0c48069506137bb2a1dee98b066ac",
+    "xls/xls/dslx/stdlib/round.x": "2c04dd9a9f35ed8468c13cc01bec2f208d1c17f0dd8d251c0451991614518c72"
   },
   "chunk": 4096,
   "timeout": 120,
@@ -218,5 +231,21 @@
     "dice_total": [
       "dice_total"
     ]
+  },
+  "counts": {
+    "rows": {
+      "2022": 100,
+      "2023": 100,
+      "2024": 100,
+      "2025/old": 100,
+      "2025/new": 100,
+      "2026": 100
+    },
+    "distinct": 485,
+    "wide": {
+      "32": 12,
+      "64": 2,
+      "96": 1
+    }
   }
 }

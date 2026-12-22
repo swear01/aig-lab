@@ -27,15 +27,17 @@ class SourceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             xls.describe("missing", 3)
 
-    @unittest.skipUnless(os.getenv("AIG_XLS_SOURCE"), "requires archived DSLX and pinned reference image")
+    @unittest.skipUnless(os.getenv("AIG_XLS_SOURCE") and os.getenv("AIG_GENERATOR_TEST_CPU"),
+                         "requires archived DSLX and pinned reference image")
     def test_live(self):
-        source, config = Path(os.environ["AIG_XLS_SOURCE"]), read(CONFIG)
+        source, config = Path(os.environ["AIG_XLS_SOURCE"]).resolve(), read(CONFIG)
         xls.sources(source, config)
         g = gen.settings()
         depth = read(ctl.BATCH)["depth"]
         images = read(ROOT / ctl.study_plan(True)["base_image"])["daemon_ids"]
-        image = next(i for i in images if not subprocess.run(
-            ["docker", "image", "inspect", i], capture_output=True).returncode)
+        image = next((i for i in images if not subprocess.run(
+            ["docker", "image", "inspect", i], capture_output=True).returncode), None)
+        self.assertIsNotNone(image, "missing reference image")
         with tempfile.TemporaryDirectory(dir=source) as tmp:
             root = Path(tmp)
             docker, limits = run.local_docker(root, {"versions": {}}, image,
