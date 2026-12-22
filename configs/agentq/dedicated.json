@@ -1,5 +1,5 @@
 {
-  "purpose": "Dedicated host with 24 cores, 48 threads and 250 GB. Check cpuset against the real sibling layout before use.",
+  "purpose": "Large dedicated host. Check cpuset and budgets against the real machine before use.",
   "images": {
     "python": "python:3.12-slim"
   },

@@ -194,7 +194,6 @@ HTTP over Unix socket，檔案權限 0600。能連上 socket 就能控制 Broker
 
 模型經 [`agentq/mcp.py`](../agentq/mcp.py) 使用 `shell` 和 `wait` 兩個工具。呼叫會扣到 job 結束，Broker 重啟期間自動重試。工具呼叫次數到上限時附上一次收尾訊息。
 
-
 ```bash
 python3 -m agentq --config configs/agentq/smoke.json --state "$STATE" --socket "$STATE/sock"
 python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-smoke.json \
@@ -255,7 +254,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
   --out "$STATE/run1" --prefix run1 --agents 20 --total 40
 ```
 
-2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、48 題：途中強制終止 Broker 三次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。
+2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、72 題：途中強制終止 Broker 四次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。
 
 ## 15. 執行 adapter
 
