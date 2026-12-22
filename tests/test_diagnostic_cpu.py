@@ -43,6 +43,8 @@ class Replay(unittest.TestCase):
         for batch,extra in zip(main,other,strict=True):
             self.assertEqual({(x["graph"],x["seed"]) for x in batch},
                              {(x["graph"],x["seed"]) for x in extra})
+            self.assertEqual([(x["graph"],x["seed"]) for x in batch if x["solver"]=="core"],
+                             [(x["graph"],x["seed"]) for x in extra])
             self.assertEqual(len(batch),60)
             self.assertEqual(len(extra),20)
             self.assertEqual(len({(x["graph"],x["solver"],x["seed"]) for x in batch}),60)

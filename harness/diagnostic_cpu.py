@@ -107,6 +107,7 @@ def core(root):
 
 
 def stage(docker, name, root, reg, spec, candidate=None):
+    began = time.monotonic()
     bundle = root/"bundle"
     policy = reg["policy"]
     with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -125,7 +126,7 @@ def stage(docker, name, root, reg, spec, candidate=None):
                  "from pathlib import Path\nfor p in Path('build').iterdir():p.rename(p.name)"],limit)
     cmd = [*docker,"exec","-i",name,"python3","-B","-c",GUEST.read_text(),json.dumps(spec)]
     run.checked([*cmd,"compile"],limit)
-    return cmd
+    return cmd, time.monotonic()-began
 
 
 def controls(plan, solver, seed, seconds):
@@ -150,6 +151,7 @@ def timed(docker, name, cmd, batch, spec, data):
             abs(charged-result["seconds"]) <= tol+batch["meter"]["time_guard_margin"],
             "CPU timer outside tolerance")
     result["cgroup_seconds"] = charged
+    result["before_usec"] = start
     return result
 
 
@@ -159,8 +161,9 @@ def verify_curve(result, spec, start, plan, truth):
     for t, graph in result["events"]:
         require(math.isfinite(t) and 0 <= t <= result["seconds"], "invalid event time")
         raw = recover(graph,plan,spec["solver"]=="full_function")
-        v = check_graph(raw,truth,plan)
-        if t <= spec["seconds"] and v["ands"] < best:
+        v = verify.verify(raw, truth, dimensions=(plan["inputs"], plan["outputs"]))
+        require(v["equivalent"], "inequivalent output")
+        if t <= spec["seconds"] and v["depth"] <= plan["depth"] and v["ands"] < best:
             best = v["ands"]
             trace.append(dict(seconds=t, ands=best, depth=v["depth"], data=raw.decode()))
     return trace
@@ -173,10 +176,14 @@ def sample(path, root, reg, batch, pair, job, start, duration, candidate):
     truth = (root/"bundle/truth").read_bytes()
     wire = convert(start,plan,job["solver"]=="full_function")
     with sandbox(path,batch,pair) as (docker,name,record):
-        cmd = stage(docker,name,root,reg,spec,candidate)
+        cmd, record["setup_wall"] = stage(docker,name,root,reg,spec,candidate)
         before = ticks()
         result = timed(docker,name,cmd,batch,spec,wire)
-        record.update(slot_type="P", busy=utilization(before,ticks(),pair))
+        after = ticks()
+        record.update(slot_type="P", busy=utilization(before,after,pair),
+                      ticks={str(i):[a-b for a,b in zip(after[i],before[i])] for i in pair},
+                      setup_cpu=(result["before_usec"]-record["start"]["usage_usec"])/1e6)
+        require(result["files"]==batch["builds"][spec["solver"]], "guest build mismatch")
     trace = verify_curve(result,spec,start,plan,truth)
     record.update(solver_candidates_per_cpu=result["candidates"]/result["seconds"] if result["candidates"] is not None else None,
                   job=job, spec=spec, start_sha256=run.digest(start), raw=result,
@@ -192,6 +199,7 @@ def run_trace(docker, name, batch, material, seed, data, depth):
     # Trace stderr stays separate from the candidate stdout.
     steps = sum(row.startswith(b"S ") for row in result.stderr.splitlines())
     proposals = sum(row.startswith(b"C ") for row in result.stderr.splitlines())
+    # Include the serialized post-step graph following every S record in the trace hash.
     require(steps == material["trace_steps"] and proposals > 0, "incomplete candidate trace")
     return result.stdout, dict(steps=steps, candidates=proposals, trace=run.digest(result.stderr),
                                output=run.digest(result.stdout))
@@ -222,6 +230,7 @@ def preflight(root, out, reg, batch, frozen, candidate):
               for values in frozen["graphs"].values() for x in values}
     pair = cpu["slots"][0]
     probes = {}
+    builds = {}
     parent, extra = batch["meter"]["parent"],batch["meter"]["supplement"]
     solvers = [parent, extra] if candidate else cpu["solvers"]
     with reserve(batch["profile"], pair):
@@ -230,7 +239,7 @@ def preflight(root, out, reg, batch, frozen, candidate):
             folder.mkdir()
             spec = controls(plan,solver,material["trace_seeds"][0],batch["meter"]["profile_cpu_seconds"])
             with sandbox(folder,batch,pair) as (docker,name,record):
-                cmd = stage(docker,name,root,reg,spec,candidate if solver==extra else None)
+                cmd, record["setup_wall"] = stage(docker,name,root,reg,spec,candidate if solver==extra else None)
                 if solver == "full_function":
                     # The original loader asserts its full-function truth table. Zero iterations.
                     for wire in graphs.values():
@@ -241,7 +250,7 @@ def preflight(root, out, reg, batch, frozen, candidate):
                     source = (root/"bundle/origin-start.aag").read_bytes()
                     trial = timed(docker,name,cmd,batch,spec,convert(source,plan,True))
                     verify_curve(trial,spec,source,plan,(root/"bundle/truth").read_bytes())
-                    record["probe_seconds"] = trial["seconds"]
+                    record["timing"] = trial
                 else:
                     trial = next(iter(independent.values()))
                     result = timed(docker,name,cmd,batch,spec,trial)
@@ -258,9 +267,16 @@ def preflight(root, out, reg, batch, frozen, candidate):
                             trace.append(dict(seed=seed,input=run.digest(data),**event))
                         record["trace"] = trace
                         probes[solver] = trace
+            timing = record["timing"]
+            record["setup_cpu"] = (timing["before_usec"]-record["start"]["usage_usec"])/1e6
+            builds[solver] = timing["files"]
+            if solver != "full_function":
+                src = candidate if solver == extra else core(root)
+                require(builds[solver]["solver.cpp"]==run.digest(src.encode()), "core mismatch")
             dump(folder/"checks.json",record)
     if candidate:
         require(probes[parent]==probes[extra], "algorithm change, not a pure speed comparison")
+    return builds
 
 
 def accepted(root):
@@ -317,8 +333,8 @@ def prepare(root, reg, frozen, out, candidate):
                  supplement=sha(root/"approved/decision.json") if candidate else None,
                  schedule=schedule(frozen,reg["plan"],bool(candidate)))
     out.mkdir()
+    batch["builds"] = preflight(root,out,reg,batch,frozen,candidate)
     dump(out/"batch.json",batch)
-    preflight(root,out,reg,batch,frozen,candidate)
     dump(out/"ready.json",hashes(out))
 
 
@@ -330,6 +346,7 @@ def replay(path, root, batch, spec, start, job, truth, plan, pair):
     for phase in ("start","end"):
         slots.validate_cgroup(rec[phase],batch["profile"],str(pair[0]))
     raw=rec["raw"]
+    require(raw["files"]==batch["builds"][spec["solver"]], "changed guest build")
     tol=plan["cpu"]["clock_tolerance_seconds"]
     require(-batch["meter"]["timer_resolution"]<=raw["seconds"]-spec["seconds"]<=tol and
             abs(raw["seconds"]-raw["cgroup_seconds"])<=tol+batch["meter"]["time_guard_margin"]
@@ -351,6 +368,8 @@ def dispatch(root, out, reg, frozen, candidate, args):
             and all(sha(out/k)==v for k,v in ready.items()) and "batch.json" in ready, "changed CPU batch")
     require(batch["schedule"] and all("probe-"+solver+"/checks.json" in ready
             for solver in ((batch["meter"]["parent"],batch["meter"]["supplement"]) if candidate else cpu["solvers"])), "missing checks")
+    require(all(read(out/("probe-"+solver)/"checks.json")["timing"]["files"]==build
+                for solver,build in batch["builds"].items()), "changed build evidence")
     require(reg["image"]["config_digest"]==batch["identity"]["config_digest"] and
             batch["profile"]==read(ROOT/cpu["resources"]), "changed resources")
     truth=(root/"bundle/truth").read_bytes()
@@ -371,8 +390,11 @@ def dispatch(root, out, reg, frozen, candidate, args):
                 path.rename(out/("aside-"+key+"-"+str(time.time_ns())))
             try:
                 return sample(path,root,reg,batch,pair,job,start,duration,candidate)
-            except BaseException:
+            except BaseException as error:
                 stop.set()
+                if path.is_dir():
+                    dump(path/"failure.json",dict(error=type(error).__name__,reason=str(error)[:500],job=job,
+                                                  spec=spec, pair=pair, time=time.time()))
                 raise
         stats=[]
         for job in jobs:
