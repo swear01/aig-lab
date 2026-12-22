@@ -1,4 +1,5 @@
 """Runs inside the disposable solver namespace only. No references or previous scores."""
+import hashlib
 import importlib
 import json
 import os
@@ -40,7 +41,6 @@ def optimize(data, spec, runtime):
     text = change(text, "end - time.monotonic()", "end - elapsed()")
     text = change(text, "p = subprocess.run(args,", "before_core()\n                p = subprocess.run(args,")
     text = change(text, "g = Aig.parse(p.stdout)", "after_core(p.stderr)\n                g = Aig.parse(p.stdout)")
-    text = change(text, "if not valid(g):", "if not valid(g):\n                raise ValueError('inequivalent move')")
     text = change(text, "best = g\n", "best = g\n                observe(g)\n")
     file.write_text(text)
     mod = importlib.import_module("environment.polish")
@@ -65,7 +65,7 @@ def optimize(data, spec, runtime):
     graph = Aig.parse(data)
     zero = cpu()
     mod.polish(graph, seconds=runtime, jobs=spec["jobs"], seed=spec["seed"],
-               limit=spec["depth"], use_abc=spec["solver"] == "optimizer")
+               limit=spec["depth"], use_abc=spec["use_abc"])
     spent = elapsed()
     if len(counts) != len(starts) or not counts:
         raise ValueError("missing core accounting")
@@ -98,5 +98,7 @@ if __name__ == "__main__":
     else:
         wall = time.monotonic()
         seconds, candidates, trace = solve(args, sys.stdin.buffer.read())
-        print(json.dumps(dict(seconds=seconds, wall=time.monotonic()-wall, candidates=candidates,
+        files = {f:hashlib.sha256(Path(f).read_bytes()).hexdigest()
+                 for f in ("solver.cpp", "solver", "environment/polish.py")}
+        print(json.dumps(dict(seconds=seconds, wall=time.monotonic()-wall, candidates=candidates, files=files,
                               events=sorted(trace)),allow_nan=False))

@@ -86,15 +86,19 @@ def pool(root, reg):
 def schedule(frozen, plan, supplement):
     cpu = plan["cpu"]
     rng = random.Random(cpu["order_seed"])
+    meter = read(METER)
     lanes = [[] for _ in cpu["slots"]]
     for arm in plan["source_areas"]:
         for index, graph in enumerate(frozen["graphs"][arm]):
-            solvers = ["accelerated"] if supplement else cpu["solvers"]
+            solvers = cpu["solvers"]
             for solver, seed in itertools.product(solvers, cpu["seeds"]):
                 lanes[index % len(lanes)].append(dict(graph=graph["file"], solver=solver, seed=seed,
                                                      arm=arm, structure=graph["structure"]))
     for lane in lanes:
         rng.shuffle(lane)
+    if supplement:
+        return [[dict(j, solver=meter["supplement"]) for j in lane if j["solver"]==meter["parent"]]
+                for lane in lanes]
     return lanes
 
 
@@ -126,7 +130,9 @@ def stage(docker, name, root, reg, spec, candidate=None):
 
 def controls(plan, solver, seed, seconds):
     cpu = plan["cpu"]
-    return dict(solver=solver, seed=seed, seconds=seconds, compiler=cpu["compiler"],
+    require(cpu["jobs"] == 1, "only single-worker calls are comparable")
+    use_abc = None if solver == "full_function" else read(METER)["abc_modes"][solver]
+    return dict(solver=solver, seed=seed, seconds=seconds, compiler=cpu["compiler"], use_abc=use_abc,
                 jobs=cpu["jobs"],depth=plan["depth"],preflight_seconds=cpu["preflight_seconds"])
 
 
@@ -140,7 +146,7 @@ def timed(docker, name, cmd, batch, spec, data):
     result = json.loads(run.checked([*cmd,"solve"],cpu["wall_guard_seconds"],input_data=data).stdout)
     charged = (usage()-start)/1e6
     tol = cpu["clock_tolerance_seconds"]
-    require(abs(result["seconds"]-spec["seconds"]) <= tol and
+    require(-batch["meter"]["timer_resolution"] <= result["seconds"]-spec["seconds"] <= tol and
             abs(charged-result["seconds"]) <= tol+batch["meter"]["time_guard_margin"],
             "CPU timer outside tolerance")
     result["cgroup_seconds"] = charged
@@ -168,7 +174,9 @@ def sample(path, root, reg, batch, pair, job, start, duration, candidate):
     wire = convert(start,plan,job["solver"]=="full_function")
     with sandbox(path,batch,pair) as (docker,name,record):
         cmd = stage(docker,name,root,reg,spec,candidate)
+        before = ticks()
         result = timed(docker,name,cmd,batch,spec,wire)
+        record.update(slot_type="P", busy=utilization(before,ticks(),pair))
     trace = verify_curve(result,spec,start,plan,truth)
     record.update(solver_candidates_per_cpu=result["candidates"]/result["seconds"] if result["candidates"] is not None else None,
                   job=job, spec=spec, start_sha256=run.digest(start), raw=result,
@@ -214,20 +222,26 @@ def preflight(root, out, reg, batch, frozen, candidate):
               for values in frozen["graphs"].values() for x in values}
     pair = cpu["slots"][0]
     probes = {}
-    solvers = ["core", "accelerated"] if candidate else cpu["solvers"]
+    parent, extra = batch["meter"]["parent"],batch["meter"]["supplement"]
+    solvers = [parent, extra] if candidate else cpu["solvers"]
     with reserve(batch["profile"], pair):
         for solver in solvers:
             folder = out/("probe-"+solver)
             folder.mkdir()
             spec = controls(plan,solver,material["trace_seeds"][0],batch["meter"]["profile_cpu_seconds"])
             with sandbox(folder,batch,pair) as (docker,name,record):
-                cmd = stage(docker,name,root,reg,spec,candidate if solver=="accelerated" else None)
+                cmd = stage(docker,name,root,reg,spec,candidate if solver==extra else None)
                 if solver == "full_function":
                     # The original loader asserts its full-function truth table. Zero iterations.
                     for wire in graphs.values():
                         data = recover(wire.decode(),plan,False)
                         run.checked([*docker,"exec","-i",name,"./solver",str(spec["seed"]),"probe","0"],
                                     cpu["preflight_seconds"], input_data=convert(data,plan,True))
+                    # A non-panel, pre-search source checks the custom reader and CPU clock.
+                    source = (root/"bundle/origin-start.aag").read_bytes()
+                    trial = timed(docker,name,cmd,batch,spec,convert(source,plan,True))
+                    verify_curve(trial,spec,source,plan,(root/"bundle/truth").read_bytes())
+                    record["probe_seconds"] = trial["seconds"]
                 else:
                     trial = next(iter(independent.values()))
                     result = timed(docker,name,cmd,batch,spec,trial)
@@ -246,7 +260,7 @@ def preflight(root, out, reg, batch, frozen, candidate):
                         probes[solver] = trace
             dump(folder/"checks.json",record)
     if candidate:
-        require(probes["core"]==probes["accelerated"], "algorithm change, not a pure speed comparison")
+        require(probes[parent]==probes[extra], "algorithm change, not a pure speed comparison")
 
 
 def accepted(root):
@@ -262,20 +276,38 @@ def accepted(root):
     return code
 
 
+def ticks():
+    lines = Path("/proc/stat").read_text().splitlines()
+    return {int(row[0][3:]):list(map(int,row[1:9])) for row in map(str.split,lines)
+            if row[0].startswith("cpu") and row[0][3:].isdigit()}
+
+
+def utilization(before, after, cores):
+    busy = {}
+    for i in cores:
+        diff = [a-b for a,b in zip(after[i],before[i])]
+        busy[str(i)] = 1-(diff[3]+diff[4])/sum(diff) if sum(diff)>0 else None
+    return busy
+
+
 def idle(cpu, meter):
-    def ticks():
-        lines = Path("/proc/stat").read_text().splitlines()
-        return {int(row[0][3:]):list(map(int,row[1:9])) for row in map(str.split,lines)
-                if row[0].startswith("cpu") and row[0][3:].isdigit()}
     before = ticks()
     threading.Event().wait(meter["idle_sample_seconds"])
-    after = ticks()
-    busy = {}
-    for i in sum(cpu["slots"],[]):
-        diff = [a-b for a,b in zip(after[i],before[i])]
-        busy[str(i)] = 1-(diff[3]+diff[4])/sum(diff)
-    require(max(busy.values()) <= meter["max_busy_fraction"],"busy CPU pair")
+    busy = utilization(before, ticks(), sum(cpu["slots"],[]))
+    require(None not in busy.values() and max(busy.values()) <= meter["max_busy_fraction"],"busy CPU pair")
     return busy
+
+
+def branch_status(events, cpu, meter):
+    entry = cpu["restart"]["entry_ands"]
+    hit = next((x for x in events if x["ands"] <= entry), None)
+    if not hit:
+        return "not_reached", None
+    if hit["ands"] < entry:
+        return "skipped", hit["seconds"]
+    if cpu["seconds"]-hit["seconds"] < meter["branch_min_seconds"]:
+        return "too_late", hit["seconds"]
+    return "restart", hit["seconds"]
 
 
 def prepare(root, reg, frozen, out, candidate):
@@ -299,7 +331,7 @@ def replay(path, root, batch, spec, start, job, truth, plan, pair):
         slots.validate_cgroup(rec[phase],batch["profile"],str(pair[0]))
     raw=rec["raw"]
     tol=plan["cpu"]["clock_tolerance_seconds"]
-    require(abs(raw["seconds"]-spec["seconds"])<=tol and
+    require(-batch["meter"]["timer_resolution"]<=raw["seconds"]-spec["seconds"]<=tol and
             abs(raw["seconds"]-raw["cgroup_seconds"])<=tol+batch["meter"]["time_guard_margin"]
             and rec["improvements"]==verify_curve(raw,spec,start,plan,truth), "changed timeline")
     return rec
@@ -318,7 +350,7 @@ def dispatch(root, out, reg, frozen, candidate, args):
             and batch["supplement"]==(sha(root/"approved/decision.json") if candidate else None)
             and all(sha(out/k)==v for k,v in ready.items()) and "batch.json" in ready, "changed CPU batch")
     require(batch["schedule"] and all("probe-"+solver+"/checks.json" in ready
-            for solver in (("core","accelerated") if candidate else cpu["solvers"])), "missing checks")
+            for solver in ((batch["meter"]["parent"],batch["meter"]["supplement"]) if candidate else cpu["solvers"])), "missing checks")
     require(reg["image"]["config_digest"]==batch["identity"]["config_digest"] and
             batch["profile"]==read(ROOT/cpu["resources"]), "changed resources")
     truth=(root/"bundle/truth").read_bytes()
@@ -348,15 +380,15 @@ def dispatch(root, out, reg, frozen, candidate, args):
                 break
             data=(root/"pool"/job["graph"]).read_bytes()
             base=attempt(job,data,cpu["seconds"],"long")
-            stats.append((base,"long"))
+            status, offset = branch_status(base["improvements"],cpu,batch["meter"])
+            stats.append((base,"long","not_applicable" if candidate else status,offset))
             if candidate or stop.is_set():
                 continue
-            first=next((x for x in base["improvements"] if x["ands"]<=branch["entry_ands"]),None)
-            if first and first["ands"]==branch["entry_ands"]:
-                left=cpu["seconds"]-first["seconds"]
-                if left >= batch["meter"]["branch_min_seconds"]:
-                    alt=dict(job,seed=job["seed"]+branch["seed_offset"])
-                    stats.append((attempt(alt,first["data"].encode(),left,"restart"),"restart"))
+            if status=="restart":
+                first=next(x for x in base["improvements"] if x["ands"]==branch["entry_ands"])
+                alt=dict(job,seed=job["seed"]+branch["seed_offset"])
+                resumed=attempt(alt,first["data"].encode(),cpu["seconds"]-offset,"restart")
+                stats.append((resumed,"restart",status,offset))
         return stats
 
     with ExitStack() as stack:
@@ -373,8 +405,8 @@ def dispatch(root, out, reg, frozen, candidate, args):
                     stop.set()
                     f.result()
             records=[x for f in futures for x in f.result()]
-    summary=[dict(job=x["job"],kind=kind,cpu=x["raw"]["seconds"],candidates=x["raw"]["candidates"],
-                  trace=[(e["seconds"],e["ands"]) for e in x["improvements"]]) for x,kind in records]
+    summary=[dict(job=x["job"],kind=kind,branch=status,entry_seconds=offset,cpu=x["raw"]["seconds"],candidates=x["raw"]["candidates"],
+                  trace=[(e["seconds"],e["ands"]) for e in x["improvements"]]) for x,kind,status,offset in records]
     require(sum(x["kind"]=="long" for x in summary)==sum(map(len,batch["schedule"])),"incomplete batch")
     path=out/"summary.json"
     if path.exists():

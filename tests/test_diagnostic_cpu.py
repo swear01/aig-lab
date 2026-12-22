@@ -54,3 +54,12 @@ class Replay(unittest.TestCase):
         with patch.object(diagnostic_guest.time,"process_time",return_value=2), \
              patch.object(diagnostic_guest.resource,"getrusage",return_value=SimpleNamespace(ru_utime=4,ru_stime=3)):
             self.assertEqual(diagnostic_guest.cpu(),9)
+
+    def test_restart_boundaries(self):
+        cpu = self.plan["cpu"]
+        def decision(*events):
+            return a.branch_status([dict(seconds=t,ands=n) for t,n in events],cpu,d.read(a.METER))
+        self.assertEqual(decision((1,45)),("not_reached",None))
+        self.assertEqual(decision((1,41)),("skipped",1))
+        self.assertEqual(decision((119.9,42)),("too_late",119.9))
+        self.assertEqual(decision((2,42),(9,38)),("restart",2))
