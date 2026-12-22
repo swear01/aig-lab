@@ -80,13 +80,15 @@ class Analysis(unittest.TestCase):
                 dict(id="c",start=12,end=20,status="executed",tool="run_python",
                      artifacts={"solver.py":analysis.sha(path)})])
             with patch.object(analysis,"sessions",return_value=[(0,None,root,rec)]):
-                analysis.blind(root,reg)
+                analysis.blind(root,reg,"v1")
                 f, = (root/"blind").glob("*.json")
                 self.assertFalse(analysis.read(f)[0]["stalled"])
                 self.assertNotIn("pearl",f.read_text())
                 self.assertNotIn("a hint",f.read_text())
+                with self.assertRaisesRegex(ValueError,"changed evidence"):
+                    analysis.blind(root,reg,"v2")
                 f.unlink()
-                analysis.blind(root,reg)
+                analysis.blind(root,reg,"v1")
                 self.assertTrue(f.is_file())
 
     def test_behavior_lock(self):
@@ -96,7 +98,7 @@ class Analysis(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError,"run blind"):
-                analysis.behavior_report(root,reg)
+                analysis.behavior_report(root,reg,"v1")
             analysis.dump(root/"projection.json",{})
             records = []
             for i, arm in enumerate(reg["order"]):
@@ -105,20 +107,23 @@ class Analysis(unittest.TestCase):
                 analysis.dump(folder/"model/run.json",dict(calls=[],start=0,
                     cgroup={"usage_usec":10},cgroup_start={"usage_usec":0}))
                 analysis.dump(folder/"usage.json",[dict(label="model", state="verified",passed=True,
-                    ands=41 if arm[0]=="origin" else 43, seconds=1,stop="auto",token_status="ok")])
+                    ands=41 if arm[0]=="origin" else 43, seconds=1,stop="auto",total=50,token_status="partial" if i==0 else "complete")])
                 records.append(dict(name=folder.name,files={k:analysis.sha(folder/k)
                                for k in ("usage.json","model/run.json")}))
             analysis.dump(root/"behavior.json",dict(fixed=analysis.digest(reg),completed=records,
                                                    cost_review=analysis.sha(root/"projection.json")))
-            analysis.blind(root,reg)
+            analysis.blind(root,reg,"v1")
             tags = {f.stem:dict(strategies={},custom={},modified={},post_stall={})
                     for f in (root/"blind").glob("*.json")}
             analysis.dump(root/"annotations.json",tags)
-            r = analysis.behavior_report(root,reg)
+            r = analysis.behavior_report(root,reg,"v1")
             self.assertEqual(r["contrasts"]["target"]["environment"]["mean"],-1)
+            self.assertEqual(r["contrasts"]["tokens"]["environment"]["dropped"],1)
+            with self.assertRaisesRegex(ValueError,"changed blind version"):
+                analysis.behavior_report(root,reg,"v2")
             analysis.dump(root/"blind-key.json",{})
             with self.assertRaisesRegex(ValueError,"code table"):
-                analysis.behavior_report(root,reg)
+                analysis.behavior_report(root,reg,"v1")
 
     def test_cpu_registration(self):
         cpu = dict(slots=[[2,3]],host="fixture",seeds=[9],solvers=["core"],order_seed=1,

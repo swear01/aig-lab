@@ -91,6 +91,8 @@ def cpu_report(root, reg, extra):
     p = reg["plan"]
     long, branches, cost = cpu_panel(root,reg,False)
     meter = read(runner.METER)
+    require(max(p["cpu"]["checkpoints"]) <= p["cpu"]["seconds"], "late checkpoint")
+    counts = Counter(x["branch"] for x in long.values())
     versions = {meter["parent"], meter["supplement"]}
     if extra:
         add, _, extra_cost = cpu_panel(root,reg,True)
@@ -146,11 +148,11 @@ def cpu_report(root, reg, extra):
             for y in solvers[:i]:
                 contrasts[x+" minus "+y]={k:estimate([means[g,x][k]-means[g,y][k] for g in graphs
                     if None not in (means[g,x][k],means[g,y][k])])
-                    for k in ("target","secondary","best","candidates_per_cpu")
+                    for k in ("target","secondary","best","sibling_busy","candidates_per_cpu")
                     if k!="candidates_per_cpu" or {x,y}==versions}
         result[group]=dict(arms=arms,contrasts=contrasts)
     return dict(groups=result,cost=dict(cost),restart_pairs=tails,
-                branches=dict(Counter(x["branch"] for x in long.values())),
+                branches=dict(counts),
                 cells=[dict(graph=g,solver=x,mean=m,observations=cells[g,x]) for (g,x),m in means.items()])
 
 
@@ -170,8 +172,9 @@ def sessions(root, reg):
         yield i, usage, path, read(path/"run.json")
 
 
-def blind(root, reg):
+def blind(root, reg, revision):
     import re
+    seal(root/"blind-version.json", dict(revision=revision, registration=digest(reg), handout="blind"))
     out = root/"blind"
     out.mkdir(mode=0o700,exist_ok=True)
     cfg = reg["plan"]["behavior"]
@@ -230,7 +233,7 @@ def effects(rows, fields):
 
 
 def validate_tags(entries, labels):
-    strategies = {"structured", "general", "local", "restart", "other"}
+    strategies = {"structured", "general", "local", "restart", "other", "uncertain"}
     require(isinstance(labels, dict) and set(labels)=={"strategies","custom","modified","post_stall"},
             "unexpected label set")
     for key,field in labels.items():
@@ -243,8 +246,10 @@ def validate_tags(entries, labels):
                     "missing behavioral evidence")
 
 
-def behavior_report(root,reg):
+def behavior_report(root,reg,revision):
     require((root/"blind-digest.json").is_file(), "run blind and tag the hand-out first")
+    require(read(root/"blind-version.json")==dict(revision=revision, registration=digest(reg), handout="blind"),
+            "changed blind version")
     key = read(root/"blind-key.json")
     receipt = read(root/"blind-digest.json")
     require(digest(key)==receipt["key"], "changed code table")
@@ -257,20 +262,22 @@ def behavior_report(root,reg):
         require(sha(root/"blind"/(tag+".json"))==audit[tag],"changed blind evidence")
         validate_tags(read(root/"blind"/(tag+".json")), tags[tag])
         labels[index]=tags[tag]
-    seal(root/"annotation-lock.json",dict(key=digest(key),audit=digest(audit),labels=digest(tags)))
+    seal(root/"annotation-lock.json",dict(version=sha(root/"blind-version.json"),key=digest(key),audit=digest(audit),labels=digest(tags)))
     p = reg["plan"]
     rows=[{} for _ in range(p["behavior"]["blocks"])]
     n=len(set(map(tuple,reg["order"])))
     for index,u,path,rec in sessions(root,reg):
         arm="-".join(reg["order"][index])
         area=u.get("ands")
+        complete = u["token_status"]=="complete"
         rows[index//n][arm]=dict(target=int(area is not None and area<=p["target"]),
             secondary=int(area is not None and area<=p["secondary"]),passed=int(u["passed"]),
             first=u.get("first_ands"),first_seconds=u.get("first_seconds"),best=area,
             best_seconds=u.get("best_seconds"),seconds=u["seconds"],stop=u["stop"],
             cpu=(rec["cgroup"]["usage_usec"]-rec["cgroup_start"]["usage_usec"])/1e6,
-            tokens=u.get("total"),reasoning=u.get("reasoning"),token_status=u["token_status"],
-            strategy_count=len(labels[index]["strategies"]),annotation=labels[index])
+            tokens=u.get("total") if complete else None, reasoning=u.get("reasoning") if complete else None,
+            token_status=u["token_status"],
+            strategy_count=len(labels[index]["strategies"].keys()-{"uncertain"}),annotation=labels[index])
     return dict(blocks=rows,contrasts=effects(rows,("target","secondary","passed","seconds","cpu","tokens")))
 
 
@@ -284,9 +291,9 @@ if __name__ == "__main__":
     reg=load(root)
     revision=pin()
     if args.action=="blind":
-        blind(root,reg)
+        blind(root,reg,revision)
     else:
         output = root/(args.action+"-analysis.json")
         require(not output.exists() or read(output)["revision"]==revision, "check out sealed analysis commit")
-        result = behavior_report(root,reg) if args.action=="behavior" else cpu_report(root,reg,args.action=="combined")
+        result = behavior_report(root,reg,revision) if args.action=="behavior" else cpu_report(root,reg,args.action=="combined")
         seal(output, dict(registration=digest(reg), revision=revision, **result))
