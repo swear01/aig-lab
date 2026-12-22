@@ -47,7 +47,7 @@ taskset -c "$SLOT" /usr/bin/python3 -I -B "$OPERATOR/harness/research_finish.py"
   --stop-percent "$NEW_PERCENT" --reason "$APPROVAL"
 ```
 
-每次只執行一臂。除當前階段外，參數及操作程式的 commit 必須相同。授權涵蓋起始臂到研究結束的所有剩餘 run，不能增加題數、槽時或模型、重抽或改走 API。新門檻套用於所有額度視窗，無法核對也停派。退出 75 時保留原進度，以同一指令續跑。每臂的 `subscription-extension.json` 及控制器歷史記下授權原因、範圍、新舊門檻、兩個 commit 和登錄摘要。`batch.json` 保留原設定，`codex-quota.jsonl` 記錄實際門檻。用原控制器鎖定及重播，分析時依授權分組。
+每次只執行一臂。除當前階段外，參數及操作程式的 commit 必須相同。授權涵蓋起始臂到研究結束的所有剩餘 run，不能增加題數、槽時或模型、重抽或改走 API。新門檻套用於所有額度視窗，無法核對也停派。退出 75 時保留原進度，以同一指令續跑。每臂的 `subscription-extension.json` 及控制器歷史記下授權原因、範圍、新舊門檻、兩個 commit 和登錄摘要。`batch.json` 保留原設定，`codex-quota.jsonl` 記錄實際門檻。授權後所有續跑、鎖定及報告均須使用同一操作程式。將上述 `--stage "$STAGE"` 換成 `--lock "$DISCLOSURES"` 或 `--report`。程式會核對授權、每臂的實際門檻及歷史，呼叫原版鎖定或重播，另存 `subscription-groups.json` 供逐組分析。原版單獨執行不會核對追加授權。
 
 ### 歷史模式
 

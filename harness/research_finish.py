@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -19,6 +20,8 @@ from harness.research import require
 
 def operator_revision():
     repo = Path(__file__).resolve().parents[1]
+    require(r.ROOT == Path.cwd() and Path(__file__).resolve() == repo / "harness/research_finish.py",
+            "use the registered working directory and merged operator file")
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(repo), *args])
@@ -33,14 +36,15 @@ def operator_revision():
 
 def authorize(reg, history, cfg, stage, args, revision):
     require("generator" in reg and len(history["reviews"]) == reg["plan"]["iterations"]
-            and stage and stage["name"] == args.stage and history.get("ready"),
+            and ((stage and stage["name"] == args.stage and history.get("ready"))
+                 or (stage is None and args.stage is None and not history.get("ready"))),
             "expected a prepared stage after final review")
     schedule = list(r.schedule(reg, history))
     remaining = schedule[len(history["stages"]):]
-    require(remaining and all(x["role"] == "inner" and x["split"] == "heldout" for x in remaining),
+    require(all(x["role"] == "inner" and x["split"] == "heldout" for x in remaining),
             "only remaining sealed pairs are eligible")
     start = next((i for i, x in enumerate(schedule) if x["name"] == args.start), None)
-    require(start is not None and start <= len(history["stages"]) and
+    require(start is not None and start <= len(history["stages"]) and schedule[start]["split"] == "heldout" and
             not any(x["panel"] == schedule[start]["panel"] for x in schedule[:start] if "panel" in x)
             and all(x["split"] == "heldout" for x in schedule[start:])
             and sum(len(x["order"]) for x in schedule[start:]) == args.runs, "invalid extension scope")
@@ -54,13 +58,52 @@ def authorize(reg, history, cfg, stage, args, revision):
                  subscription_stop_percent=args.stop_percent, reason=args.reason)
     require(args.reason.strip() and all(x.get("extension") == grant for x in history["stages"][start:]),
             "missing or inconsistent extension")
+    require(not any("extension" in x for x in history["stages"][:start]), "cannot restart extension")
     return grant
+
+
+def check_log(folder, limit):
+    for line in (folder / "codex-quota.jsonl").read_text().splitlines():
+        entry = json.loads(line)
+        if entry.get("error") and entry.get("allowed") is False and "subscription_stop_percent" not in entry:
+            continue  # A failed query never admitted work.
+        require(entry.get("subscription_stop_percent") == limit, "mixed admission thresholds")
+
+
+def groups(root, history, grant):
+    panels = {}
+    for item in history["stages"]:
+        stage = item["stage"]
+        folder = root / stage["name"]
+        receipt = folder / "subscription-extension.json"
+        extension = item.get("extension")
+        require((extension == grant and r.read(receipt) == grant) if extension else not receipt.exists(),
+                "unmatched extension receipt")
+        limit = grant["subscription_stop_percent"] if extension else grant["registered_percent"]
+        require(item["quota"] == r.sha(folder / "codex-quota.jsonl"), "changed quota evidence")
+        check_log(folder, limit)
+        if stage["split"] == "heldout":
+            require(panels.setdefault(stage["panel"], limit) == limit, "mixed pair thresholds")
+    return dict(extension=grant, panels=panels)
 
 
 def finish(root, args, revision):
     reg, history, cfg, _ = r.validate(root)
     stage = r.pending(reg, history)
     grant = authorize(reg, history, cfg, stage, args, revision)
+    grouping = groups(root, history, grant)
+    if stage is None:
+        if args.lock:
+            r.lock(root, reg, history, r.read(args.lock))
+        else:
+            require(args.report, "missing report request")
+            r.report(root, reg, history, cfg)
+        path = root / "subscription-groups.json"
+        if path.exists():
+            require(r.read(path) == grouping, "changed subscription groups")
+        else:
+            r.dump(path, grouping)
+        return
     folder, batch = r.verify_stage(root, reg, cfg, stage, history["ready"])
     require(not (root / "analysis-lock.json").exists() and batch["billing"]["astra"]["effective"] == "subscription"
             and list(batch["models"]) == ["astra"] and len(batch["cpusets"]) == 1
@@ -74,6 +117,8 @@ def finish(root, args, revision):
                 "cannot change admission during a stage")
         r.dump(receipt, grant)
 
+    if (folder / "codex-quota.jsonl").exists():
+        check_log(folder, args.stop_percent)
     truth = r.partition(root, reg, stage) / "truth"
     with r.slots.batch_lock(folder, "workers"):
         done = (r.resume.set_aside(folder, batch, r.sha(folder / "batch.json"))
@@ -83,6 +128,7 @@ def finish(root, args, revision):
     if r.dispatcher.dispatch(folder, admission, truth, done) == "quota_review":
         return os.EX_TEMPFAIL
     r.codex_quota.record(folder, admission)
+    check_log(folder, args.stop_percent)
     rows = r.audit.audit(folder, truth)
     require(r.audit.export(folder, rows) == 0 and len(rows) == len(r.assignments(batch)), "incomplete audit")
     require(r.read(receipt) == grant, "changed extension")
@@ -96,12 +142,16 @@ def finish(root, args, revision):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--stage", required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--stage")
+    action.add_argument("--lock", type=Path)
+    action.add_argument("--report", action="store_true")
     parser.add_argument("--start", required=True)
     parser.add_argument("--runs", type=int, required=True)
-    parser.add_argument("--stop-percent", type=int, required=True)
+    parser.add_argument("--stop-percent", type=int, required=True, help="higher admission limit for every window")
     parser.add_argument("--reason", required=True)
     args = parser.parse_args()
+    args.reason = args.reason.strip()
     root = args.root
     os.umask(0o077)
     require(root.parent == r.PRIVATE and root.resolve() == root and root.name.isascii()

@@ -69,7 +69,8 @@ class Study(unittest.TestCase):
     @staticmethod
     def quota(folder, batch):
         with (folder / "codex-quota.jsonl").open("a") as f:
-            print(json.dumps(dict(primary=dict(resetsAt=1, usedPercent=5), allowed=True)), file=f)
+            print(json.dumps(dict(primary=dict(resetsAt=1, usedPercent=5), allowed=True,
+                                  subscription_stop_percent=batch["subscription_stop_percent"])), file=f)
         return True
 
     def dispatch(self, path, batch, truth, done):
@@ -409,6 +410,7 @@ class Study(unittest.TestCase):
             batch = read(folder / "batch.json")
             with self.assertRaises(ValueError):
                 finish.finish(self.root, r.argparse.Namespace(**dict(vars(args), runs=11)), "admin")
+            self.assertFalse((folder / "subscription-extension.json").exists())
             if name == args.start:
                 with patch.object(r.dispatcher, "dispatch", return_value="quota_review") as gate:
                     self.assertEqual(finish.finish(self.root, args, "admin"), os.EX_TEMPFAIL)
@@ -424,7 +426,23 @@ class Study(unittest.TestCase):
                 finish.finish(self.root, args, "admin")
         self.assertEqual(read(self.root / "registration.json"), initial)
         reg, h, cfg, _ = r.validate(self.root)
-        r.lock(self.root, reg, h, {})
-        result = r.report(self.root, reg, h, cfg)
-        self.assertEqual(result, r.report(self.root, reg, h, cfg))
+        args.stage = None
+        args.lock = self.root / "disclosures.json"
+        dump(args.lock, {})
+        receipt = folder / "subscription-extension.json"
+        original = read(receipt)
+        dump(receipt, {})
+        with self.assertRaisesRegex(ValueError, "receipt"):
+            finish.finish(self.root, args, "admin")
+        dump(receipt, original)
+        with self.assertRaisesRegex(ValueError, "thresholds"):
+            finish.check_log(folder, 30)
+        finish.finish(self.root, args, "admin")
+        args.report, args.lock = True, None
+        finish.finish(self.root, args, "admin")
+        result = read(self.root / "results.json")
+        finish.finish(self.root, args, "admin")
+        self.assertEqual(result, read(self.root / "results.json"))
+        self.assertEqual(read(self.root / "subscription-groups.json")["panels"],
+                         dict(r0=30, r1=30, r2=33, final=33))
         self.assertEqual(set(result["evaluations"]), {"r0", "r1", "r2"})
