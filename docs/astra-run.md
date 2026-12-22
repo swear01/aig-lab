@@ -37,6 +37,18 @@ taskset -c "$SLOT" "${ctl[@]}" prepare
 - 兩臂共用同一次抽題。主機保存 `draws/` 下的抽樣證據、參考圖與題目。重試沿用原抽樣。外圈只能取得此前已核對的開發紀錄。模型可自行建立文件、演算法或研究用驗證器。
 - 每輪依序為開發、外圈、環境審核、當輪配對。相同快照略過配對，退件不增加預算。最後才生成最終保留題。報告用 `evaluations` 分列每輪對照，只有 `primary` 使用最終保留題。額度視窗達 30% 或無法確認時停止新派題，不截斷在途執行，不轉用 API。
 
+### 完成既有評測的單次訂閱授權
+
+只有使用者明確追加訂閱授權、所有外圈已審核，且剩餘工作全是完整的封存配對時，才可從新配對的第一臂開始追加額度。預設門檻不變。從原登錄的乾淨工作目錄照常執行 `prepare`，只將授權範圍內的 `step` 改用另一個已合併且固定的乾淨工作目錄中的操作程式。它匯入原登錄版本的派題、模型、額度查詢、驗收與成本程式。
+
+```bash
+taskset -c "$SLOT" /usr/bin/python3 -I -B "$OPERATOR/harness/research_finish.py" \
+  --root "$STUDY" --stage "$STAGE" --start "$FIRST_ARM" --runs "$TOTAL_REMAINING" \
+  --stop-percent "$NEW_PERCENT" --reason "$APPROVAL"
+```
+
+每次只執行一臂。除當前階段外，參數及操作程式的 commit 必須相同。授權涵蓋起始臂到研究結束的所有剩餘 run，不能增加題數、槽時或模型、重抽或改走 API。新門檻套用於所有額度視窗，無法核對也停派。退出 75 時保留原進度，以同一指令續跑。每臂的 `subscription-extension.json` 及控制器歷史記下授權原因、範圍、新舊門檻、兩個 commit 和登錄摘要。`batch.json` 保留原設定，`codex-quota.jsonl` 記錄實際門檻。用原控制器鎖定及重播，分析時依授權分組。
+
 ### 歷史模式
 
 先前的 `register --manifest ... --image-manifest ... --custodian ...` 接收已審核的固定題單，加 `--stream` 時依預先提供的順序切塊。它仍按原設計檢查不同的保管與審核角色。只有重播舊研究時使用該流程，不可將既有登錄切換為自動出題。
