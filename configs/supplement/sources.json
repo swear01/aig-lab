@@ -1,0 +1,251 @@
+{
+  "controller": "4ed5954d621ab3e0fa7f2dd7f7c869989a8bb116",
+  "original": 12,
+  "supplement": 3,
+  "iwls": {
+    "2022": "ee93f7ca742f172aa64a4a6e12a5b59944475bf0",
+    "2023": "7dbfd510e2597cd07fdebcff91b5ac262d63c3f7",
+    "2024": "3d5ea875961db226a7fe40601cda2eb42d16c181",
+    "2025": "defcf35c16381ead60776f08a3dd088b954b2ede",
+    "2026": "91ad493f4b7732fcbf5384c24c18baef3e07a0c2"
+  },
+  "ref": "1ebfa5f35acf33dbe0e786a65c9227e387a572d1",
+  "sygus": "13c8deb68a873635879c9a69bc78caebd340f646",
+  "wide": {
+    "hd-01-d1-prog.sl": "139b64f89d46663e872acdd59a16252c7151691d3e35d1692fc3c0f74915969c",
+    "hd-02-d1-prog.sl": "f8921db4f39ec1bf270e91f9caee9fa60caf44aa0a8bdafae905f8c9d0f1f2f6",
+    "hd-03-d1-prog.sl": "35cf4aa58365a919216b9bb5c533af1bf567f9a7ca87f0ae0b085c82b008f3c8",
+    "hd-04-d1-prog.sl": "62e9c1a1f4e051b5a595e45e52f82846fa551202fa41c930e71a234a00ba6de3",
+    "hd-05-d1-prog.sl": "db53a87aef3c2b235f94548c5ab72a4d19ce8e6debb183fdfca1b62e8772ef78",
+    "hd-06-d1-prog.sl": "8236ce728a40f5ceac7159b3e747c0ef4ea7992cbd30a43275aa9165dda3b739",
+    "hd-07-d1-prog.sl": "062293b855e1cb2511bc10ad843c0352ae4f56f2df0c06dcdc3f00bbc4871a4d",
+    "hd-08-d1-prog.sl": "2e99643bf9088ec7730733d8558d8cabe9e5b8d81efe4b51a36344f8a6721f0b",
+    "hd-09-d1-prog.sl": "b71222089d994381ae55dc6220a0292ed7d9191ca35172bae10b5946723ee34a",
+    "hd-13-d1-prog.sl": "3a398b389de5f85196849f02b77acffac18bac7561c990acd551bc31d64f3f9c",
+    "hd-14-d1-prog.sl": "b3c60684e7169d2b630e9c1f5bb85d01fc5a39e0d17bc583eed2c31c63807761",
+    "hd-15-d1-prog.sl": "fdc2987280cacd4aa03cb68a45df58e352c6c1d6ae2a4fbdb2456dfe9f5297ae",
+    "hd-17-d1-prog.sl": "4f871fa2175e58105bd37c33451ae8f14ce5394970c6e9f2731595532367ae65",
+    "hd-19-d1-prog.sl": "8df16df41b0d80c2563fab9e7d5e057c36137468b29fe3f74347638d3bab4c52",
+    "hd-20-d1-prog.sl": "27ac28c770ce4e86f0011fd6f039179abe0e48a73a8a7fdd8da34a62b35664ee"
+  },
+  "xls": "8085a0d0eefc59e86a8cd63c9a3be2eaa46dddc0",
+  "release": "v0.0.0-11549-g6b2aa64ce",
+  "files": {
+    "xls-bin/interpreter_main": "eb2f33b6f040db9163494b00a240d3cdfd67763af916850d0b8d5ef8035e9e06",
+    "xls/xls/dslx/stdlib/std.x": "64aa5fcc137d7230f60edf70fe22e82946bef207860f6b0e5691415418af6c04",
+    "xls/xls/examples/capitalize.x": "b6ee7b46b6ee954e90639d47c73650de7853a7463bfd8b66d4f9acb7d1ac3b52",
+    "xls/xls/examples/gcd.x": "d32c5902f0c64e664a5dfa6bb5a2016d8de32a610f64e4e5ae098e18e5c48ce2",
+    "xls.tar.gz": "de980a7904edda9358c5ffd0eae46b6b108d140d6767e54c3e1cd2c1c582e999",
+    "xls-bin.tar.gz": "43aaeedd357ebc123dd3270825cfa1b0142958c0e06bb537a6843fdf371c3b45",
+    "xls/xls/dslx/stdlib/abs_diff.x": "9006b878c3762aeea72bc42be9a012cd0c050a78364a1c09ea4f547e06059eae",
+    "xls/xls/dslx/stdlib/acm_random.x": "47093ca764f983b34adaeb0f694b2a3b711815eb8beeba656d3a39ed157f7ac7",
+    "xls/xls/dslx/stdlib/apfloat.x": "800b4e2284b9b8fd14f76970eabbe3744b5548427bb6a24860f385786bf35f33",
+    "xls/xls/dslx/stdlib/bfloat16.x": "f16b77ccb2db88382d6ecd838699850438dc4f06df6131bbd651a9585fe2f62d",
+    "xls/xls/dslx/stdlib/fixed_point.x": "53da99c8982c58e31df1f491cf37f2defc443d185a0cfebaf87f75e0cc4fc52d",
+    "xls/xls/dslx/stdlib/float32.x": "c97a97951a7d391de1f230aa762e021a74bffda01208e478b637a0cb1e61d96f",
+    "xls/xls/dslx/stdlib/float64.x": "186e40914bdcd0be7c478e6c85204cfa9858b660a8a1dcfffab20e3e4d1ba071",
+    "xls/xls/dslx/stdlib/float_instances.x": "4c89968e94e045c51c354b8f18507f727b0b85b8dcd01b0af69db25314f314cd",
+    "xls/xls/dslx/stdlib/hfloat16.x": "767b0b70354aa15437f689898a0dd168eba47161e999382adcbdc150b6df4243",
+    "xls/xls/dslx/stdlib/lza.x": "6717f61514829d52e9ead876d42e5dc33cd0c48069506137bb2a1dee98b066ac",
+    "xls/xls/dslx/stdlib/round.x": "2c04dd9a9f35ed8468c13cc01bec2f208d1c17f0dd8d251c0451991614518c72"
+  },
+  "chunk": 4096,
+  "timeout": 120,
+  "families": {
+    "xls_find_index": {
+      "function": "find_index",
+      "parameters": [
+        3
+      ],
+      "aliases": [
+        "find_index",
+        "array_lookup",
+        "cam",
+        "associative_search",
+        "lookup"
+      ]
+    },
+    "xls_capitalize": {
+      "function": "capitalize",
+      "parameters": [
+        1,
+        2
+      ],
+      "aliases": [
+        "sponge_capitalize",
+        "capitalize",
+        "toupper",
+        "ascii",
+        "case_conversion"
+      ]
+    },
+    "xls_gcd": {
+      "function": "gcd_euclidean",
+      "parameters": [
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "aliases": [
+        "gcd",
+        "gcd_binary",
+        "gcd_euclidean",
+        "lcm",
+        "greatest_common_divisor"
+      ]
+    },
+    "xls_upow": {
+      "function": "upow",
+      "parameters": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "aliases": [
+        "pow",
+        "spow",
+        "upow",
+        "exponentiation",
+        "ipow",
+        "integer_power"
+      ]
+    }
+  },
+  "excluded_template_groups": {
+    "arithmetic": [
+      "saturating_add",
+      "absdiff",
+      "alternating_sum",
+      "paired_sum",
+      "ones_add",
+      "carry_mask",
+      "signed_magnitude",
+      "break_even"
+    ],
+    "product": [
+      "umul",
+      "modmul",
+      "digit_product",
+      "rectangle_area",
+      "triangular"
+    ],
+    "quotient": [
+      "udiv",
+      "divisible"
+    ],
+    "count": [
+      "popcount",
+      "majority",
+      "thermometer",
+      "balanced"
+    ],
+    "order": [
+      "maximum",
+      "clamp",
+      "conditional_swap",
+      "middle",
+      "span",
+      "triangle",
+      "interval_overlap",
+      "interior"
+    ],
+    "aggregate": [
+      "dot",
+      "blend",
+      "smooth",
+      "complex_magnitude"
+    ],
+    "position": [
+      "priority",
+      "one_hot",
+      "round_robin",
+      "power_test",
+      "prefix",
+      "threshold_prefix"
+    ],
+    "permutation": [
+      "rotate",
+      "bit_gather",
+      "bit_scatter",
+      "mirror_index",
+      "necklace",
+      "circular_arc"
+    ],
+    "coding": [
+      "gray_decode",
+      "decimal_digits",
+      "packed_decimal",
+      "compand",
+      "run_codec"
+    ],
+    "comparison": [
+      "distinct",
+      "sparse_intersection",
+      "zip_compare",
+      "multiset_rank",
+      "inversions"
+    ],
+    "sequence": [
+      "palindrome_distance",
+      "longest_run",
+      "pattern_count",
+      "segment_count",
+      "period",
+      "change_mask"
+    ],
+    "round_even": [
+      "round_even"
+    ],
+    "raster": [
+      "raster"
+    ],
+    "fibonacci_weight": [
+      "fibonacci_weight"
+    ],
+    "bounded_walk": [
+      "bounded_walk"
+    ],
+    "next_combination": [
+      "next_combination"
+    ],
+    "binary_sqrt": [
+      "binary_sqrt"
+    ],
+    "collatz": [
+      "collatz"
+    ],
+    "chess": [
+      "chess"
+    ],
+    "next_day": [
+      "next_day"
+    ],
+    "two_sided": [
+      "two_sided"
+    ],
+    "dice_total": [
+      "dice_total"
+    ]
+  },
+  "counts": {
+    "rows": {
+      "2022": 100,
+      "2023": 100,
+      "2024": 100,
+      "2025/old": 100,
+      "2025/new": 100,
+      "2026": 100
+    },
+    "distinct": 485,
+    "wide": {
+      "32": 12,
+      "64": 2,
+      "96": 1
+    }
+  }
+}
