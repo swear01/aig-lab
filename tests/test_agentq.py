@@ -259,7 +259,9 @@ class BrokerTests(unittest.TestCase):
     def test_key_makes_submission_idempotent(self):
         self.open("a")
         job = self.broker.submit("a", "k", ["0.1"])
-        self.assertEqual(self.broker.submit("a", "k", ["0.1"]), job)
+        self.assertEqual(self.broker.submit("a", "k", ["0.1"], background=True), job)
+        sized = self.broker.submit("a", "m", ["0.1"], mem=50)
+        self.assertEqual(self.broker.submit("a", "m", ["0.1"], mem=50.0), sized)
         with self.assertRaises(Refused) as error:
             self.broker.submit("a", "k", ["0.2"])
         self.assertEqual(error.exception.status, 409)
@@ -452,6 +454,14 @@ class BrokerTests(unittest.TestCase):
         self.broker.tick = tick
         self.broker.serve(stop)
         self.assertEqual(len(calls), 2)
+
+    def test_no_job_starts_after_finish(self):
+        self.open("a")
+        self.broker.submit("a", "1", ["1"])
+        schedule = self.broker._schedule
+        self.broker._schedule = lambda: (schedule(), self.stores[-1].set("tasks", "a", state="closing"))
+        self.broker.tick()
+        self.assertEqual(self.fake.boxes["a"]["starts"], [])
 
     def test_finish_removes_the_container(self):
         self.open("a")
