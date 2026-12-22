@@ -72,12 +72,12 @@ def register(root, old):
         dump(path/"history.json",dict(fixed=reg["fixed"],snapshots=[origin,current],draws={},stages=[],
                                       reviews=[],ended=False,placements={},attempts={},finished={},errors={}))
         require(not root.exists(), "existing study")
-        path.rename(root)
         ledger = r.PRIVATE/".research-exposures.json"
         entries = read(ledger) if ledger.exists() else {}
         entries[root.name+":final"] = dict(heldout=[gen.token("family",s) for s in reserve],
                                           development=[],fresh=True)
         dump(ledger,entries)
+        path.rename(root)
 
 
 def load(root):

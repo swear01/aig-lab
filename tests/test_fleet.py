@@ -70,9 +70,10 @@ class Fleet(unittest.TestCase):
                  epoch=f.windows(usage(36,self.reset)))
         h=dict(placements={},attempts={},finished={},errors={})
         seen=[]
-        def invoke(root,reg,job,phase):
+        def invoke(root,reg,job,phase,reserved=None):
             if phase=="prepare":
                 return True
+            self.assertGreaterEqual(reserved,job["minimum"])
             seen.append(job)
             return dict(quota_ok=True,retry=0)
         def packet(root,reg,h,name,host,slot,arm,order,minimum):
@@ -97,3 +98,25 @@ class Fleet(unittest.TestCase):
     def test_controller_cannot_draw_evaluation_before_review(self):
         with self.assertRaisesRegex(ValueError,"review"):
             study.draw(None,None,dict(reviews=[]),None,"heldout")
+
+    def test_post_sample_and_helper_refusal(self):
+        from harness import bridge
+        from harness.common import dump
+        batch=dict(fleet=self.policy,fleet_epoch=f.windows(usage(20,self.reset)),
+                   fleet_minimum=4,subscription_stop_percent=70)
+        response=dict(ordinaryUsageAllowed=True,rateLimitsByLimitId={"codex":usage(67,self.reset)})
+        with tempfile.TemporaryDirectory() as tmp,patch.object(codex_quota,"_read",return_value=response):
+            root=Path(tmp)
+            dump(root/"batch.json",batch)
+            self.assertTrue(codex_quota.record(root,batch,outstanding=0))
+            event=dict(child=False)
+            bridge.delegate(root/"run",dict(role="inner",children=2),root/"unused",{"task":"test"},event)
+            self.assertEqual(event["status"],"busy")
+            self.assertEqual(len((root/"codex-quota.jsonl").read_text().splitlines()),2)
+
+    def test_no_ambiguous_reissue(self):
+        with self.assertRaisesRegex(ValueError,"recover interrupted"):
+            pool.dispatch(Path("/unused"),dict(fleet=self.policy),dict(active={"q":{}}),"development")
+        with self.assertRaisesRegex(ValueError,"finished"):
+            pool.recover(None,None,dict(finished={"q-origin":{}}),
+                         dict(key="q-origin",reviewer="test",reason="test"))

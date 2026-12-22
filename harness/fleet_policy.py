@@ -107,6 +107,7 @@ def busy(cpus):
     loads = {}
     for cpuset in cpus:
         deltas = [[x-y for x,y in zip(after[i],before[i])] for i in slots._cores(cpuset)]
+        require(sum(map(sum,deltas)) > 0, "unavailable CPU counters")
         loads[cpuset] = 1 - sum(v[3]+v[4] for v in deltas)/sum(map(sum,deltas))
     return loads
 

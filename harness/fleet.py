@@ -54,7 +54,8 @@ def outer(root,reg,h,cfg):
     work = study.stage_packet(root,reg,job,part)
     packet = work/"packet"
     folder = work/role
-    worker.work(packet,"prepare",sha(packet/"job.json"))
+    if worker.work(packet,"prepare",sha(packet/"job.json")) == os.EX_TEMPFAIL:
+        return os.EX_TEMPFAIL
     batch = read(folder/"batch.json")
     if (folder/"run").exists():
         row = r.outer.audit(folder/"run",batch)
@@ -65,7 +66,7 @@ def outer(root,reg,h,cfg):
         try:
             row = r.outer.execute(folder/"run",batch,delivery,folder/"candidate")
         finally:
-            codex_quota.record(folder,batch)
+            codex_quota.record(folder,batch,outstanding=0)
     stage = dict(name=str(folder.relative_to(root)),role=role,order=order,split="development",
                  snapshot=reg["inherited"])
     result = dict(stage=stage,checks=sha(folder/"checks.json"),delivery=row["candidate_sha256"],

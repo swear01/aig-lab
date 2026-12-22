@@ -59,7 +59,7 @@ def delegate(out, cfg, folder, args, event):
         batch = read(out.parent/"batch.json")
         if "fleet" in batch:
             from harness import codex_quota
-            if not codex_quota.record(folder,batch):
+            if not codex_quota.record(out.parent,batch):
                 event["status"]="busy"
                 return {"error":"Helper admission unavailable."}
     with ExitStack() as slots:

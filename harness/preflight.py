@@ -201,7 +201,9 @@ def freeze(args, cfg, work, *, fleet_cache=None):
         batch["identity"] = identity.verify_image(docker, cfg["image"])
     else:
         # A local, private cache only for this study. Docker content IDs are immutable.
-        with slots.batch_lock(fleet_cache.parent, "image"):
+        import fcntl
+        with (fleet_cache.parent/".image.lock").open("a") as cache_lock:
+            fcntl.flock(cache_lock, fcntl.LOCK_EX)
             if not fleet_cache.exists():
                 dump(fleet_cache, identity.verify_image(docker, cfg["image"]))
             proof = read(fleet_cache)

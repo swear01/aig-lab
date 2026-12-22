@@ -57,7 +57,7 @@ def verify(folder, job, cfg, profile):
     return batch
 
 
-def work(packet, action, signature):
+def work(packet, action, signature, reserved=None):
     require(sha(packet/"job.json") == signature, "packet changed")
     job = read(packet/"job.json")
     spec = job["research"]
@@ -65,7 +65,8 @@ def work(packet, action, signature):
     host, slot = job["host"], job["slot"]
     cfg, profile = f.session(packet.parent, host, slot, job["order"])
     require(os.sched_getaffinity(0) == slots._cores(slot), "invalid worker affinity")
-    require(f.available(host, [slot]), "host admission failed")
+    if action!="inspect" and not f.available(host,[slot]):
+        return os.EX_TEMPFAIL
     require(job["fleet"] == f.settings() and spec["system"] == read(f.CONFIG/"plan.json")["system"]
             and spec["store"] == str(packet.parent/"store"), "changed packet policy")
     r.trees.verify(Path(spec["store"]), spec["snapshot"], spec["base"], spec["policy"])
@@ -99,13 +100,21 @@ def work(packet, action, signature):
         if (folder/"usage.json").exists():
             require(audit.audit(folder, packet/"input/truth")==read(folder/"usage.json"), "changed session")
             return
-        require(not (folder/"progress.json").exists(), "spent attempt requires explicit review")
-        if not f.guard(folder, job["epoch"], job["minimum"]):
+        progress=folder/"progress.json"
+        if progress.exists():
+            state=read(progress)
+            require(state.get("awaiting_quota_review") and not state["active"] and not state["done"]
+                    and not any(folder.glob("*/run.json")), "spent attempt requires explicit review")
+        require(reserved is not None and reserved>=job["minimum"], "missing global reservation")
+        if not f.guard(folder,job["epoch"],reserved):
             return os.EX_TEMPFAIL
         result = r.dispatcher.dispatch(folder, batch, packet/"input/truth", {})
         if result == "quota_review":
+            state=read(folder/"progress.json")
+            require(not state["done"] and not state["active"] and not any(folder.glob("*/run.json")),
+                    "quota refusal after model use")
             return os.EX_TEMPFAIL
-        codex_quota.record(folder, batch)
+        codex_quota.record(folder,batch,outstanding=0)
         rows = audit.audit(folder, packet/"input/truth")
         require(len(rows)==1 and audit.export(folder, rows)==0, "worker audit failed")
 
@@ -115,6 +124,7 @@ if __name__ == "__main__":
     parser.add_argument("packet",type=Path)
     parser.add_argument("action",choices=("prepare","work","inspect"))
     parser.add_argument("signature")
+    parser.add_argument("--reserved",type=int)
     args = parser.parse_args()
     os.umask(0o077)
-    sys.exit(work(args.packet,args.action,args.signature))
+    sys.exit(work(args.packet,args.action,args.signature,args.reserved))

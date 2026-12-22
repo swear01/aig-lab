@@ -50,8 +50,10 @@ def send(work, host):
         mkdir -p "$(dirname "$dir")"
         if test -d "$dir"; then cat >/dev/null; exit 0; fi
         temp=$(mktemp -d "$dir.partial.XXXXXXXX")
+        trap 'rm -rf -- "$temp"' EXIT
         tar -xf - -C "$temp" --no-same-owner -p
-        mv -T "$temp" "$dir" """
+        mv -T "$temp" "$dir"
+        trap - EXIT """
         subprocess.run(command(host,cmd),stdin=payload,check=True)
 
 
@@ -82,23 +84,27 @@ def receipt(root, reg, job):
     row, = rows
     require(not row["provider_retry_exhausted"], "provider failure")
     log = [json.loads(line) for line in (folder/"codex-quota.jsonl").read_text().splitlines()]
-    require(log and log[0]["allowed"] and f.capacity(log[0], reg["epoch"],reg["fleet"]["quota"],job["minimum"]),
+    before = [x for x in log if x["allowed"] and x["time"] <= read(folder/row["label"]/"run.json")["start"]]
+    require(before and f.capacity(before[-1],reg["epoch"],reg["fleet"]["quota"],job["minimum"]),
             "invalid admission receipt")
     require(read(folder/"smoke-passed.json")["batch_sha256"]==sha(folder/"batch.json"),
             "missing first proof")
     files = ["usage.json","batch.json","checks.json","smoke-passed.json","codex-quota.jsonl",
              row["label"]+"/run.json"]
     return dict(files={k:sha(folder/k) for k in files},retry=row["provider_retry_attempts"],
-                quota_ok=len(log)>1 and log[-1]["allowed"] and f.capacity(log[-1],reg["epoch"],
+                quota_ok=len(log)>1 and all(x["allowed"] for x in log[log.index(before[-1]):]) and f.capacity(log[-1],reg["epoch"],
                             reg["fleet"]["quota"],0))
 
 
-def invoke(root,reg,job,action):
+def invoke(root,reg,job,action,reserved=None):
     work = root/"jobs"/job["name"]
     packet = work/"packet"
     if action=="prepare":
         send(work,job["host"])
     cmd = shell(job["host"],job["slot"],"harness.fleet_worker",packet,action,sha(packet/"job.json"))
+    if reserved is not None:
+        # SSH commands are passed as one quoted remote shell string.
+        cmd[-1] += " --reserved "+str(int(reserved))
     with (work/(action+".log")).open("ab") as stream:
         proc = subprocess.run(cmd,stdout=stream,stderr=subprocess.STDOUT)
     if proc.returncode == os.EX_TEMPFAIL:
@@ -131,6 +137,7 @@ def completed(root,reg,h,split):
         for arm in arms:
             key = case+"-"+arm
             job,_ = assignment(root,reg,h,case,arm,arms)
+            require(key in h["finished"], "incomplete assignment")
             require(receipt(root,reg,job)==h["finished"][key], "altered result")
             result.append(root/"jobs"/job["name"]/job["name"])
     return result
@@ -164,14 +171,16 @@ def dispatch(root,reg,h,split):
     require(not (root/"analysis-lock.json").exists(), "sealed")
     study.draw(root,reg,h,study.controller(),split)
     hosts = []
-    for host in fleet["nodes"]:
+    def discover(host):
         try:
             node = check_node(host)
             require(node["pin"]==reg["pin"]["revision"], "worker version mismatch")
             dump(root/("node-"+host+".json"),node)
-            hosts.extend((host,s) for s in node["ready"])
+            hosts.extend((host,s) for s in node["ready"] if (host,s) not in hosts)
         except Exception:
             (root/("offline-"+host+".log")).write_text(traceback.format_exc())
+    for host in fleet["nodes"]:
+        discover(host)
     require(hosts,"no idle slots")
     if not f.guard(root,reg["epoch"],0):
         return os.EX_TEMPFAIL
@@ -179,9 +188,15 @@ def dispatch(root,reg,h,split):
     futures = {}
     paused = False
     throttled = h.get("throttled",False)
-    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+    expanded = False
+    with ThreadPoolExecutor(max_workers=fleet["ramp"][-1]) as pool:
         while True:
             cap = 1 if throttled else f.ramp(fleet,len(h["finished"]))
+            if cap == fleet["ramp"][-1] and not expanded:
+                expanded = True
+                for host in fleet["exclusive_jobs"]:
+                    if all(hn != host for hn,_ in hosts):
+                        discover(host)
             if not paused:
                 observed = json.loads((root/"admission.jsonl").read_text().splitlines()[-1])["snapshot"]
                 for case,arms,arm,placement in vacancies(reg,h,split,active,hosts):
@@ -218,7 +233,7 @@ def dispatch(root,reg,h,split):
                             if f.guard(root,reg["epoch"],total):
                                 info.update(phase="work",reserved=total)
                                 dump(history,h)
-                                futures[pool.submit(invoke,root,reg,job,"work")] = job
+                                futures[pool.submit(invoke,root,reg,job,"work",total)] = job
                                 continue
                             paused=True
                     else:
