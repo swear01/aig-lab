@@ -55,6 +55,13 @@ def delegate(out, cfg, folder, args, event):
     keys = ["task" if i == 1 else f"task{i}" for i in range(1, len(args) + 1)]
     if set(args) != set(keys) or not all(isinstance(t, str) and t.strip() for t in args.values()):
         raise ValueError("expected consecutive nonempty tasks")
+    if cfg.get("role") and (out.parent/"batch.json").exists():
+        batch = read(out.parent/"batch.json")
+        if "fleet" in batch:
+            from harness import codex_quota
+            if not codex_quota.record(folder,batch):
+                event["status"]="busy"
+                return {"error":"Helper admission unavailable."}
     with ExitStack() as slots:
         reserved = []
         for i in range(cfg["children"]):
