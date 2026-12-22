@@ -340,6 +340,49 @@ class BrokerTests(unittest.TestCase):
         self.until(lambda: "heavy" in (self.lease("a"), self.lease("b")), 100)
         self.assertEqual(sorted(self.broker.job(job)["state"] for job in (1, 2)), ["resource_killed", "running"])
 
+    def test_new_arrivals_do_not_postpone_stall_relief(self):
+        self.open("a", "b")
+        for task in "ab":
+            self.broker.submit(task, "1", ["100"])
+        self.step(times=2)
+        for task in "ab":
+            self.fake.boxes[task]["usage"] = 250
+        self.until(lambda: {self.lease("a"), self.lease("b")} == {"wait_heavy"})
+        for number in range(60):
+            self.broker.model("a", bool(number % 2))
+            self.store_touch("b")
+            self.step()
+        self.assertIn("resource_killed", [self.broker.job(job)["state"] for job in (1, 2)])
+
+    def store_touch(self, task):
+        """Stand in for a task that keeps joining the queue."""
+        self.stores[-1].set("tasks", task, since=self.clock.now)
+
+    def test_failed_cleanup_is_repeated(self):
+        self.open("a", "b")
+        forget, remove = self.fake.forget, self.fake.remove
+
+        def fail(*_):
+            raise BackendError("busy")
+        self.fake.forget, self.fake.remove = fail, fail
+        job = self.broker.submit("a", "1", ["0.1"])
+        self.until(lambda: self.ended(job))
+        seen = []
+        self.fake.forget = lambda task, job: (seen.append(job), forget(task, job))
+        self.step(times=2)
+        self.assertEqual(seen, [job])
+        self.fake.boxes["b"]["paused"] = True
+        self.broker._lost("b", "test")
+        self.step()
+        self.assertIn("b", self.fake.boxes)
+        self.fake.remove = remove
+        self.step()
+        self.assertNotIn("b", self.fake.boxes)
+
+    def test_idle_container_is_charged_for_what_it_holds(self):
+        self.open("a")
+        self.assertEqual(self.broker.task("a")["memory_mib"], 1)
+
     def test_cancel_in_every_state(self):
         self.open("a", "b")
         self.broker.submit("a", "1", ["100"], cpus=2)
@@ -531,8 +574,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_stall_gives_up_work_whose_ram_can_be_freed(self):
         never_ran = [Lease("l", "wait_light", 900), Lease("q", "wait_heavy", 800, mem=500)]
-        self.assertEqual(policy.stalled([*never_ran, Lease("p", "wait_heavy", 100, 10, 500)], 100, 5), "p")
-        self.assertEqual(policy.stalled(never_ran, 100, 5), "l")
+        self.assertEqual(policy.stalled([*never_ran, Lease("p", "wait_heavy", 100, 10, 500)]), "p")
+        self.assertEqual(policy.stalled(never_ran), "l")
+        self.assertIsNone(policy.stalled([*never_ran, Lease("r", "light")]))
 
     def test_free_slot_needs_no_preemption(self):
         leases = [Lease("r", "heavy", 0, 0, 100, 0), Lease("w", "wait_heavy", mem=100, since=50)]

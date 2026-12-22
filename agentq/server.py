@@ -42,8 +42,8 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def handle_one(self):
-        url = urlsplit(self.path)
         try:
+            url = urlsplit(self.path)
             length = int(self.headers.get("Content-Length") or 0)
             if not 0 <= length <= LIMIT:
                 self.close_connection = True
@@ -64,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(404, "no such endpoint")
         except Refused as error:
             self.reply(error.status, {"error": str(error)})
-        except ValueError:
+        except (ValueError, OverflowError):
             self.close_connection = True  # The body may still be unread.
             self.reply(400, {"error": "malformed request"})
         except (BrokenPipeError, ConnectionResetError):
