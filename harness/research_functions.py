@@ -121,7 +121,8 @@ r=x[i]?r+1:0; if(r>z) z=r; end end"""
     elif family == "conditional_swap":
         text, py, rtl, size = "Sort the two words, smaller in low bits", f"min(a,b)|(max(a,b)<<{w})", "(a>b)?{a,b}:{b,a}", n
     else:
-        raise ValueError("unknown generator family")
+        from harness import stream_functions
+        return stream_functions.describe(family, w)
     source = "def f(x):\n    " + setup.replace("\n", "\n    ") + "\n    return " + py + "\n"
     spec = f"{text}. {pair} Unsigned {n}-bit input x, {size}-bit output. Bit 0 is least significant."
     module = f"module top(input [{n-1}:0] x, output [{size-1}:0] y); {wires} {extra} assign y={rtl}; endmodule"
