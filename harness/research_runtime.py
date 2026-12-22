@@ -55,7 +55,7 @@ def check_inner(out, batch):
     if reg["split"] == "diagnostic":
         from harness.diagnosis import PLAN
         plan = read(PLAN)
-        if reg["line"] != plan["line"]:
+        if reg["line"] != plan["line"] or reg.get("plan_digest") != digest(plan):
             raise ValueError("unexpected diagnostic")
         cfg["subscription_stop_percent"] = plan["behavior"]["subscription_stop_percent"]
     if (batch["role"] != "inner" or batch["source"] != fingerprint(CONFIG / "batch.json", cfg)

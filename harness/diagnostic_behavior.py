@@ -50,7 +50,7 @@ def context(root, old, reg):
 
 
 def config(reg, root, cfg, index, snap):
-    spec = dict(snapshot=snap, fixed=digest(reg), base=reg["base"], policy=reg["policy"],
+    spec = dict(snapshot=snap, fixed=digest(reg), plan_digest=digest(reg["plan"]), base=reg["base"], policy=reg["policy"],
                 system=read(r.CONFIG / "plan.json")["system"], split="diagnostic", repeat=index,
                 store=str(root / "store"), line=reg["plan"]["line"])
     return dict(cfg, research=spec, role="inner")
@@ -112,16 +112,22 @@ def init(root, old, reg, profile, part, cfg, pin):
 
 
 def projection(root, completed, total):
-    reports = [read(root / row["name"] / "usage.json")[0] for row in completed]
-    quota = [json.loads(line) for row in completed
-             for line in (root / row["name"] / "codex-quota.jsonl").read_text().splitlines()]
+    reports, quota = [], []
+    for row in completed:
+        path = root / row["name"]
+        report, = read(path / "usage.json")
+        reports.append(report)
+        entries = (path / "codex-quota.jsonl").read_text().splitlines()
+        require(entries, "missing quota evidence")
+        quota.extend(map(json.loads, entries))
     usage = {}
     for key in ("primary", "secondary"):
         if key in quota[-1]:
             first = quota[0].get(key, {})
             last = quota[-1][key]
             points = None
-            if last.get("resetsAt") and last["resetsAt"] == first.get("resetsAt"):
+            if (last.get("resetsAt") and last["resetsAt"] == first.get("resetsAt")
+                    and last["usedPercent"] >= first["usedPercent"]):
                 points = last["usedPercent"] - first["usedPercent"]
             usage[key] = dict(current=last["usedPercent"], observed=points,
                               projected=last["usedPercent"]+points*(total/len(reports)-1)
@@ -129,6 +135,12 @@ def projection(root, completed, total):
     return dict(n=len(reports), subscription=usage, **{
         k: sum(x[k] for x in reports)*total/len(reports) if all(x.get(k) is not None for x in reports)
         else None for k in ("seconds", "total", "reasoning")})
+
+
+def cost_review(h, reviewed, report):
+    expected = sha(report)
+    require((reviewed or h.get("cost_review")) == expected, "cost review required")
+    h["cost_review"] = expected
 
 
 def execute(root, old, args):
@@ -162,10 +174,10 @@ def execute(root, old, args):
             report = root / "projection.json"
             if not report.exists():
                 dump(report, estimate)
-                return
-            require(read(report) == estimate and (args.reviewed or h.get("cost_review")) == sha(report),
-                    "cost review required")
-            h["cost_review"] = args.reviewed
+                return os.EX_TEMPFAIL
+            require(read(report) == estimate, "changed projection")
+            cost_review(h, args.reviewed, report)
+            dump(state, h)
         arm, cue = reg["order"][i]
         snap = h["snapshots"][arm+"-"+cue]
         require(snap == snapshot(root, old, reg, arm, cue), "condition drift")

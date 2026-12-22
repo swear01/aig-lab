@@ -43,6 +43,7 @@ class Behavior(unittest.TestCase):
             reg = dict(plan=d.read(d.PLAN), policy=policy, base=base, source={"origin": dict(snapshot=parent)})
             snaps = [b.snapshot(root, old, reg, "origin", cue) for cue in ("neutral", "reminder")]
             self.assertNotEqual(*snaps)
+            self.assertEqual(snaps[0], b.snapshot(root, old, reg, "origin", "neutral"))
             a,c = (d.trees.verify(root/"store", name, base, policy)["files"] for name in snaps)
             diff, = [(x,y) for x,y in zip(a,c) if x != y]
             self.assertEqual(diff[0]["path"], "NOTE.txt")
@@ -61,3 +62,16 @@ class Behavior(unittest.TestCase):
             self.assertEqual(projection["subscription"]["primary"]["projected"], 35)
             self.assertEqual(projection["seconds"],240)
             self.assertIsNone(projection["reasoning"])
+
+            report = root / "projection.json"
+            d.dump(report, projection)
+            h = {}
+            with self.assertRaises(ValueError):
+                b.cost_review(h, None, report)
+            b.cost_review(h, d.sha(report), report)
+            for _ in range(2):
+                b.cost_review(h, None, report)
+                self.assertEqual(h["cost_review"], d.sha(report))
+            (root/"codex-quota.jsonl").write_text("")
+            with self.assertRaisesRegex(ValueError, "missing quota"):
+                b.projection(root, [dict(name=".")], 4)
