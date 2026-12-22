@@ -27,6 +27,8 @@ class Broker:
         self.cfg, self.store, self.root, self.clock, self.probe = cfg, store, root, clock, probe
         self.changed = threading.Condition()
         self.errors, self.failed = {}, set()  # Consecutive ticks with an error, and errors in this tick.
+        self.stuck = None  # Since when work waits while nothing runs.
+        self.leftover = set()  # Closed tasks whose container could not be removed yet.
         self.capacity = config.heavy_room(cfg)
         self.memory = dict(available=0.0, psi=None, disk=0.0)  # Closed until the first probe.
         self.instance = store.meta("instance", uuid.uuid4().hex[:8])
@@ -184,6 +186,8 @@ class Broker:
     def tick(self):
         self.memory = self.probe(self.root)
         self.failed.clear()
+        for task in list(self.leftover):
+            self._discard(task)
         for row in self.store.all("SELECT * FROM tasks WHERE state IN ('creating', 'closing')"):
             self._guard(row["id"], self._lifecycle)
         for row in self._rows():
@@ -199,6 +203,7 @@ class Broker:
         row, now = self._open(task), self.clock()
         if row["state"] == "creating":
             self.backend.create(task, row["image"], self.cfg["memory"]["task_reserve_mib"])
+            self._sample(task)
             self.store.run("UPDATE tasks SET state='open' WHERE id=? AND state='creating'", task)
             return
         try:
@@ -267,7 +272,14 @@ class Broker:
                 self._end(job, "done", None, **values)
             else:
                 self._end(job, "unknown", "the process vanished without an exit code", **values)
+        self._sweep(task)
+
+    def _sweep(self, task):
+        """Free the results of ended jobs. An empty run marks them as swept, so a failed attempt is repeated."""
+        for job in self.store.all("SELECT id FROM jobs WHERE task=? AND ended IS NOT NULL AND started IS NOT NULL "
+                                  "AND run IS NOT ''", task):
             self.backend.forget(task, job["id"])
+            self.store.set("jobs", job["id"], run="")
 
     def _cancel(self, task):
         jobs = [job for job in self._jobs(task, *LIVE) if job["cancel"]]
@@ -283,7 +295,7 @@ class Broker:
                         lambda: all(self.backend.poll(task, job["id"], job["run"])[0] != "running" for job in jobs))
             for job in jobs:
                 self._end(job, "cancelled", "cancelled")
-                self.backend.forget(task, job["id"])
+            self._sweep(task)
 
     def _thaw(self, task):
         """A frozen container accepts no command. _apply restores the state that the lease calls for."""
@@ -309,8 +321,10 @@ class Broker:
         if self.memory["available"] < self.cfg["memory"]["kill_available_mib"]:
             heavy = [lease for lease in leases if lease.state == "heavy" or lease.state == "wait_heavy" and lease.base]
             victim = max(heavy, key=lambda lease: lease.since).task if heavy else None
-        if victim is None and not self._pressed():
-            victim, why = policy.stalled(leases, now, self.cfg["memory"]["stall_seconds"]), "paused work filled the RAM budget"
+        stalled = None if self._pressed() else policy.stalled(leases)
+        self.stuck = (self.stuck or now) if stalled else None
+        if victim is None and stalled and now - self.stuck >= self.cfg["memory"]["stall_seconds"]:
+            victim, why, self.stuck = stalled, "paused work filled the RAM budget", None
         if victim:
             log.warning("stopping work of %s: %s", victim, why)
             self._guard(victim, lambda task: self._sacrifice(task, why))
@@ -323,6 +337,7 @@ class Broker:
             for job in self._jobs(task, *LIVE):
                 self._end(job, "resource_killed", why)
             self._move(self._open(task), "idle", outcome="resource_killed")
+        self._sweep(task)
 
     def _schedule(self):
         lanes, now = self.cfg["lanes"], self.clock()
@@ -386,14 +401,19 @@ class Broker:
     def _lost(self, task, why):
         log.error("%s: %s", task, why)
         self.errors.pop(task, None)
-        try:
-            self.backend.remove(task)
-        except BackendError as error:
-            log.error("%s: container was not removed: %s", task, error)
+        self._discard(task)
         now = self.clock()
         with self.store.lock:
             self._advance(self._open(task), now)
             self._close(task, "infrastructure", why, "unknown", now)
+
+    def _discard(self, task):
+        try:
+            self.backend.remove(task)
+            self.leftover.discard(task)
+        except BackendError as error:
+            self.leftover.add(task)
+            log.error("%s: container was not removed: %s", task, error)
 
     def _close(self, task, state, reason, outcome, now):
         for job in self._jobs(task, *LIVE):

@@ -56,6 +56,8 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     scenario, client = json.loads(args.scenario.read_text()), Client(args.socket)
+    if any(step["procs"] < 1 for steps in scenario["tasks"] for step in steps):
+        parser.error("every step needs at least one process")
     start = time.monotonic()
     with ThreadPoolExecutor(args.agents) as pool:
         runs = list(pool.map(lambda item: play(client, scenario["image"], f"{args.prefix}-{item[0]}", item[1]),

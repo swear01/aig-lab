@@ -189,6 +189,12 @@ class DockerTests(unittest.TestCase):
                 data += part
         self.assertEqual(data.count(b"HTTP/1.1 "), 1)
         self.assertIn(b" 400 ", data)
+        self.open("a")
+        for method, path, body in (("GET", f"/jobs/{10 ** 30}", {}),
+                                   ("POST", "/tasks/a/jobs", dict(key="1", argv=["true"], wait=10 ** 400))):
+            with self.subTest(path), self.assertRaises(Rejected) as error:
+                self.client.call(method, path, **body)
+            self.assertEqual(error.exception.status, 400)
 
     def test_image_environment_and_short_client_timeout(self):
         self.open("a")
