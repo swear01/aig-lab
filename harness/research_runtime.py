@@ -52,11 +52,17 @@ def check_inner(out, batch):
 
     reg = batch["research"]
     cfg, _ = load_config(CONFIG / "batch.json", research_order=batch["order"])
+    if reg["split"] == "diagnostic":
+        from harness.diagnosis import PLAN
+        plan = read(PLAN)
+        if reg["line"] != plan["line"]:
+            raise ValueError("unexpected diagnostic")
+        cfg["subscription_stop_percent"] = plan["behavior"]["subscription_stop_percent"]
     if (batch["role"] != "inner" or batch["source"] != fingerprint(CONFIG / "batch.json", cfg)
             or any(cfg[k] != batch[k] for k in cfg.keys() - {"machines"})
             or reg["system"] != read(CONFIG / "plan.json")["system"]
             or reg["base"] != batch["image"]["config_digest"]
-            or reg["split"] not in ("development", "heldout")):
+            or reg["split"] not in ("development", "heldout", "diagnostic")):
         raise ValueError("research condition changed")
     research_snapshot.verify(Path(reg["store"]), reg["snapshot"], reg["base"], reg["policy"])
     for label in read(out / "progress.json")["done"]:
