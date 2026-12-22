@@ -8,7 +8,8 @@ import secrets
 import random
 from statistics import mean, stdev
 
-from harness.diagnosis import digest, dump, load, pin, read, require, sha
+from harness import diagnostic_cpu as runner
+from harness.diagnosis import blocks, digest, dump, load, pin, read, require, sha
 
 
 def seal(path, value):
@@ -23,11 +24,21 @@ def estimate(values):
                 se=stdev(values)/sqrt(len(values)) if len(values)>1 else None)
 
 
-def cpu_panel(root, plan, extra):
+def cpu_panel(root, reg, extra):
+    plan = reg["plan"]
     folder = root / ("speed" if extra else "cpu")
     batch = read(folder / "batch.json")
     source = read(folder / "summary.json")
     cpu = plan["cpu"]
+    frozen = root/"pool/frozen.json"
+    require(batch["registration"] == digest(reg) and batch["config"] == cpu
+            and batch["pool"] == sha(frozen) and batch["host"] == cpu["host"]
+            and batch["meter"] == read(runner.METER)
+            and batch["schedule"] == runner.schedule(read(frozen), plan, extra)
+            and batch["supplement"] == (sha(root/"approved/decision.json") if extra else None)
+            and read(folder/"ready.json")["batch.json"] == sha(folder/"batch.json"),
+            "changed CPU registration")
+    pairs = {j["graph"]:pair for pair,lane in zip(cpu["slots"],batch["schedule"],strict=True) for j in lane}
     keys = {(job["graph"],job["solver"],job["seed"]):job
             for lane in batch["schedule"] for job in lane}
     long, branches = {}, {}
@@ -37,8 +48,12 @@ def cpu_panel(root, plan, extra):
         kind = row["kind"]
         seed = j["seed"]
         key = (j["graph"],j["solver"],seed)
+        require(kind in ("long","restart") and j["graph"] in pairs and row["cpu"] > 0,
+                "unknown run or invalid clock")
+        pair = pairs[j["graph"]]
         record = read(folder / ("-".join(map(str,(*key,kind)))) / "run.json")
         raw = record["raw"]
+        require(record["cpuset"] == str(pair[0]) and record["sibling"] == pair[1], "different cores")
         require(record["job"] == j and record["batch_sha256"] == digest(batch)
                 and row["cpu"] == raw["seconds"] and row["candidates"] == raw["candidates"]
                 and row["trace"] == [[e["seconds"],e["ands"]] for e in record["improvements"]],
@@ -50,10 +65,14 @@ def cpu_panel(root, plan, extra):
         row.update(sibling_busy=record["busy"][str(record["sibling"])], slot=record["cpuset"])
         if kind == "long":
             require(key not in long and keys[key] == j, "unpaired seed")
+            status, entry = runner.branch_status(record["improvements"], cpu, batch["meter"])
+            require(row["branch"] == ("not_applicable" if extra else status)
+                    and row["entry_seconds"] == entry, "changed branch")
             long[key] = row
         else:
             k = key[:2]+(seed-cpu["restart"]["seed_offset"],)
-            require(not extra and kind=="restart" and k not in branches, "unexpected branch")
+            require(not extra and kind=="restart" and k not in branches and k in keys
+                    and j == dict(keys[k],seed=seed), "unexpected branch")
             branches[k] = row
     require(long.keys()==keys.keys() and set(branches)=={k for k,v in long.items()
             if v["branch"]=="restart"}, "incomplete CPU sample")
@@ -64,16 +83,22 @@ def best_at(start, trace, t):
     return min([start]+[n for sec,n in trace if sec<=t])
 
 
-def crossing(trace, threshold):
-    return next((t for t,n in trace if n<=threshold),None)
+def crossing(trace, threshold, deadline):
+    return next((t for t,n in trace if t<=deadline and n<=threshold),None)
 
 
 def cpu_report(root, reg, extra):
     p = reg["plan"]
-    long, branches, cost = cpu_panel(root,p,False)
+    long, branches, cost = cpu_panel(root,reg,False)
+    meter = read(runner.METER)
+    versions = {meter["parent"], meter["supplement"]}
     if extra:
-        add, _, extra_cost = cpu_panel(root,p,True)
-        parent = read(root/"speed/batch.json")["meter"]["parent"]
+        add, _, extra_cost = cpu_panel(root,reg,True)
+        parent = meter["parent"]
+        base, more = (read(root/name/"batch.json") for name in ("cpu","speed"))
+        require(all(base[k] == more[k] for k in ("commit","host","cpu_model","profile","core","header","guest"))
+                and not long.keys() & add.keys() and {x for g,x,s in add} == {meter["supplement"]},
+                "incompatible CPU panels")
         require({(g,s) for g,x,s in long if x==parent}=={(g,s) for g,x,s in add}
                 and all(long[g,parent,s]["slot"]==v["slot"] for (g,x,s),v in add.items()), "different cores")
         long.update(add)
@@ -85,10 +110,10 @@ def cpu_report(root, reg, extra):
         curve = row["trace"]
         metrics = {f"best_{t}":best_at(p["start_ands"],curve,t) for t in p["cpu"]["checkpoints"]}
         metrics.update(best=best_at(p["start_ands"],curve,p["cpu"]["seconds"]),
-                       candidates_per_cpu=row["candidates"]/row["cpu"] if row["candidates"] is not None else None,
+                       candidates_per_cpu=row["candidates"]/row["cpu"] if solver in versions and row["candidates"] is not None else None,
                        sibling_busy=row["sibling_busy"])
         for k in ("target","secondary"):
-            sec = crossing(curve,p[k])
+            sec = crossing(curve,p[k],p["cpu"]["seconds"])
             metrics[k] = int(sec is not None)
             metrics[k+"_time"] = sec
         cells[graph,solver].append(metrics)
@@ -107,15 +132,20 @@ def cpu_report(root, reg, extra):
     for group in ["all", *p["source_areas"]]:
         graphs = sorted({g for (g,x,_),row in long.items() if group=="all" or row["job"]["arm"]==group})
         solvers = list(dict.fromkeys(x for g,x in means))
+        require(len(graphs)==p["graphs_per_source"]*(len(p["source_areas"]) if group=="all" else 1)
+                and all((g,x) in means for g in graphs for x in solvers), "missing graph cell")
         arms = {}
         contrasts = {}
         for i,x in enumerate(solvers):
             arms[x]={k:estimate([means[g,x][k] for g in graphs if means[g,x][k] is not None])
                      for k in means[graphs[0],x]}
+            for k in ("target","secondary"):
+                arms[x][k+"_time"]["reached_per_graph"] = [sum(r[k] for r in cells[g,x]) for g in graphs]
             for y in solvers[:i]:
                 contrasts[x+" minus "+y]={k:estimate([means[g,x][k]-means[g,y][k] for g in graphs
                     if None not in (means[g,x][k],means[g,y][k])])
-                    for k in ("target","secondary","best","candidates_per_cpu")}
+                    for k in ("target","secondary","best","candidates_per_cpu")
+                    if k!="candidates_per_cpu" or {x,y}==versions}
         result[group]=dict(arms=arms,contrasts=contrasts)
     return dict(groups=result,cost=dict(cost),restart_pairs=tails,
                 branches=dict(Counter(x["branch"] for x in long.values())),
@@ -123,6 +153,7 @@ def cpu_report(root, reg, extra):
 
 
 def sessions(root, reg):
+    require(list(map(tuple,reg["order"])) == blocks(reg["plan"], reg["seed"]), "invalid complete blocks")
     h = read(root / "behavior.json")
     require(len(h["completed"])==len(reg["order"]) and h["fixed"]==digest(reg)
             and h["cost_review"] == sha(root/"projection.json"), "unverified behavior batch")
@@ -139,20 +170,28 @@ def sessions(root, reg):
 def blind(root, reg):
     import re
     out = root/"blind"
-    out.mkdir(mode=0o700)
-    key = {}
+    out.mkdir(mode=0o700,exist_ok=True)
     cfg = reg["plan"]["behavior"]
     tasks=list(sessions(root,reg))
-    random.SystemRandom().shuffle(tasks)
-    for index, _, folder, rec in tasks:
-        tag = secrets.token_hex()
-        key[tag] = index
+    keyfile = root/"blind-key.json"
+    if not keyfile.exists():
+        require(not any(out.iterdir()), "missing code table")
+        order = list(range(len(tasks)))
+        random.SystemRandom().shuffle(order)
+        seal(keyfile, {secrets.token_hex():i for i in order})
+    key = read(keyfile)
+    require(sorted(key.values()) == list(range(len(tasks))) and all(re.fullmatch("[a-f0-9]+",k) for k in key),
+            "invalid code table")
+    for tag, index in key.items():
+        _, _, folder, rec = tasks[index]
         evidence = []
         best = None
         last = rec["start"]
         for call in sorted(rec["calls"],key=lambda x:x["end"]):
             elapsed = call["end"]-rec["start"]
             stalled = call["start"]-last >= cfg["stall_seconds"]
+            if call["status"]=="passed":
+                require("ands" in call.get("verdict",{}), "missing verified area")
             if call["status"]=="passed" and (best is None or call["verdict"]["ands"]<best):
                 best = call["verdict"]["ands"]
                 last = call["end"]
@@ -165,15 +204,14 @@ def blind(root, reg):
                 code=code.replace(text,"[masked]")
             code=re.sub(r"(?i)\b(environment|pearl|aigwords|aigtools|aigsearch|aigblocks)\b", "module", code)
             evidence.append(dict(t=elapsed, stalled=stalled, executed=call["status"]=="executed", code=code))
-        dump(out/(tag+".json"),evidence)
-    dump(root/"blind-key.json",key)
-    dump(root/"blind-digest.json",{k:sha(out/(k+".json")) for k in key})
+        seal(out/(tag+".json"),evidence)
+    seal(root/"blind-digest.json",dict(key=digest(key), files={k:sha(out/(k+".json")) for k in key}))
 
 
 def effects(rows, fields):
     output={}
     for field in fields:
-        out = defaultdict(list)
+        out = {k:[] for k in ("environment","reminder","interaction","reminder_origin","reminder_current")}
         for block in rows:
             a,b,c,d=[block[k][field] for k in ("origin-neutral","origin-reminder","current-neutral","current-reminder")]
             if None in (a,b,c,d):
@@ -183,7 +221,7 @@ def effects(rows, fields):
             out["interaction"].append((d-c)-(b-a))
             out["reminder_origin"].append(b-a)
             out["reminder_current"].append(d-c)
-        output[field]={k:dict(estimate(v),positive=sum(x>0 for x in v),negative=sum(x<0 for x in v))
+        output[field]={k:dict(estimate(v),dropped=len(rows)-len(v),positive=sum(x>0 for x in v),negative=sum(x<0 for x in v))
                        for k,v in out.items()}
     return output
 
@@ -203,7 +241,8 @@ def validate_tags(entries, labels):
 
 def behavior_report(root,reg):
     key = read(root/"blind-key.json")
-    audit = read(root/"blind-digest.json")
+    blind(root,reg)
+    audit = read(root/"blind-digest.json")["files"]
     tags = read(root/"annotations.json")
     require(tags.keys()==key.keys()==audit.keys() and set(key.values())==set(range(len(reg["order"])))
             and len(key)==len(reg["order"]), "missing labels")
