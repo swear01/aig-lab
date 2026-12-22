@@ -95,7 +95,7 @@ class Fleet:
         self.cfg, self.socket, self.out, self.prefix, self.total = cfg, socket, out, prefix, total
         self.client = Client(socket, patience=60)
         self.lock, self.stop = threading.Lock(), threading.Event()
-        self.next, self.reason, self.limits, self.procs, self.rows = 0, None, {}, set(), []
+        self.fatal, self.next, self.reason, self.limits, self.procs, self.rows = False, 0, None, {}, set(), []
 
     def halt(self, reason, kill=False):
         """Open no new task. Running ones finish, unless they could cost money."""
@@ -103,6 +103,7 @@ class Fleet:
             self.reason = self.reason or reason
             self.stop.set()
             if kill:
+                self.fatal = True
                 for proc in self.procs:
                     proc.kill()
 
@@ -135,11 +136,16 @@ class Fleet:
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
             with self.lock:
                 self.procs.add(proc)
+                if self.fatal:  # The run was stopped while this client was starting.
+                    proc.kill()
             timer = threading.Timer(self.cfg["task_seconds"], lambda: (late.set(), proc.kill()))
             timer.start()
             try:
-                proc.stdin.write(spec["prompt"])
-                proc.stdin.close()
+                try:
+                    proc.stdin.write(spec["prompt"])
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass  # The exit code tells why the client ended.
                 for line in proc.stdout:
                     log.write(line)
                     try:
