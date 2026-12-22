@@ -35,7 +35,7 @@ def instrument(text):
 
 def fixture(rng, n, m, k):
     gates = []
-    # A chain keeps every gate live. Distinct positive primary inputs occur in the first gate.
+    # Keep each gate reachable while mixing in earlier signals.
     for i in range(k):
         rhs = rng.randrange(1, n+i) * 2 + rng.randrange(2)
         gates.append(f"{2*(n+i+1)} {2*(n+i)+rng.randrange(2)} {rhs}")
@@ -43,13 +43,17 @@ def fixture(rng, n, m, k):
                       *[str(2*(n+k-i)) for i in range(m)], *gates])+"\n"
 
 
+def profiles(speed):
+    rng = random.Random(speed["profile_seed"])
+    return {f"profile{i}.aag": fixture(rng, *args) for i, args in enumerate(speed["profile"])}
+
+
 def prepare(root, folder, reg, cfg, pin, profile, speed):
     folder.mkdir()
     dev = folder / "development"
     dev.mkdir()
-    rng = random.Random(speed["profile_seed"])
-    for i, args in enumerate(speed["profile"]):
-        (dev/f"profile{i}.aag").write_text(fixture(rng, *args))
+    for name, text in profiles(speed).items():
+        (dev / name).write_text(text)
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         source = Path(tmp) / "source"
         source.mkdir()
@@ -96,7 +100,17 @@ def command(root, action):
             and batch["research"]["fixed"] == digest(reg) and batch["billing"]["astra"]["effective"] == "subscription"
             and read(folder / "checks.json")["batch"] == sha(folder / "batch.json")
             and batch["subscription_stop_percent"] == b["subscription_stop_percent"], "changed rewrite")
+    research = batch["research"]
+    trees.verify(folder / "store", research["snapshot"], reg["base"], reg["policy"])
+    files = folder / "store" / research["snapshot"] / "files"
+    require(sha(files / HEADER.name) == sha(HEADER)
+            and (files / "pearl.cpp").read_text() == instrument((root / "bundle/environment/pearl.cpp").read_text())
+            and research["development_sha256"] == trees.content_hash(folder / "development", reg["policy"])
+            and {p.name:p.read_text() for p in (folder / "development").iterdir()} == profiles(speed),
+            "changed rewrite inputs")
     out = folder / "run"
+    if action == "audit":
+        return archive(folder, batch, r.outer.audit(out, batch))
     require(not out.exists(), "spent rewrite")
     if not r.codex_quota.record(folder,batch):
         return os.EX_TEMPFAIL
@@ -105,13 +119,27 @@ def command(root, action):
         row = r.outer.execute(out, batch, folder/"development", folder/"candidate")
     finally:
         r.codex_quota.record(folder,batch)
-    dump(folder / "audit.json",dict(evidence=sha(out/"run.json"),row=row,cost=r.cost(folder,batch,[row])))
+    archive(folder, batch, row)
+
+
+def archive(folder, batch, row):
+    record = dict(evidence=sha(folder / "run/run.json"), row=row, cost=r.cost(folder, batch, [row]))
+    path = folder / "audit.json"
+    if path.exists():
+        require(read(path) == record, "changed rewrite evidence")
+    else:
+        dump(path, record)
+    candidate = folder / "candidate"
+    require(row["candidate_sha256"] and
+            row["candidate_sha256"] == trees.content_hash(candidate, batch["research"]["policy"])
+            and {p.name for p in candidate.iterdir()} == {HEADER.name, "pearl.cpp"}
+            and sha(candidate / HEADER.name) == sha(HEADER), "inadmissible rewrite delivery")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root",type=Path,required=True)
-    parser.add_argument("action",choices=["prepare","run"])
+    parser.add_argument("action",choices=["prepare","run","audit"])
     args = parser.parse_args()
     os.umask(0o077)
     with slots.batch_lock(args.root,"rewrite"):

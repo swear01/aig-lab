@@ -1,13 +1,21 @@
 #pragma once
 
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <string>
 
 namespace meter {
-inline int fixed = std::getenv("AIG_TRACE_STEPS") ? std::atoi(std::getenv("AIG_TRACE_STEPS")) : 0;
+inline int fixed = [] {
+    const char* text = std::getenv("AIG_TRACE_STEPS");
+    if (!text) return 0;
+    char* end = nullptr;
+    long value = std::strtol(text, &end, 10);
+    if (*end || value <= 0 || value > INT_MAX) std::abort();
+    return int(value);
+}();
 inline unsigned long long candidates = 0;
 inline double cpu() { return double(std::clock()) / CLOCKS_PER_SEC; }
 

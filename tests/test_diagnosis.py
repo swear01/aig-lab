@@ -81,14 +81,14 @@ class Speed(unittest.TestCase):
     def test_independent_profiles(self):
         from harness import diagnostic_speed as speed
         from bench.verify import _parse, _order
-        import random
         cfg = d.read(speed.SPEED)
-        for n, m, k in cfg["profile"]:
-            text = speed.fixture(random.Random(cfg["profile_seed"]), n, m, k)
+        profiles = speed.profiles(cfg)
+        self.assertEqual(profiles, speed.profiles(cfg))
+        for (n,m,k),text in zip(cfg["profile"], profiles.values(), strict=True):
             graph = _parse(text.encode())
             self.assertEqual(len(_order(*graph)[0]), k)
             self.assertEqual(len(graph[1]), m)
-            self.assertEqual(text, speed.fixture(random.Random(cfg["profile_seed"]), n, m, k))
+            self.assertEqual(len(graph[0]), n)
 
     def test_hooks_require_unique_anchor(self):
         from harness.diagnostic_speed import change
