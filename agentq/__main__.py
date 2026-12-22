@@ -10,7 +10,7 @@ import threading
 
 from . import config
 from .broker import Broker
-from .docker import Docker
+from .docker import BackendError, Docker
 from .server import Server
 from .store import Store
 
@@ -25,6 +25,8 @@ def main():
     cfg = config.load(args.config)
     os.umask(0o077)
     args.state.mkdir(parents=True, exist_ok=True)
+    if not args.socket.absolute().parent.is_dir():
+        parser.exit(1, "the socket directory does not exist\n")
     locks = [open(path, "w") for path in (args.state / "lock", f"{args.socket}.lock")]
     try:
         for lock in locks:
@@ -32,7 +34,10 @@ def main():
     except BlockingIOError:
         parser.exit(1, "another broker is using this state directory or socket\n")
     broker = Broker(cfg, Store(args.state / "state.db"), Docker, args.state)
-    broker.backend.check()
+    try:
+        broker.backend.check()
+    except BackendError as error:
+        parser.exit(1, f"{error}\n")
     broker.recover()
     stop = threading.Event()
     for number in (signal.SIGTERM, signal.SIGINT):

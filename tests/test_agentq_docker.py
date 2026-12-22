@@ -153,6 +153,32 @@ class DockerTests(unittest.TestCase):
             self.assertEqual(run.returncode, 1)
         self.assertTrue(self.client.call("GET", "/status")["admitting"])
 
+    def test_unusable_configuration_is_refused_at_start(self):
+        cfg = json.loads((self.root / "config.json").read_text())
+        for section, value in (("images", {"python": "agentq-no-such-image"}),
+                               ("container", cfg["container"] | {"cpuset": "99999"})):
+            path = self.root / "bad.json"
+            path.write_text(json.dumps(cfg | {section: value}))
+            run = subprocess.run([sys.executable, "-m", "agentq", "--config", path, "--state", self.root / "bad",
+                                  "--socket", self.root / "bad.sock"], cwd=ROOT, capture_output=True, text=True, timeout=20)
+            self.assertEqual((run.returncode, "Traceback" in run.stderr), (1, False), run.stderr)
+
+    def test_exit_code_survives_a_full_results_directory_and_a_lost_exec(self):
+        docker = Docker(CFG, "full")
+        self.addCleanup(docker.remove, "a")
+        docker.create("a", "python", 64)
+        docker.start("a", 1, ["sh", "-c", "head -c 9000000 /dev/zero; exit 7"], {})
+        self.until(lambda: docker.poll("a", 1, None) == ("done", 7))
+        self.assertEqual(docker.output("a", 1, 10), (b"\0" * 10, True))
+        self.assertEqual(docker.poll("a", 2, None), ("absent", None))
+
+    def test_leftover_container_is_replaced(self):
+        docker = Docker(CFG, "again")
+        self.addCleanup(docker.remove, "a")
+        docker.create("a", "python", 64)
+        docker.create("a", "python", 96)
+        self.assertEqual(docker.call("GET", f"/containers/{docker.name('a')}/json")["HostConfig"]["Memory"], 96 << 20)
+
     def test_malformed_length_closes_the_connection(self):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(10)
@@ -171,7 +197,8 @@ class DockerTests(unittest.TestCase):
 
     def test_orphaned_sleep_counts_as_work_until_it_ends(self):
         self.open("a")
-        self.client.run("a", "1", ["sh", "-c", "sleep 3 & exit 0"])
+        rename = "import ctypes,time;ctypes.CDLL(None).prctl(15,b'\\xff)\\xfe');time.sleep(3)"
+        self.client.run("a", "1", ["sh", "-c", 'python3 -c "$0" & sleep 3 & exit 0', rename])
         time.sleep(0.5)
         self.assertEqual(self.state("a")["lease"], "light")
         self.until(lambda: self.state("a")["lease"] == "idle", 6)

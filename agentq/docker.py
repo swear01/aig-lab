@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import time
 from urllib.parse import quote
 
 API = "/v1.41"
@@ -14,13 +15,14 @@ MIB = 1 << 20
 # PID 1 outlives `kill -9 -1` and reaps orphans. Its short sleep is not counted as task work.
 IDLE = "while :; do sleep 2 & wait $!; done"
 # mkdir makes the start happen at most once, so recovery may issue it again.
-START = ('umask 077; mkdir "$0" 2>/dev/null || exit 97; echo $$ >"$0/pid"; "$@" >"$0/out" 2>&1 </dev/null; c=$?; '
-         'echo $c >"$0/tmp" && mv "$0/tmp" "$0/code"; exit $c')
+# The code file gets its space first, so output that fills the results directory cannot lose the exit code.
+START = ('umask 077; mkdir "$0" 2>/dev/null || exit 97; echo $$ >"$0/pid"; echo "    " >"$0/tmp"; "$@" >"$0/out" 2>&1 </dev/null; c=$?; '
+         'echo $c 1<>"$0/tmp" && mv "$0/tmp" "$0/code"; exit $c')
 # A second look covers the instant between mkdir and the pid file.
 PROBE = ('for i in 1 2; do if [ -f "$0/code" ]; then echo done $(cat "$0/code"); exit; '
          'elif [ -f "$0/pid" ] && kill -0 $(cat "$0/pid") 2>/dev/null; then echo running; exit; '
          'elif [ ! -d "$0" ]; then echo absent; exit; fi; sleep 0.2; done; echo lost')
-FETCH = 'wc -c <"$0/out" && head -c "$1" "$0/out"'
+FETCH = '[ -f "$0/out" ] || exit 0; wc -c <"$0/out" && head -c "$1" "$0/out"'
 KILL_JOB = ('for e in /proc/[0-9]*/environ; do p=${e#/proc/}; p=${p%/environ}; '
             '[ "$p" = $$ ] || { tr "\\0" "\\n" <"$e" | grep -qx "AGENTQ_JOB=$0" && kill -9 "$p"; } 2>/dev/null; '
             'done; true')
@@ -71,12 +73,17 @@ class Docker:
         info = self.call("GET", "/info")
         if info.get("CgroupVersion") != "2":
             raise BackendError("this adapter needs cgroup v2")
+        missing = _cpus(self.cfg["container"]["cpuset"]) - _cpus(Path("/sys/devices/system/cpu/online").read_text())
+        if missing:
+            raise BackendError(f"container.cpuset names CPUs that are not online: {sorted(missing)}")
+        for image in self.cfg["images"].values():
+            self.call("GET", f"/images/{image}/json")
 
     def name(self, task):
         return f"agentq-{self.instance}-{task}"
 
     def create(self, task, image, limit_mib):
-        """Create and start the container. Safe to repeat."""
+        """Create and start the container. Safe to repeat until the first job, because a leftover is replaced."""
         box = self.cfg["container"]
         uid, gid = box["user"].split(":")
         sizes = {**box["tmpfs_mib"], RESULTS: box["results_mib"]}
@@ -89,7 +96,8 @@ class Docker:
         body = dict(Image=self.cfg["images"][image], Entrypoint=["sh", "-c", IDLE], Cmd=[], User=box["user"],
                     WorkingDir=next(iter(box["tmpfs_mib"]), "/"), Labels={"agentq.instance": self.instance},
                     HostConfig=host)
-        self.call("POST", f"/containers/create?name={quote(self.name(task))}", body, ok=(201, 409))
+        self.remove(task)
+        self.call("POST", f"/containers/create?name={quote(self.name(task))}", body)
         self.call("POST", f"/containers/{self.name(task)}/start")
 
     def remove(self, task):
@@ -136,7 +144,11 @@ class Docker:
             except Gone:
                 pass
         words = self.shell(task, PROBE, f"{RESULTS}/{job}").decode().split()
-        return words[0], int(words[1]) if len(words) > 1 else None
+        if words in (["running"], ["lost"], ["absent"]):
+            return words[0], None
+        if len(words) == 2 and words[0] == "done" and words[1].isdigit():
+            return "done", int(words[1])
+        raise BackendError(f"unreadable state of job {job}: {words}")
 
     def output(self, task, job, limit):
         data = self.shell(task, FETCH, f"{RESULTS}/{job}", str(limit))
@@ -154,6 +166,13 @@ class Docker:
         run = self.call("POST", f"/containers/{self.name(task)}/exec",
                         dict(Cmd=["sh", "-c", script, *args], AttachStdout=True, AttachStderr=True))["Id"]
         data, out = self.call("POST", f"/exec/{run}/start", {"Detach": False, "Tty": False}, raw=True), b""
+        end = time.monotonic() + 5
+        while (state := self.call("GET", f"/exec/{run}/json"))["Running"] or state["ExitCode"] is None:
+            if time.monotonic() > end:
+                raise BackendError("a helper command did not end")
+            time.sleep(0.01)
+        if state["ExitCode"]:
+            raise BackendError(f"a helper command failed with exit code {state['ExitCode']}")
         while len(data) >= 8:
             size = int.from_bytes(data[4:8], "big")
             if data[0] == 1:
@@ -193,6 +212,12 @@ def _pairs(path):
     return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
 
 
+def _cpus(text):
+    """Parse a CPU list such as 0-3,8."""
+    ranges = (part.split("-") for part in text.strip().split(","))
+    return {cpu for ends in ranges for cpu in range(int(ends[0]), int(ends[-1]) + 1)}
+
+
 def _work(init, pids):
     """Count processes other than PID 1 and its one idle sleep."""
     count, idle = 0, False
@@ -204,11 +229,11 @@ def _work(init, pids):
         if pid == init:
             continue
         try:
-            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
             line = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             continue
-        if fields[0] == "Z":
+        if fields[0] == b"Z":
             continue
         if not idle and int(fields[1]) == init and line in (b"sleep\0002\0", loop):
             idle = True
