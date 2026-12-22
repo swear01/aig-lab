@@ -160,7 +160,7 @@ def check_image(root, batch, records, profile):
     return checks
 
 
-def freeze(args, cfg, work):
+def freeze(args, cfg, work, *, fleet_cache=None):
     """Build the batch record from the current code and inputs, staging cases under work."""
     if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--", "bench", "harness", "configs"],
                                text=True):
@@ -197,7 +197,21 @@ def freeze(args, cfg, work):
     batch["billing"] = {key: billing.choose(model) for key, model in cfg["models"].items()}
     batch["tool_manifest"] = read(args.manifest)
     docker = ["docker", "--config", str(work / ".docker"), "--host", run.docker_endpoint()]
-    batch["identity"] = identity.verify_image(docker, cfg["image"])
+    if fleet_cache is None:
+        batch["identity"] = identity.verify_image(docker, cfg["image"])
+    else:
+        # A local, private cache only for this study. Docker content IDs are immutable.
+        import fcntl
+        with (fleet_cache.parent/".image.lock").open("a") as cache_lock:
+            fcntl.flock(cache_lock, fcntl.LOCK_EX)
+            if not fleet_cache.exists():
+                dump(fleet_cache, identity.verify_image(docker, cfg["image"]))
+            proof = read(fleet_cache)
+        actual = run.image_id(docker, proof["daemon_id"])
+        if actual not in cfg["image"]["daemon_ids"] or actual != proof["daemon_id"] or any(
+                proof[k] != cfg["image"][k] for k in ("layers", "config_digest")):
+            raise ValueError("invalid study image receipt")
+        batch["identity"] = proof
     if not set(manifest_ids(batch["tool_manifest"])) <= set(cfg["image"]["daemon_ids"]):
         raise ValueError("tool manifest image mismatch")
     if getattr(args, "continue_from", None):

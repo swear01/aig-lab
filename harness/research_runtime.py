@@ -52,6 +52,13 @@ def check_inner(out, batch):
 
     reg = batch["research"]
     cfg, _ = load_config(CONFIG / "batch.json", research_order=batch["order"])
+    if "fleet" in batch:
+        from harness import fleet_policy
+        fleet = fleet_policy.settings()
+        if (batch["fleet"] != fleet or reg["line"] != fleet["line"]
+                or len(batch["cpusets"]) != 1 or batch["cpusets"][0] not in fleet["nodes"][batch["host"]]):
+            raise ValueError("invalid fleet placement")
+        cfg.update(cpusets=batch["cpusets"], subscription_stop_percent=fleet["quota"]["stop"])
     if reg["split"] == "diagnostic":
         from harness.diagnosis import PLAN
         plan = read(PLAN)

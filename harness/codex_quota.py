@@ -65,15 +65,21 @@ def _snapshot(response):
     return snapshot
 
 
-def record(root, batch):
+def record(root, batch, *, outstanding=None):
     """Append only quota counters and the gate decision. Unavailable usage never grants a run."""
     try:
         stop = batch["subscription_stop_percent"]
         if type(stop) is not int or not 0 < stop <= 100:
             raise ValueError("invalid quota threshold")
-        entry = _snapshot(_read(root, batch))
+        response = _read(root, batch)
+        entry = _snapshot(response)
         entry["allowed"] = entry["ordinaryUsageAllowed"] and all(
             entry[key]["usedPercent"] < stop for key in ("primary", "secondary") if key in entry)
+        if "fleet" in batch:
+            from harness.fleet_policy import capacity
+            entry["reserved"] = batch["fleet_minimum"] if outstanding is None else outstanding
+            entry["allowed"] &= (set(response["rateLimitsByLimitId"]) == {"codex"}
+                and capacity(entry, batch["fleet_epoch"], batch["fleet"]["quota"], entry["reserved"]))
         entry["subscription_stop_percent"] = stop
     except Exception as error:
         # CLI output, account details and exception text are never quota evidence.

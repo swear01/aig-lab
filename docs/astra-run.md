@@ -4,6 +4,15 @@
 
 適用於[研究提案](proposal.md#astra-自主研究)、[執行規格](protocol.md#astra-自主研究)及[環境邊界](environment.md#astra-自主研究)。僅使用合併後乾淨的固定 commit。現有 E 系列仍用原本的 CLI 和配置，不可拿既有 high 成績當起點。
 
+## 多機首輪
+
+只在核准的同一個私有根目錄及乾淨合併版本使用 `harness.fleet`。控制器在 Athena，以配置第一槽綁定系統 Python，設定 AIG_HOST_1。工作端有同一路徑的凍結 worktree。每個階段獨立執行，控制器不會另開下一輪。
+
+1. `register --input 先前已鎖定的研究根目錄` 只做一次。使用 `--root` 指定新的私有根目錄。確認其他主機未有未合併的暴露帳、各機個人訂閱身分及模板驗證紀錄。
+2. `prepare` 凍結當前開發抽樣。執行 `development` 後先查 history.json 和各主機稽核。額度暫停退出 75。未知狀態不發新任務。用 `recover --input 事故紀錄` 核對中斷的指派，記錄 key、reviewer、reason，僅在確認基礎設施已修復時標記 repaired。已用完的外圈機會不得重跑。
+3. `outer` 交付候選，`review --input 審核檔` 依原審核欄位及交付摘要決定是否納入。再用 `prepare` 生成評測，`heldout` 執行。評測資料禁止回流。
+4. `lock --input 已披露家族的JSON陣列檔` 後，`report` 重算兩次。只有同輪探索性結果，本次無最終保留成績。
+
 ## 先選研究設計
 
 **使用 `generate` 登錄自動題流。** [題流設定](../configs/research/stream.json) 繼承 [求解預算](../configs/research/batch.json) 與 [外圈設定](../configs/research/plan.json)，覆寫固定題單的分組與迭代。登錄後固定抽樣規則和輪數。每次凍結後由主機自動抽題，不需人工選題。
