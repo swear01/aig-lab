@@ -1,4 +1,4 @@
-"""Classical search inside the solver container. The host prepends CONFIG and VERILOG.
+"""Classical search inside the solver container. The host prepends CONFIG, VERILOG, SEED and MAX_ANDS.
 
 Only Yosys and ABC change the circuit. Each worker keeps one graph, applies a random
 flow from the configuration and moves to the result unless it grows by more than the
@@ -122,8 +122,8 @@ def bdd(n, m, values, path, high_first=True):
 
 
 class Search:
-    def __init__(self, config, starts, depth, seed):
-        self.config, self.depth, self.seed = config, depth, seed
+    def __init__(self, config, starts, depth, seed, max_ands):
+        self.config, self.depth, self.seed, self.max_ands = config, depth, seed, max_ands
         self.lock = threading.Lock()
         self.began = time.monotonic()
         self.final = config["checkpoints_cpu_seconds"][-1]
@@ -141,10 +141,11 @@ class Search:
         """Save the best graph known before a finished job is applied. Caller holds the lock."""
         while self.pending and (now >= self.pending[0] or end):
             path, (_, ands, depth) = self.best
+            # The host cannot verify a larger graph, so only its size is reported.
+            graph = None if ands > self.max_ands else base64.b64encode(zlib.compress(path.read_bytes(), 9)).decode()
             self.saved.append(dict(budget=self.pending.pop(0), cpu_seconds=round(now, 2),
                                    wall_seconds=round(time.monotonic() - self.began, 2), stopped=end,
-                                   ands=ands, depth=depth, graph=base64.b64encode(
-                                       zlib.compress(path.read_bytes(), 9)).decode()))
+                                   ands=ands, depth=depth, graph=graph))
 
     def grant(self):
         """CPU and wall limits of the next job, or None at the end. A job that finishes after
@@ -166,9 +167,10 @@ class Search:
             try:
                 subprocess.run(["sh", "-c", 'ulimit -t "$1"; exec abc -c "$2"', "abc", str(seconds),
                                 f"read_aiger {current[0]}; {commands}; strash; write_aiger {target}"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=wall)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=wall, check=True)
+                # ABC stops at the first failed command and then writes no file, with status 0.
                 result = target, self.score(target)
-            except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                 result = None
             with self.lock:
                 now = cpu()
@@ -213,7 +215,7 @@ class Search:
         self.snapshot(cpu(), end="wall" if wall else "cpu")
 
 
-def main(config, verilog, seed):
+def main(config, verilog, seed, max_ands):
     case = json.loads(Path("/task/case.json").read_bytes())
     if verilog is None:
         values = table()
@@ -225,11 +227,11 @@ def main(config, verilog, seed):
         subprocess.run(["yosys", "-q", "-p", config["synthesis"]], stdout=subprocess.DEVNULL, check=True)
         starts = [Path("/work/start.aig")]
     setup = cpu()
-    search = Search(config, starts, case["depth"], seed)
+    search = Search(config, starts, case["depth"], seed, max_ands)
     search.run()
     print(json.dumps(dict(setup_cpu_seconds=round(setup, 2), checkpoints=search.saved, flows=search.stats,
                           starts=[dict(ands=s[1], depth=s[2]) for _, s in search.starts])))
 
 
 if __name__ == "__main__":
-    main(CONFIG, VERILOG, SEED)
+    main(CONFIG, VERILOG, SEED, MAX_ANDS)

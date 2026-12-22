@@ -37,7 +37,11 @@ class BaselineTest(unittest.TestCase):
     def test_configuration_is_exact(self):
         good = baseline.settings(CONFIG)
         bad = [{k: v for k, v in good.items() if k != "slack"}, dict(good, extra=1), dict(good, jobs=0),
-               dict(good, checkpoints_cpu_seconds=[300, 60]), dict(good, flows=[]), dict(good, restart_probability=2.0)]
+               dict(good, checkpoints_cpu_seconds=[300, 60]),
+               dict(good, checkpoints_cpu_seconds=list(range(1, 12))), dict(good, flows=[]), dict(good, restart_probability=2.0)]
+        path = self.tmp / "integer.json"
+        path.write_text(json.dumps(dict(good, slack=0)))
+        self.assertEqual(baseline.settings(path)["slack"], 0)
         for cfg in bad:
             path = self.tmp / "config.json"
             path.write_text(json.dumps(cfg))
@@ -54,9 +58,9 @@ class BaselineTest(unittest.TestCase):
         self.assertFalse(check(point, b"1110\n")["qualified"])
         self.assertFalse(check(point, b"1000\n", dict(case, depth=0))["qualified"])
         self.assertIn("error", check(dict(point, ands=0), b"1000\n"))
-        huge = check(dict(point, ands=100001), b"1000\n")
+        huge = check(dict(point, ands=100001, graph=None), b"1000\n")
         self.assertIn("unverified", huge)
-        self.assertFalse(huge["qualified"])
+        self.assertEqual((huge["qualified"], huge["ands"], huge["depth"]), (False, 100001, 1))
 
     @unittest.skipUnless(os.getenv("AIG_BASELINE_TEST_CPUSET") and os.getenv("AIG_BASELINE_TEST_IMAGE"),
                          "requires the local pinned image and test CPUs")
@@ -70,6 +74,7 @@ class BaselineTest(unittest.TestCase):
                                     "assign y = x[3:0] * x[7:4];\nendmodule\n")
         (self.tmp / "truth").write_bytes(pack([(x & 15) * (x >> 4) for x in range(256)], 8))
         cfg = dict(baseline.settings(CONFIG), checkpoints_cpu_seconds=[5, 20], wall_seconds=60, job_cpu_seconds=5)
+        cfg["flows"] = [*cfg["flows"], "no_such_command"]
         (self.tmp / "config.json").write_text(json.dumps(cfg))
         for start in ("rtl", "truth"):
             out = self.tmp / f"out-{start}"
@@ -80,6 +85,7 @@ class BaselineTest(unittest.TestCase):
                            cwd=baseline.ROOT, check=True)
             report = json.loads((out / "baseline.json").read_bytes())
             print(json.dumps({k: report[k] for k in ("starts", "flows", "setup_cpu_seconds", "wall_seconds")}))
+            self.assertEqual(report["flows"][-1]["failed"], report["flows"][-1]["runs"])
             self.assertTrue(all(row["qualified"] for row in report["checkpoints"]))
             self.assertEqual([row["budget"] for row in report["checkpoints"]], [5, 20])
 

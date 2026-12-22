@@ -27,15 +27,19 @@ FIELDS = {"purpose": str, "resources": str, "jobs": int, "checkpoints_cpu_second
           "job_cpu_seconds": int, "slack": float, "restart_probability": float, "synthesis": str, "flows": list}
 # Container start, setup and the last snapshot happen outside the search's own wall limit.
 MARGIN_SECONDS = 600
+# All graphs share one 8 MiB stdout, and each has at most MAX_ANDS gates.
+MAX_CHECKPOINTS = 10
 
 
 def settings(path):
     cfg = json.loads(Path(path).read_bytes())
-    if not isinstance(cfg, dict) or cfg.keys() != FIELDS.keys() or any(type(cfg[k]) is not t for k, t in FIELDS.items()):
+    if not isinstance(cfg, dict) or cfg.keys() != FIELDS.keys() or any(
+            type(cfg[k]) is not t and not (t is float and type(cfg[k]) is int) for k, t in FIELDS.items()):
         raise ValueError(f"baseline configuration requires exactly {sorted(FIELDS)}")
     points = cfg["checkpoints_cpu_seconds"]
-    if (not points or any(type(p) is not int or p <= 0 for p in points) or points != sorted(set(points))):
-        raise ValueError("checkpoints must be increasing positive integers")
+    if (not 1 <= len(points) <= MAX_CHECKPOINTS or any(type(p) is not int or p <= 0 for p in points)
+            or points != sorted(set(points))):
+        raise ValueError(f"checkpoints must be 1 to {MAX_CHECKPOINTS} increasing positive integers")
     if any(cfg[k] <= 0 for k in ("jobs", "wall_seconds", "job_cpu_seconds")):
         raise ValueError("jobs and time limits must be positive")
     if not 0 <= cfg["slack"] or not 0 <= cfg["restart_probability"] <= 1:
@@ -55,7 +59,7 @@ def cpu_model():
 
 
 def solver(cfg, verilog, seed):
-    head = f"CONFIG = {cfg!r}\nVERILOG = {verilog!r}\nSEED = {seed!r}\n"
+    head = f"CONFIG = {cfg!r}\nVERILOG = {verilog!r}\nSEED = {seed!r}\nMAX_ANDS = {MAX_ANDS}\n"
     return head + (ROOT / "harness/baseline_guest.py").read_text()
 
 
@@ -63,13 +67,13 @@ def check(record, truth, case):
     """Replace the reported size of each saved graph with the host verifier's result."""
     points = []
     for point in record["checkpoints"]:
-        graph = zlib.decompress(base64.b64decode(point["graph"]))
         row = {k: v for k, v in point.items() if k not in ("graph", "ands", "depth")}
-        if point["ands"] > MAX_ANDS:
+        if point["graph"] is None:
             # A graph start can exceed the verifier's format. It is a poor result, not a fault.
-            points.append((dict(row, ands=point["ands"], unverified="over the verifier's AND limit", qualified=False),
-                           graph))
+            points.append((dict(row, ands=point["ands"], depth=point["depth"], qualified=False,
+                                unverified="over the verifier's AND limit"), None))
             continue
+        graph = zlib.decompress(base64.b64decode(point["graph"]))
         try:
             verdict = verify(graph, truth, dimensions=(case["inputs"], case["outputs"]))
         except ValueError as error:
@@ -99,7 +103,7 @@ def main():
     out = args.out.resolve()
     if out.is_relative_to(ROOT):
         parser.error("--out must be outside the repository")
-    out.mkdir(parents=True)
+    out.mkdir(mode=0o700, parents=True)
     (out / "task").mkdir()
     (out / "graphs").mkdir()
     files = {name: run.read_file(args.case / name, run.MAX_SOURCE) for name in run.PUBLIC_FILES}
@@ -117,10 +121,11 @@ def main():
                   sha256=dict(truth=run.digest(truth), solver=run.digest(source.encode()),
                               verifier=run.digest((ROOT / "bench/verify.py").read_bytes()),
                               **{name: run.digest(data) for name, data in files.items()}))
-    run.preflight(out, case, report, truth)
-    docker, limits = run.local_docker(out, report, args.image, ROOT / cfg["resources"], args.cpuset)
     began = time.monotonic()
     try:
+        run.preflight(out, case, report, truth)
+        docker, limits = run.local_docker(out, report, args.image, ROOT / cfg["resources"], args.cpuset)
+        began = time.monotonic()
         with slots.reserve(profile, args.cpuset):
             code = run.run_solver(docker, limits, out, report["versions"]["image_id"], began + cfg["wall_seconds"] + MARGIN_SECONDS)
         if code:
@@ -128,7 +133,8 @@ def main():
         record = json.loads((out / "solver.stdout").read_bytes())
         points = check(record, truth, case)
         for row, graph in points:
-            (out / "graphs" / f"{row['budget']}.aig").write_bytes(graph)
+            if graph is not None:
+                (out / "graphs" / f"{row['budget']}.aig").write_bytes(graph)
         report.update(status="complete", setup_cpu_seconds=record["setup_cpu_seconds"], starts=record["starts"],
                       flows=record["flows"], checkpoints=[row for row, _ in points])
         if any("error" in row or row.get("equivalent") is False for row, _ in points):
