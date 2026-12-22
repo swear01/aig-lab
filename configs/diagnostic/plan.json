@@ -1,0 +1,30 @@
+{
+  "line": "four-factor-diagnostic",
+  "source_panel": "r0",
+  "origin_calls": {"generator": 10, "builder": 11, "compressed": 13, "full": 23},
+  "source_areas": {"origin": 50, "current": 51},
+  "inputs": 8, "outputs": 8, "operand_bits": 2, "depth": 64,
+  "start_ands": 46, "target": 42, "secondary": 38,
+  "graphs_per_source": 6,
+  "generation": {"seed": 10000, "attempts": 96, "polish_seconds": 12, "jobs": 1},
+  "cpu": {
+    "host": "mazu",
+    "slots": [[4,5],[6,7],[8,9],[10,11],[12,13],[14,15]],
+    "resources": "configs/diagnostic/cpu.json",
+    "preflight_seconds": 120, "wall_guard_seconds": 300,
+    "compiler": ["g++", "-std=c++17", "-O3", "-march=native"],
+    "solvers": ["full_function", "core", "optimizer"],
+    "seeds": [131,263,397,541,683,809,937,1061,1213,1361],
+    "order_seed": 492181,
+    "jobs": 1, "seconds": 120, "checkpoints": [1,5,15,30,60,90,120],
+    "retry_limit": 1, "clock_tolerance_seconds": 0.25,
+    "restart": {"seed_offset": 100000, "entry_ands": 42}
+  },
+  "behavior": {
+    "host": "athena", "batch": "configs/research/batch.json",
+    "subscription_stop_percent": 70, "blocks": 10, "review_after": 8,
+    "note": "NOTE.txt", "stall_seconds": 120, "retry_limit": 1,
+    "reminder": "If progress stalls, consider writing or changing your own search tool, or restarting from a different promising circuit.",
+    "neutral": "The workspace contains local files. This optional note is plain text and is available for the duration of the task."
+  }
+}

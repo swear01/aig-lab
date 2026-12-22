@@ -1,0 +1,5 @@
+{
+  "purpose": "Single P-core isolated host replay, one logical CPU and its sibling reserved",
+  "cpus": 1, "memory_mib": 4096, "pids": 256, "shm_mib": 128,
+  "tmpfs_mib": {"task": 16, "work": 1024, "tmp": 512}, "gpus": []
+}
