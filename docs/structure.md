@@ -11,6 +11,7 @@
 | `configs/task.json` | Common E-series task statement. |
 | `configs/research/` | Astra model, task, inner and outer contracts, base plan, stream schedule and generator configuration. |
 | `harness/research*.py` | Study registration, snapshots, private partitions, post-freeze Python/RTL task generation, stream scheduling, audit and sealed comparison. See the [runbook](astra-run.md). |
+| `configs/baseline/`, `harness/baseline*.py` | Non-LLM baseline: a Yosys/ABC search under CPU budgets, from reference RTL or from the truth table. |
 | [`harness/`](../harness/README.md) | E0 development batch, model adapters, image packaging and offline audit. |
 | `scripts/` | Generators, e.g. `generate_cases.py`. |
 | `data/` | Public, checked-in data (IWLS widths, family audit). |
@@ -21,3 +22,11 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 ## 推理強度配對
 
 `python3 -m harness.compare BATCH_A BATCH_B --out NEW_DIR` 比對兩份已稽核的結果。同題、同模型、同主機及相同設定下的不同強度才計算差值，只用於同映像的強度比較。E0 對 E1 改用 `python3 -m harness.versions`，參考面積由 `python3 -m harness.refs` 產生，見[執行規格](./protocol.md#reward-與正式比較)。輸出為 `pairs.json` 與 `pairs.csv`。私有根目錄和輸出目錄都會解析符號連結，輸出必須留在私有根目錄內。
+
+## 非 LLM 基準
+
+`python3 -m harness.baseline` 對一題跑傳統工具搜尋，不呼叫模型（用法見檔頭，背景見 [issue #88](https://github.com/swear01/aig-lab/issues/88)）。`--start rtl` 從參考 RTL 出發，等於多給了電路結構；`--start truth` 只用完整真值表。
+
+- 一次執行會在每個 CPU 秒數檢查點存下當時最好的圖，短預算和長預算因此來自同一次搜尋。跨過檢查點才完成的工作不算進該檢查點，紀錄裡的 `cpu_seconds` 是存檔時刻。
+- CPU 秒數取自整個容器，包含合成與建圖。每張圖都由主機的窮舉驗證器核對，深度上限依 `case.json`。圖超過驗證器的 AND 上限時記為 `unverified`，不算合格。
+- 流程、預算與單次上限都在 `configs/baseline/cpu.json`。目前是草稿，還沒用公開的 IWLS 最佳值校準，結果不能稱為最強的非 LLM 方法。

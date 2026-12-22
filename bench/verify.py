@@ -10,6 +10,7 @@ import io
 
 _BLOCK = 4096
 MAX_INPUTS = 20
+MAX_ANDS = 100000
 MAX_TRUTH = 65 * 1024 * 1024
 
 
@@ -64,7 +65,7 @@ def _parse(data):
     maximum, n, latches, m, count, *props = _numbers(b" ".join(header[1:]), len(header)-1, "line 1", first=2)
     if latches or any(props):
         raise ValueError("Header line 1 must describe a combinational graph. Set latch and property counts to zero.")
-    if not (n <= MAX_INPUTS and 1 <= m <= 256 and count <= 100000 and n+count <= maximum <= 1000000):
+    if not (n <= MAX_INPUTS and 1 <= m <= 256 and count <= MAX_ANDS and n+count <= maximum <= 1000000):
         raise ValueError(f"Invalid header dimensions on line 1. Require I <= {MAX_INPUTS}, 1 <= O <= 256, "
                          "A <= 100000 and I + A <= M <= 1000000.")
     binary = header[0] == b"aig"

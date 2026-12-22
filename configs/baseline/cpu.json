@@ -1,0 +1,22 @@
+{
+  "purpose": "Non-LLM baseline draft for issue 88. Calibrate on public IWLS cases before use.",
+  "resources": "configs/resources/e0-cpu.json",
+  "jobs": 4,
+  "checkpoints_cpu_seconds": [60, 300, 1800, 14400],
+  "wall_seconds": 21600,
+  "job_cpu_seconds": 300,
+  "slack": 0.02,
+  "restart_probability": 0.1,
+  "synthesis": "read_verilog ref.v; synth -top top; aigmap; write_aiger start.aig",
+  "flows": [
+    "resyn2; compress2rs",
+    "&get; &dch -f; &if -a -K 6; &mfs -e; &st; &put; compress2rs",
+    "if -g -K 6; strash; dch; compress2rs",
+    "resub -K 12 -N 3; rewrite -z; refactor -z; drwsat",
+    "&get; &sopb; &dsdb; &st; &put; compress2rs",
+    "&get; &if -a -K 4; &mfs; &st; &dc3; &put; compress2rs",
+    "orchestrate; dc2",
+    "&get; &deepsyn -T 20 -S {seed}; &put",
+    "&get; &transduction -T 1 -S 3 -I {seed} -V 0; &put"
+  ]
+}
