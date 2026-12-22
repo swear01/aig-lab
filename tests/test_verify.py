@@ -28,6 +28,19 @@ class VerifyTests(unittest.TestCase):
         wrong = bytes([truth[0] ^ 1]) + truth[1:]
         self.assertEqual(verify(data, wrong)["counterexample"], 65535)
 
+    def test_twenty_inputs(self):
+        n = 20
+        data = b"aig 21 20 0 1 1\n42\n" + bytes([2, 38])
+        truth = bytes(48 + ((x >> 19) & x & 1) for x in reversed(range(1 << n)))
+        self.assertEqual(verify(data, truth), dict(equivalent=True, ands=1, depth=1, counterexample=None))
+        for x in (0, 65536, (1 << n) - 1):
+            wrong = bytearray(truth)
+            wrong[-1 - x] ^= 1
+            with self.subTest(x=x):
+                self.assertEqual(verify(data, bytes(wrong))["counterexample"], x)
+        with self.assertRaisesRegex(ValueError, "I <= 20"):
+            verify(b"aig 21 21 0 1 0\n0\n", b"0")
+
     def test_multibyte_delta(self):
         data = b"aig 65 1 0 1 64\n130\n" + bytes([2, 0])*63 + bytes([128, 1, 0])
         self.assertEqual(verify(data, b"10")["ands"], 1)

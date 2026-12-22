@@ -1,13 +1,16 @@
 """Independent exhaustive verifier for small combinational AIGER submissions.
 
-Format limits: 16 inputs, 256 outputs, 100,000 ANDs, max variable ID
-1,000,000, 8 MiB AIGER, 17 MiB truth data. No latches or properties.
+Format limits: 20 inputs, 256 outputs, 100,000 ANDs, max variable ID
+1,000,000, 8 MiB AIGER, 65 MiB truth data
+(64 outputs at 20 inputs). No latches or properties.
 Simulation uses 4096-bit blocks. The runner still enforces host time/RAM.
 """
 
 import io
 
 _BLOCK = 4096
+MAX_INPUTS = 20
+MAX_TRUTH = 65 * 1024 * 1024
 
 
 def _numbers(line, count, where, first=1):
@@ -61,8 +64,8 @@ def _parse(data):
     maximum, n, latches, m, count, *props = _numbers(b" ".join(header[1:]), len(header)-1, "line 1", first=2)
     if latches or any(props):
         raise ValueError("Header line 1 must describe a combinational graph. Set latch and property counts to zero.")
-    if not (n <= 16 and 1 <= m <= 256 and count <= 100000 and n+count <= maximum <= 1000000):
-        raise ValueError("Invalid header dimensions on line 1. Require I <= 16, 1 <= O <= 256, "
+    if not (n <= MAX_INPUTS and 1 <= m <= 256 and count <= 100000 and n+count <= maximum <= 1000000):
+        raise ValueError(f"Invalid header dimensions on line 1. Require I <= {MAX_INPUTS}, 1 <= O <= 256, "
                          "A <= 100000 and I + A <= M <= 1000000.")
     binary = header[0] == b"aig"
     if binary and maximum != n + count:
@@ -160,7 +163,7 @@ def _order(inputs, outputs, gates):
 
 
 def truth_rows(truth: bytes, inputs: int, outputs: int):
-    if len(truth) > 17 * 1024 * 1024:
+    if len(truth) > MAX_TRUTH:
         raise ValueError("truth data too large")
     rows = truth.replace(b"\r\n", b"\n").removesuffix(b"\n").split(b"\n", outputs)
     if len(rows) != outputs or any(len(r) != 1 << inputs or r.strip(b"01") for r in rows):

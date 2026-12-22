@@ -17,11 +17,10 @@ import uuid
 import zipfile
 
 from bench import resources
-from bench.verify import truth_rows, verify
+from bench.verify import MAX_INPUTS, MAX_TRUTH, truth_rows, verify
 
 PUBLIC_FILES = ("task.txt", "function.py", "case.json")
 MAX_SOURCE = 1024 * 1024
-MAX_TRUTH = 17 * 1024 * 1024
 MAX_AIGER = 8 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent.parent
 SOLVER_BOOT = """\
@@ -66,10 +65,10 @@ def save(out, name, data, report):
 
 
 def dimensions(case):
-    limits = {"inputs": range(17), "outputs": range(1, 257), "depth": range(100001)}
+    limits = {"inputs": range(MAX_INPUTS + 1), "outputs": range(1, 257), "depth": range(100001)}
     if (not isinstance(case, dict) or case.keys() - {"fields"} != limits.keys()
             or any(type(case[k]) is not int or case[k] not in limits[k] for k in limits)):
-        raise ValueError("case.json requires inputs (0–16), outputs (1–256), depth (0–100000)")
+        raise ValueError(f"case.json requires inputs (0–{MAX_INPUTS}), outputs (1–256), depth (0–100000)")
     if "fields" in case:
         fields = case["fields"]
         if (not isinstance(fields, list) or not fields
