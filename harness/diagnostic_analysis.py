@@ -122,8 +122,10 @@ def cpu_report(root, reg, extra):
             end = p["cpu"]["seconds"]-row["entry_seconds"]
             require(branch["entry_seconds"]==row["entry_seconds"] and row["slot"]==branch["slot"],
                     "restart alignment")
-            tails.append(dict(graph=graph,solver=solver,seed=seed,seconds=end,long=metrics["best"],
-                              restart=best_at(p["cpu"]["restart"]["entry_ands"],branch["trace"],end)))
+            baseline = p["cpu"]["restart"]["entry_ands"]
+            require([row["entry_seconds"],baseline] in curve, "missing common entry")
+            tails.append(dict(graph=graph,solver=solver,seed=seed,seconds=end,entry=baseline,
+                              long=metrics["best"],restart=best_at(baseline,branch["trace"],end)))
     means = {}
     for k,rows in cells.items():
         require(len(rows)==len(p["cpu"]["seeds"]), "wrong cell size")
@@ -153,6 +155,7 @@ def cpu_report(root, reg, extra):
 
 
 def sessions(root, reg):
+    require(set(reg["plan"]["source_areas"])=={"origin","current"}, "unexpected arms")
     require(list(map(tuple,reg["order"])) == blocks(reg["plan"], reg["seed"]), "invalid complete blocks")
     h = read(root / "behavior.json")
     require(len(h["completed"])==len(reg["order"]) and h["fixed"]==digest(reg)
@@ -233,16 +236,19 @@ def validate_tags(entries, labels):
     for key,field in labels.items():
         require(isinstance(field,dict) and (set(field) <= strategies if key=="strategies"
                 else set(field) <= {"evidence","uncertain"}), "invalid annotation")
-        for refs in field.values():
+        for name, refs in field.items():
             require(isinstance(refs,list) and refs and all(type(i) is int and 0<=i<len(entries)
+                    and (name=="uncertain" or entries[i]["executed"])
                     and (key!="post_stall" or entries[i]["stalled"]) for i in refs),
                     "missing behavioral evidence")
 
 
 def behavior_report(root,reg):
+    require((root/"blind-digest.json").is_file(), "run blind and tag the hand-out first")
     key = read(root/"blind-key.json")
-    blind(root,reg)
-    audit = read(root/"blind-digest.json")["files"]
+    receipt = read(root/"blind-digest.json")
+    require(digest(key)==receipt["key"], "changed code table")
+    audit = receipt["files"]
     tags = read(root/"annotations.json")
     require(tags.keys()==key.keys()==audit.keys() and set(key.values())==set(range(len(reg["order"])))
             and len(key)==len(reg["order"]), "missing labels")
@@ -280,5 +286,7 @@ if __name__ == "__main__":
     if args.action=="blind":
         blind(root,reg)
     else:
+        output = root/(args.action+"-analysis.json")
+        require(not output.exists() or read(output)["revision"]==revision, "check out sealed analysis commit")
         result = behavior_report(root,reg) if args.action=="behavior" else cpu_report(root,reg,args.action=="combined")
-        seal(root/(args.action+"-analysis.json"), dict(registration=digest(reg), revision=revision, **result))
+        seal(output, dict(registration=digest(reg), revision=revision, **result))

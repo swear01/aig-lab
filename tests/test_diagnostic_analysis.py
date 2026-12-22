@@ -15,10 +15,10 @@ class Analysis(unittest.TestCase):
         self.assertEqual(analysis.best_at(46,curve,0),46)
 
     def test_blind(self):
-        rows=[dict(stalled=False),dict(stalled=True)]
+        rows=[dict(stalled=False,executed=True),dict(stalled=True,executed=False)]
         tags=dict(strategies={"local":[0]},custom={},modified={},post_stall={"uncertain":[1]})
         analysis.validate_tags(rows,tags)
-        for value in [0,2,-1,True]:
+        for value in [0,1,2,-1,True]:
             with self.assertRaises(ValueError):
                 analysis.validate_tags(rows,dict(tags,post_stall={"evidence":[value]}))
 
@@ -40,9 +40,9 @@ class Analysis(unittest.TestCase):
         self.assertEqual(r["interaction"]["dropped"],1)
 
     def test_tag_shape(self):
-        for labels in ({"local":[]},{"unknown":[0]}):
+        for labels in ({"local":[]},{"unknown":[0]},{"other":[0]}):
             with self.assertRaises(ValueError):
-                analysis.validate_tags([dict(stalled=True)],dict(strategies=labels,custom={},modified={},post_stall={}))
+                analysis.validate_tags([dict(stalled=True,executed=False)],dict(strategies=labels,custom={},modified={},post_stall={}))
 
     def test_supplement(self):
         cpu = dict(seeds=[1], seconds=20, checkpoints=[1])
@@ -88,3 +88,64 @@ class Analysis(unittest.TestCase):
                 f.unlink()
                 analysis.blind(root,reg)
                 self.assertTrue(f.is_file())
+
+    def test_behavior_lock(self):
+        plan = dict(target=42, secondary=38, source_areas={"origin":0,"current":1},
+                    behavior=dict(blocks=1, note="file",reminder="hint", neutral="none",stall_seconds=10))
+        reg = dict(plan=plan,seed=1,order=analysis.blocks(plan,1))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError,"run blind"):
+                analysis.behavior_report(root,reg)
+            analysis.dump(root/"projection.json",{})
+            records = []
+            for i, arm in enumerate(reg["order"]):
+                folder = root/f"session-{i:02d}"
+                (folder/"model").mkdir(parents=True)
+                analysis.dump(folder/"model/run.json",dict(calls=[],start=0,
+                    cgroup={"usage_usec":10},cgroup_start={"usage_usec":0}))
+                analysis.dump(folder/"usage.json",[dict(label="model", state="verified",passed=True,
+                    ands=41 if arm[0]=="origin" else 43, seconds=1,stop="auto",token_status="ok")])
+                records.append(dict(name=folder.name,files={k:analysis.sha(folder/k)
+                               for k in ("usage.json","model/run.json")}))
+            analysis.dump(root/"behavior.json",dict(fixed=analysis.digest(reg),completed=records,
+                                                   cost_review=analysis.sha(root/"projection.json")))
+            analysis.blind(root,reg)
+            tags = {f.stem:dict(strategies={},custom={},modified={},post_stall={})
+                    for f in (root/"blind").glob("*.json")}
+            analysis.dump(root/"annotations.json",tags)
+            r = analysis.behavior_report(root,reg)
+            self.assertEqual(r["contrasts"]["target"]["environment"]["mean"],-1)
+            analysis.dump(root/"blind-key.json",{})
+            with self.assertRaisesRegex(ValueError,"code table"):
+                analysis.behavior_report(root,reg)
+
+    def test_cpu_registration(self):
+        cpu = dict(slots=[[2,3]],host="fixture",seeds=[9],solvers=["core"],order_seed=1,
+                   seconds=10,restart={"entry_ands":42})
+        plan = dict(cpu=cpu,source_areas={"origin":0})
+        reg = dict(plan=plan)
+        frozen = dict(graphs={"origin":[dict(file="g",structure="mock")]})
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/"cpu"
+            attempt = folder/"g-core-9-long"
+            attempt.mkdir(parents=True)
+            (root/"pool").mkdir()
+            analysis.dump(root/"pool/frozen.json",frozen)
+            schedule = analysis.runner.schedule(frozen,plan,False)
+            batch = dict(config=cpu,host="fixture",schedule=schedule,registration=analysis.digest(reg),
+                         pool=analysis.sha(root/"pool/frozen.json"),meter=analysis.read(analysis.runner.METER),
+                         supplement=None,builds={"core":{}})
+            analysis.dump(folder/"batch.json",batch)
+            analysis.dump(folder/"ready.json",{"batch.json":analysis.sha(folder/"batch.json")})
+            j = schedule[0][0]
+            analysis.dump(folder/"summary.json",[dict(job=j,kind="long",branch="not_reached",
+                          entry_seconds=None,cpu=10,candidates=50,trace=[])])
+            rec = dict(cpuset="2",sibling=3,busy={"3":0},job=j,batch_sha256=analysis.digest(batch),
+                       raw=dict(files={},seconds=10,candidates=50),setup_cpu=1,setup_wall=1,improvements=[])
+            analysis.dump(attempt/"run.json",rec)
+            self.assertEqual(analysis.cpu_panel(root,reg,False)[2]["long_cpu"],10)
+            analysis.dump(attempt/"run.json",dict(rec,cpuset="3"))
+            with self.assertRaisesRegex(ValueError,"different cores"):
+                analysis.cpu_panel(root,reg,False)
