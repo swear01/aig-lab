@@ -32,7 +32,7 @@ def describe(family, w):
         extra = f"wire [{2*k-1}:0] supply=b*c;"
     elif family == "smooth":
         title, size = "Three-tap smoothing, floor of (a+2b+c)/4", k
-        py, rtl = "(a+2*b+c)//4", "(a+b+b+c)>>2"
+        py, rtl = "(a+2*b+c)//4", "({2'b00,a}+b+b+c)>>2"
     elif family == "majority":
         title, size = "Bitwise majority of three words, plus unanimity flag in the top bit", k+1
         py = f"((a&b)|(c&(a^b)))+((a==b==c)<<{k})"
@@ -92,7 +92,8 @@ always @* begin z=0;for(i={w-1};i>=0;i=i-1)begin t=z|(1<<i);sq=t*t;if(sq<=x)z=t;
         title, size = "Highest set bit index (zero-based) shifted left 3, plus the next three bits below the leading one, zero padded. Zero maps to zero", n.bit_length()+3
         init += "\ne=x.bit_length()"
         py = "0 if not x else ((e-1)<<3)|(((x<<4)>>e)&7)"
-        rtl = "".join(f"x[{i}]?({8*i}|(((x<<3)>>{i})&7)):" for i in reversed(range(n)))+"0"
+        extra = f"wire [{n+2}:0] shifted={{x,3'b0}};"
+        rtl = "".join(f"x[{i}]?({8*i}|((shifted>>{i})&7)):" for i in reversed(range(n)))+"0"
     elif family == "triangular":
         title, size = "Triangular number x(x+1)/2 modulo input range", n
         py, rtl = f"x*(x+1)//2%{2**n}", "x[0]?x*((x>>1)+1):(x>>1)*(x+1)"

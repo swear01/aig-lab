@@ -24,15 +24,13 @@ class Pool(unittest.TestCase):
             self.assertFalse(set(spec["heldout"]) & set(spec["development"]+eligible[:9]))
 
     def test_every_input_matters(self):
-        from harness import stream_functions
-        for family in gen.settings()["families"]:
-            try:
-                n, m, source, _, _ = stream_functions.describe(family, 5)
-            except ValueError:
-                continue
-            ns = {}
-            exec(source, ns)
-            values = [ns['f'](x) for x in range(1 << n)]
-            self.assertTrue(all(type(x) is int and 0 <= x < (1 << m) for x in values), family)
-            for i in range(n):
-                self.assertTrue(any(v != values[x ^ (1 << i)] for x,v in enumerate(values)), (family,i))
+        g = gen.settings()
+        for family in g["families"]:
+            for width in g["widths"]:
+                n, m, source, _, _ = gen.describe(family, width)
+                ns = {}
+                exec(source, ns)
+                values = [ns["f"](x) for x in range(1 << n)]
+                self.assertTrue(all(type(x) is int and 0 <= x < (1 << m) for x in values), family)
+                for i in range(n):
+                    self.assertTrue(any(v != values[x ^ (1 << i)] for x,v in enumerate(values)), (family,i))
