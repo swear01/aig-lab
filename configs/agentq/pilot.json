@@ -1,0 +1,48 @@
+{
+  "purpose": "Small model-driven check on a shared workstation: 4 cores, 8 GiB.",
+  "images": {
+    "python": "python:3.12-slim"
+  },
+  "container": {
+    "user": "65534:65534",
+    "pids": 256,
+    "cpuset": "16-19",
+    "shm_mib": 64,
+    "results_mib": 16,
+    "tmpfs_mib": {
+      "/work": 512,
+      "/tmp": 128
+    }
+  },
+  "lanes": {
+    "light_slots": 2,
+    "light_cpus": 1,
+    "light_mem_mib": 512,
+    "light_cpu_seconds": 10,
+    "light_mem_fraction": 0.7,
+    "light_weight": 1024,
+    "heavy_slots": 1,
+    "heavy_cpus": 2,
+    "heavy_cpus_max": 4,
+    "heavy_mem_mib": 2048,
+    "heavy_weight": 128,
+    "heavy_turn_seconds": 120,
+    "starve_seconds": 300
+  },
+  "memory": {
+    "budget_mib": 8192,
+    "task_reserve_mib": 256,
+    "stop_available_mib": 16384,
+    "kill_available_mib": 8192,
+    "stop_psi_some_avg10": 50,
+    "stall_seconds": 30
+  },
+  "service": {
+    "tasks": 28,
+    "output_bytes": 65536,
+    "tick_seconds": 0.05,
+    "wait_seconds": 30,
+    "min_free_disk_mib": 10240,
+    "backend_errors": 5
+  }
+}

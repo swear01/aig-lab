@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--socket", required=True, type=Path)
+    parser.add_argument("--runtime", default="/var/run/docker.sock", help="Docker or Podman API socket")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = config.load(args.config)
@@ -30,7 +31,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         parser.exit(1, "another broker is using this state directory\n")
-    broker = Broker(cfg, Store(args.state / "state.db"), Docker, args.state)
+    broker = Broker(cfg, Store(args.state / "state.db"),
+                    lambda cfg, instance: Docker(cfg, instance, args.runtime), args.state)
     broker.backend.check()
     broker.recover()
     stop = threading.Event()

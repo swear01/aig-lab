@@ -29,7 +29,7 @@ class Broker:
         self.capacity = config.heavy_room(cfg)
         self.memory = dict(available=0.0, psi=None, disk=0.0)  # Closed until the first probe.
         self.instance = store.meta("instance", uuid.uuid4().hex[:8])
-        self.backend = backend(cfg, self.instance) if isinstance(backend, type) else backend
+        self.backend = backend(cfg, self.instance)
 
     # Requests
 

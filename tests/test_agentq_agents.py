@@ -1,0 +1,98 @@
+"""The model-facing parts, without a model."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import unittest.mock
+
+from agentq import agents, config, mcp
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = agents.load(ROOT / "configs/agentq/haiku.json")
+
+
+class Broker:
+    def __init__(self):
+        self.calls, self.job = [], dict(id=1, task="t", state="done", reason=None, exit=0, output="hi", truncated=False)
+
+    timeout = 60
+
+    def call(self, method, path, **body):
+        self.calls.append((method, path.split("?")[0], body))
+        return dict(self.job)
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.broker = Broker()
+        self.session = mcp.Session(self.broker, "t", CFG["tools"], 2, 0)
+
+    def text(self, name="shell", **args):
+        return self.session.handle("tools/call", dict(name=name, arguments=args))["content"][0]["text"]
+
+    def test_model_time_is_reported_around_each_call(self):
+        self.assertIn("hi", self.text(command="ls", mem=100))
+        usage = [body["active"] for _, path, body in self.broker.calls if path.endswith("/usage")]
+        self.assertEqual(usage, [False, True])
+
+    def test_wrap_up_then_closed(self):
+        texts = [self.text(command="ls") for _ in range(5)]
+        self.assertEqual([CFG["tools"]["wrap_up"] in text for text in texts], [False, True, False, False, False])
+        self.assertEqual(texts[4], CFG["tools"]["closed"])
+
+    def test_unfinished_job_names_its_id(self):
+        self.broker.job["state"] = "queued"
+        self.assertIn("wait with job 1", self.text(command="sleep 9"))
+
+    def test_jobs_of_other_tasks_stay_hidden(self):
+        self.broker.job["task"] = "other"
+        self.assertEqual(self.text("wait", job=1), "no such job")
+
+    def test_bad_arguments(self):
+        for params in (dict(name="rm"), dict(name="shell", arguments={}), dict(name="shell", arguments=dict(command=1)),
+                       dict(name="shell", arguments=dict(command="ls", image="x"))):
+            self.assertTrue(self.session.handle("tools/call", params)["isError"])
+
+
+class FleetTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.fleet = agents.Fleet(CFG, "/nowhere", Path(temp.name), "p", 1)
+        self.run_ = agents.Run(self.fleet)
+
+    def test_limits_stop_new_tasks_and_overage_kills(self):
+        killed = []
+        self.fleet.procs.add(type("P", (), dict(kill=lambda _: killed.append(1)))())
+        self.run_.event(dict(type="rate_limit_event", rate_limit_info=dict(status="allowed", rateLimitType="x")))
+        self.assertFalse(self.fleet.stop.is_set())
+        self.run_.event(dict(type="rate_limit_event", rate_limit_info=dict(status="rejected", rateLimitType="x")))
+        self.assertTrue(self.fleet.stop.is_set())
+        self.assertEqual(killed, [])
+        self.run_.event(dict(type="rate_limit_event", rate_limit_info=dict(isUsingOverage=True, rateLimitType="x")))
+        self.assertEqual(killed, [1])
+
+    def test_client_must_use_the_subscription(self):
+        tools = ["mcp__lab__shell", "mcp__lab__wait"]
+        self.run_.event(dict(type="system", subtype="init", apiKeySource="none", model=CFG["model"], tools=tools))
+        self.assertIsNone(self.fleet.reason)
+        self.run_.event(dict(type="system", subtype="init", apiKeySource="ANTHROPIC_API_KEY", model=CFG["model"], tools=tools))
+        self.assertIn("subscription", self.fleet.reason)
+
+    def test_environment_and_command(self):
+        with unittest.mock.patch.dict("os.environ", ANTHROPIC_API_KEY="x", CLAUDE_CODE_AUTO_COMPACT_WINDOW="9"):
+            env = agents.environment(CFG)
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertEqual(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "100000")
+        line = agents.command(CFG, "/s", "t")
+        self.assertEqual(line[line.index("--system-prompt") + 1], CFG["system_prompt"])
+        json.loads(line[line.index("--mcp-config") + 1])
+
+    def test_shipped_configurations_load(self):
+        for name in ("smoke", "pilot", "dedicated"):
+            config.load(ROOT / f"configs/agentq/{name}.json")
+
+
+if __name__ == "__main__":
+    unittest.main()
