@@ -35,17 +35,18 @@ def check(cfg):
         raise ValueError("images must map names to image references")
     if not re.fullmatch(r"[1-9]\d*:[1-9]\d*", box["user"]):
         raise ValueError("container.user must be a numeric non-root uid:gid")
-    if not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", box["cpuset"]):
+    if not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", box["cpuset"]) or any(
+            int(part.split("-")[0]) > int(part.split("-")[-1]) for part in box["cpuset"].split(",")):
         raise ValueError("container.cpuset must be a CPU list")
-    if any(not re.fullmatch(r"/[a-z]+", path) or type(size) is not int or size < 1
+    if any(not re.fullmatch(r"/[a-z]+", path) or path == "/agentq" or type(size) is not int or size < 1
            for path, size in box["tmpfs_mib"].items()):
-        raise ValueError("container.tmpfs_mib must map top-level directories to sizes")
+        raise ValueError("container.tmpfs_mib must map top-level directories other than /agentq to sizes")
     if lanes["light_mem_fraction"] > 1 or lanes["heavy_cpus"] > lanes["heavy_cpus_max"]:
         raise ValueError("lanes: inconsistent limits")
     if memory["kill_available_mib"] >= memory["stop_available_mib"]:
         raise ValueError("memory.kill_available_mib must be below stop_available_mib")
-    if heavy_room(cfg) < lanes["heavy_mem_mib"]:
-        raise ValueError("memory.budget_mib cannot hold the light lane and one heavy job")
+    if heavy_room(cfg) < memory["task_reserve_mib"] + lanes["heavy_mem_mib"]:
+        raise ValueError("memory.budget_mib cannot hold the light lane, one task and one heavy job")
     return cfg
 
 

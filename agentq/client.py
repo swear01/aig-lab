@@ -32,7 +32,7 @@ class Client:
 
     def run(self, task, key, argv, **options):
         """Submit a job and hold until it ends, asking again whenever the broker's wait limit passes."""
-        out = self.call("POST", f"/tasks/{task}/jobs", key=key, argv=argv, **options)
+        out = self.call("POST", f"/tasks/{task}/jobs", key=key, argv=argv, **{"wait": self.timeout / 2, **options})
         while out["state"] in ("queued", "starting", "running"):
             out = self.call("GET", f"/jobs/{out['id']}?wait={self.timeout / 2}")
         return out

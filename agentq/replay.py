@@ -65,7 +65,8 @@ def main():
     slow = sorted(call["wall"] - call["cpu"] / call["procs"] for call in calls)
     summary = dict(agents=args.agents, tasks=len(runs), wall_seconds=wall, tasks_per_hour=3600 * len(runs) / wall,
                    failed_calls=sum(call["state"] != "done" or call["exit"] != 0 for call in calls),
-                   overhead_median=statistics.median(slow), overhead_p95=slow[int(0.95 * (len(slow) - 1))],
+                   overhead_median=statistics.median(slow) if slow else None,
+                   overhead_p95=slow[int(0.95 * (len(slow) - 1))] if slow else None,
                    cpu_asked=sum(call["cpu"] for call in calls), cpu_measured=sum(run["task"]["cpu_seconds"] for run in runs),
                    queue_seconds=sum(run["task"]["queue_seconds"] for run in runs),
                    oom_kills=sum(run["task"]["oom_kills"] for run in runs))

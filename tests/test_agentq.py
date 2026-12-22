@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 
 from agentq import config, policy
@@ -19,6 +20,10 @@ CFG = config.load(ROOT / "configs/agentq/smoke.json")  # 2 light slots, 1 heavy 
 
 class Crash(BaseException):
     """The broker process dies here."""
+
+
+class Misuse(BaseException):
+    """The broker used a container in a way that a real runtime refuses."""
 
 
 class Fake:
@@ -80,7 +85,8 @@ class Fake:
     def start(self, task, job, argv, env):
         die = self._call("start", task)
         box = self.box(task)
-        assert not box["paused"], "started a job in a frozen container"
+        if box["paused"]:
+            raise Misuse("started a job in a frozen container")
         if job not in box["jobs"]:
             box["jobs"][job] = dict(code=None, left=float(argv[0]))
             box["starts"].append(job)
@@ -96,7 +102,8 @@ class Fake:
 
     def output(self, task, job, limit):
         die = self._call("output", task)
-        assert not self.box(task)["paused"]
+        if self.box(task)["paused"]:
+            raise Misuse("read from a frozen container")
         self._done(die)
         return b"out", False
 
@@ -106,7 +113,8 @@ class Fake:
     def kill(self, task, job=None):
         die = self._call("kill", task)
         box = self.box(task)
-        assert not box["paused"]
+        if box["paused"]:
+            raise Misuse("killed in a frozen container")
         for name, item in box["jobs"].items():
             if item["code"] is None and job in (None, name):
                 item["code"] = 137
@@ -269,6 +277,8 @@ class BrokerTests(unittest.TestCase):
         for name in ("../a", "", "a/b", 3):
             with self.subTest(name), self.assertRaises(Refused):
                 self.broker.open_task(name, "python")
+        with self.assertRaises(Refused):
+            self.broker.open_task("b", ["python"])
 
     def test_oom_is_reported_and_not_retried(self):
         self.open("a")
@@ -374,17 +384,31 @@ class BrokerTests(unittest.TestCase):
     def test_one_broken_container_does_not_stop_the_others(self):
         self.open("a", "b")
         limit = self.fake.limit
+        for number, (task, error) in enumerate((("a", BackendError("boom")), ("c", ValueError("unreadable answer")))):
+            self.open(task)
 
-        def fail(task, *args):
-            if task == "a":
-                raise BackendError("boom")
-            limit(task, *args)
-        self.fake.limit = fail
-        self.broker.submit("a", "1", ["0.1"])
-        job = self.broker.submit("b", "1", ["0.1"])
-        self.until(lambda: self.ended(job))
-        self.assertEqual(self.broker.job(job)["state"], "done")
-        self.until(lambda: self.broker.task("a")["state"] == "infrastructure")
+            def fail(name, *args, task=task, error=error):
+                if name == task:
+                    raise error
+                limit(name, *args)
+            self.fake.limit = fail
+            self.broker.submit(task, "1", ["0.1"])
+            job = self.broker.submit("b", str(number), ["0.1"])
+            self.until(lambda: self.ended(job))
+            self.assertEqual(self.broker.job(job)["state"], "done")
+            self.until(lambda: self.broker.task(task)["state"] == "infrastructure")
+
+    def test_scheduler_survives_a_failed_tick(self):
+        stop, calls = threading.Event(), []
+
+        def tick():
+            calls.append(1)
+            if len(calls) == 1:
+                raise ValueError
+            stop.set()
+        self.broker.tick = tick
+        self.broker.serve(stop)
+        self.assertEqual(len(calls), 2)
 
     def test_finish_removes_the_container(self):
         self.open("a")
@@ -504,6 +528,11 @@ class PolicyTests(unittest.TestCase):
         self.assertIsNone(pick(600, 59))  # Its turn is not over.
         self.assertIsNone(policy.preempt([running], 100, 1000, 1, 60))
 
+    def test_stall_gives_up_work_whose_ram_can_be_freed(self):
+        never_ran = [Lease("l", "wait_light", 900), Lease("q", "wait_heavy", 800, mem=500)]
+        self.assertEqual(policy.stalled([*never_ran, Lease("p", "wait_heavy", 100, 10, 500)], 100, 5), "p")
+        self.assertEqual(policy.stalled(never_ran, 100, 5), "l")
+
     def test_free_slot_needs_no_preemption(self):
         leases = [Lease("r", "heavy", 0, 0, 100, 0), Lease("w", "wait_heavy", mem=100, since=50)]
         self.assertIsNone(policy.preempt(leases, 100, 1000, 2, 60))
@@ -517,7 +546,9 @@ class ConfigTests(unittest.TestCase):
             return cfg
         bad = [change("lanes", "light_slots", 0), change("lanes", "light_slots", True), change("lanes", "extra", 1),
                change("container", "user", "0:0"), change("container", "user", "root"), change("container", "cpuset", ""),
-               change("container", "tmpfs_mib", {"/a/../b": 1}), change("memory", "budget_mib", 200),
+               change("container", "cpuset", "5-3"),
+               change("container", "tmpfs_mib", {"/a/../b": 1}), change("container", "tmpfs_mib", {"/agentq": 1}),
+               change("memory", "budget_mib", 200), change("memory", "task_reserve_mib", 300),
                change("memory", "kill_available_mib", 9000), change("memory", "stall_seconds", float("nan")),
                {key: value for key, value in CFG.items() if key != "service"}]
         for cfg in bad:
