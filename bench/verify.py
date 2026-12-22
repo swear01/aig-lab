@@ -67,7 +67,7 @@ def _parse(data):
         raise ValueError("Header line 1 must describe a combinational graph. Set latch and property counts to zero.")
     if not (n <= MAX_INPUTS and 1 <= m <= 256 and count <= MAX_ANDS and n+count <= maximum <= 1000000):
         raise ValueError(f"Invalid header dimensions on line 1. Require I <= {MAX_INPUTS}, 1 <= O <= 256, "
-                         "A <= 100000 and I + A <= M <= 1000000.")
+                         f"A <= {MAX_ANDS} and I + A <= M <= 1000000.")
     binary = header[0] == b"aig"
     if binary and maximum != n + count:
         raise ValueError("Binary IDs must be dense. Set M = I + A on line 1.")

@@ -38,7 +38,7 @@ class BaselineTest(unittest.TestCase):
         good = baseline.settings(CONFIG)
         bad = [{k: v for k, v in good.items() if k != "slack"}, dict(good, extra=1), dict(good, jobs=0),
                dict(good, checkpoints_cpu_seconds=[300, 60]),
-               dict(good, checkpoints_cpu_seconds=list(range(1, 12))), dict(good, flows=[]), dict(good, restart_probability=2.0)]
+               dict(good, checkpoints_cpu_seconds=list(range(1, 12))), dict(good, flows=[]), dict(good, slack=20), dict(good, restart_probability=2.0)]
         path = self.tmp / "integer.json"
         path.write_text(json.dumps(dict(good, slack=0)))
         self.assertEqual(baseline.settings(path)["slack"], 0)

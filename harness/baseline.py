@@ -42,7 +42,7 @@ def settings(path):
         raise ValueError(f"checkpoints must be 1 to {MAX_CHECKPOINTS} increasing positive integers")
     if any(cfg[k] <= 0 for k in ("jobs", "wall_seconds", "job_cpu_seconds")):
         raise ValueError("jobs and time limits must be positive")
-    if not 0 <= cfg["slack"] or not 0 <= cfg["restart_probability"] <= 1:
+    if not 0 <= cfg["slack"] < 1 or not 0 <= cfg["restart_probability"] <= 1:
         raise ValueError("invalid slack or restart probability")
     if not cfg["flows"] or any(type(f) is not str or not f.strip() for f in cfg["flows"]):
         raise ValueError("flows must be nonempty ABC command strings")

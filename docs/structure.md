@@ -27,6 +27,6 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 
 `python3 -m harness.baseline` 對一題跑傳統工具搜尋，不呼叫模型（用法見檔頭，背景見 [issue #88](https://github.com/swear01/aig-lab/issues/88)）。`--start rtl` 從參考 RTL 出發，等於多給了電路結構；`--start truth` 只用完整真值表。
 
-- 一次執行會在每個 CPU 秒數檢查點存下當時最好的圖，短預算和長預算因此來自同一次搜尋。跨過檢查點才完成的工作不算進該檢查點，紀錄裡的 `cpu_seconds` 是存檔時刻。
+- 一次執行會在每個 CPU 秒數檢查點存下當時最好的圖，短預算和長預算因此來自同一次搜尋。跨過檢查點才完成的工作不算進該檢查點，紀錄裡的 `cpu_seconds` 是存檔時刻。短預算是長搜尋的中途成績，可能低估專為短預算調過的搜尋。正式比較短預算時，要另用該預算的設定跑。
 - CPU 秒數取自整個容器，包含合成與建圖。每張圖都由主機的窮舉驗證器核對，深度上限依 `case.json`。圖超過驗證器的 AND 上限時記為 `unverified`，不算合格。
 - 流程、預算與單次上限都在 `configs/baseline/cpu.json`。目前是草稿，還沒用公開的 IWLS 最佳值校準，結果不能稱為最強的非 LLM 方法。
