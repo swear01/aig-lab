@@ -1,0 +1,163 @@
+"""End-to-end tests with real containers and a real broker process. Small on purpose; no model is involved."""
+
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from agentq.client import Client, Rejected
+from agentq.docker import Docker, BackendError
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = json.loads((ROOT / "configs/agentq/smoke.json").read_text())
+BURN = "import sys,time\nwhile time.process_time()<float(sys.argv[1]): pass"
+
+
+def ready():
+    try:
+        docker = Docker(CFG, "probe")
+        docker.check()
+        docker.call("GET", f"/images/{CFG['images']['python']}/json")
+        return True
+    except BackendError:
+        return False
+
+
+@unittest.skipUnless(ready(), "needs local Docker with cgroup v2 and python:3.12-slim")
+class DockerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        cfg = json.loads(json.dumps(CFG))
+        cfg["container"]["cpuset"] = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
+        (self.root / "config.json").write_text(json.dumps(cfg))
+        self.client, self.broker = Client(self.root / "sock"), None
+        self.addCleanup(self.clean)
+        self.boot()
+
+    def boot(self):
+        with open(self.root / "log", "a") as log:
+            self.broker = subprocess.Popen(
+                ["nice", sys.executable, "-m", "agentq", "--config", self.root / "config.json",
+                 "--state", self.root / "state", "--socket", self.root / "sock"], cwd=ROOT, stderr=log)
+        self.until(lambda: self.client.call("GET", "/status")["admitting"])
+
+    def clean(self):
+        try:
+            instance = self.client.call("GET", "/status")["instance"]
+        except OSError:
+            self.boot()
+            instance = self.client.call("GET", "/status")["instance"]
+        self.broker.terminate()
+        self.broker.wait(20)
+        docker = Docker(CFG, instance)
+        for task in docker.names():
+            docker.remove(task)
+
+    def until(self, test, seconds=20):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if test():
+                    return
+            except (OSError, Rejected):
+                pass
+            time.sleep(0.05)
+        self.fail("condition was not reached\n" + (self.root / "log").read_text()[-2000:])
+
+    def open(self, *tasks):
+        for task in tasks:
+            self.client.call("POST", "/tasks", id=task, image="python")
+
+    def state(self, task):
+        return self.client.call("GET", f"/tasks/{task}")
+
+    def test_output_exit_code_and_isolation(self):
+        self.open("a")
+        out = self.client.run("a", "1", ["sh", "-c", "echo $AGENTQ_CPUS; id -u; ls /sys/class/net; touch /x; exit 5"])
+        self.assertEqual((out["state"], out["exit"]), ("done", 5))
+        self.assertEqual(out["output"].splitlines()[:3], ["1", "65534", "lo"])
+        self.assertIn("Read-only", out["output"])
+        out = self.client.run("a", "2", ["sh", "-c", "head -c 200000 /dev/zero | tr '\\0' x"])
+        self.assertEqual((len(out["output"]), out["truncated"]), (CFG["service"]["output_bytes"], True))
+        self.assertEqual(self.client.run("a", "3", ["sh", "-c", "exit 97"])["exit"], 97)
+        with self.assertRaises(Rejected):
+            self.client.call("POST", "/tasks/a/jobs", key="4", argv=["true"], surprise=1)
+        self.assertEqual((self.root / "sock").stat().st_mode & 0o777, 0o600)
+
+    def test_promotion_keeps_the_process_and_accounts_cpu(self):
+        self.open("a", "b")
+        argv = ["python3", "-c", "import os,sys;print(os.getpid());" + "exec(sys.argv[2])", "1.5", BURN]
+        results = {}
+        threads = [threading.Thread(target=lambda task=task: results.update({task: self.client.run(task, "1", argv)}))
+                   for task in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for task in "ab":
+            self.assertEqual((results[task]["state"], results[task]["exit"]), ("done", 0))
+            self.assertEqual(len(results[task]["output"].split()), 1)
+            out = self.client.call("POST", f"/tasks/{task}/finish")
+            self.assertEqual([wait["lane"] for wait in out["waits"]][:2], ["light", "heavy"])
+            self.assertAlmostEqual(out["cpu_seconds"], 1.5, delta=0.4)
+        self.assertGreater(max(self.state(task)["queue_seconds"] for task in "ab"), 0.5)
+
+    def test_memory_overrun_hits_one_task_only(self):
+        self.open("a", "b")
+        other = self.client.call("POST", "/tasks/b/jobs", key="1", argv=["sleep", "2"], background=True)
+        out = self.client.run("a", "1", ["python3", "-c", "x = b'x' * (400 << 20)"])
+        self.assertEqual(out["state"], "failed")
+        self.assertIn("larger mem", out["reason"])
+        self.assertEqual(self.client.run("a", "2", ["true"])["state"], "done")
+        self.until(lambda: self.client.call("GET", f"/jobs/{other['id']}")["state"] == "done")
+
+    def test_cancel_kills_descendants(self):
+        self.open("a")
+        job = self.client.call("POST", "/tasks/a/jobs", key="1", background=True,
+                               argv=["sh", "-c", "setsid sleep 300 & (sleep 301 &) ; sleep 302"])["id"]
+        self.until(lambda: self.client.call("GET", f"/jobs/{job}")["state"] == "running")
+        time.sleep(0.3)
+        start = time.monotonic()
+        self.client.call("POST", f"/jobs/{job}/cancel")
+        self.until(lambda: self.state("a")["lease"] == "idle", 5)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(self.client.call("GET", f"/jobs/{job}")["state"], "cancelled")
+
+    def test_killed_broker_neither_repeats_nor_loses_work(self):
+        self.open("a", "b")
+        argv = ["python3", "-c", "import sys;open('/work/n','a').write('x');exec(sys.argv[2])", "1.2", BURN]
+        jobs = [self.client.call("POST", f"/tasks/{task}/jobs", key="1", argv=argv, background=True)["id"] for task in "ab"]
+        for delay in (0.02, 0.1, 0.3, 0.6, 0.9):
+            time.sleep(delay)
+            self.broker.send_signal(signal.SIGKILL)
+            self.broker.wait()
+            self.boot()
+        for task, job in zip("ab", jobs):
+            self.assertEqual(self.client.run(task, "1", argv, background=True)["id"], job)
+            self.assertEqual(self.client.call("GET", f"/jobs/{job}")["state"], "done")
+            self.assertEqual(self.client.run(task, "2", ["cat", "/work/n"])["output"], "x")
+
+    def test_second_broker_is_refused(self):
+        run = subprocess.run([sys.executable, "-m", "agentq", "--config", self.root / "config.json", "--state",
+                              self.root / "state", "--socket", self.root / "other"], cwd=ROOT, capture_output=True, timeout=20)
+        self.assertEqual(run.returncode, 1)
+
+    def test_replay(self):
+        out = self.root / "replay.json"
+        subprocess.run([sys.executable, "-m", "agentq.replay", "--socket", self.root / "sock", "--agents", "6",
+                        "--scenario", ROOT / "configs/agentq/load-smoke.json", "--prefix", "r", "--out", out],
+                       cwd=ROOT, check=True, capture_output=True, timeout=90)
+        summary = json.loads(out.read_text())["summary"]
+        self.assertEqual((summary["failed_calls"], summary["oom_kills"]), (0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

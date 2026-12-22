@@ -1,0 +1,83 @@
+"""Admission decisions. Pure functions over a snapshot, so every rule can be tested without containers.
+
+A lease covers a whole task container, because the freezer and the memory limit do too.
+The light lane's growth is reserved in full, so a light job never waits for RAM held by heavy work.
+"""
+
+from dataclasses import dataclass
+
+RUNNING = ("light", "heavy")
+WAITING = ("wait_light", "wait_heavy")
+
+
+@dataclass
+class Lease:
+    task: str
+    state: str           # idle, wait_light, light, wait_heavy, heavy
+    usage: float = 0     # MiB in use now
+    base: float = 0      # MiB in use when the lease was granted
+    mem: float = 0       # MiB granted, or requested while waiting
+    since: float = 0     # start of the current state
+
+
+def charge(lease):
+    if lease.state == "heavy":
+        return max(lease.usage, lease.base + lease.mem)
+    # Frozen or idle containers cannot grow. Light growth is covered by the lane reserve.
+    return lease.base if lease.state == "light" else lease.usage
+
+
+def room(leases, capacity):
+    return capacity - sum(map(charge, leases))
+
+
+def admit(leases, now, capacity, light_slots, heavy_slots, starve):
+    """Return the waiting leases that may run now, as (task, lane)."""
+    left = room(leases, capacity)
+    count = {lane: sum(lease.state == lane for lease in leases) for lane in RUNNING}
+    out = []
+    if left >= 0:
+        for lease in _queue(leases, "wait_light")[:max(0, light_slots - count["light"])]:
+            out.append((lease.task, "light"))
+    slots = heavy_slots - count["heavy"]
+    for lease in _queue(leases, "wait_heavy"):
+        if slots < 1:
+            break
+        if lease.mem <= left:
+            out.append((lease.task, "heavy"))
+            left -= lease.mem
+            slots -= 1
+        elif now - lease.since >= starve:
+            break  # Smaller jobs may pass a large one only until it has waited long enough.
+    return out
+
+
+def preempt(leases, now, capacity, heavy_slots, turn):
+    """Pick a heavy lease that has used its turn, if pausing it lets the first waiter run."""
+    waiting = _queue(leases, "wait_heavy")
+    running = _queue(leases, "heavy")
+    if not waiting or not running or now - running[0].since < turn:
+        return None
+    first, left = waiting[0], room(leases, capacity)
+    if len(running) < heavy_slots and first.mem <= left:
+        return None
+    for victim in running:
+        if now - victim.since < turn:
+            break
+        if first.mem <= left + charge(victim) - victim.usage:
+            return victim.task
+    return None
+
+
+def stalled(leases, now, seconds):
+    """Paused work can fill RAM so that nothing fits. Name the largest holder to give up."""
+    waiting = [lease for lease in leases if lease.state in WAITING]
+    if not waiting or any(lease.state in RUNNING for lease in leases):
+        return None
+    if now - max(lease.since for lease in leases) < seconds:
+        return None
+    return max(waiting, key=lambda lease: lease.usage).task
+
+
+def _queue(leases, state):
+    return sorted((lease for lease in leases if lease.state == state), key=lambda lease: (lease.since, lease.task))

@@ -12,6 +12,8 @@
 | `configs/research/` | Astra model, task, inner and outer contracts, base plan, stream schedule and generator configuration. |
 | `harness/research*.py` | Study registration, snapshots, private partitions, post-freeze Python/RTL task generation, stream scheduling, audit and sealed comparison. See the [runbook](astra-run.md). |
 | [`harness/`](../harness/README.md) | E0 development batch, model adapters, image packaging and offline audit. |
+| [`agentq/`](agentq.md) | Standalone execution service for many concurrent agents on one host: light and heavy lanes, RAM ledger, clocks and recovery. Not used by the harness. |
+| `configs/agentq/` | Its configuration and synthetic load for tests. |
 | `scripts/` | Generators, e.g. `generate_cases.py`. |
 | `data/` | Public, checked-in data (IWLS widths, family audit). |
 | `tests/` | `python3 -m unittest discover -s tests`. Docker tests skip without a local Docker and `python:3.12-slim`. |

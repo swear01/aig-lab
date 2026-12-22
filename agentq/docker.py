@@ -1,0 +1,221 @@
+"""Container backend: Docker's HTTP API plus the host's cgroup v2 files."""
+
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+from urllib.parse import quote
+
+API = "/v1.41"
+RESULTS = "/agentq"
+MIB = 1 << 20
+# PID 1 outlives `kill -9 -1` and reaps orphans. Its short sleep is not counted as task work.
+IDLE = "while :; do sleep 2 & wait $!; done"
+# mkdir makes the start happen at most once, so recovery may issue it again.
+START = ('umask 077; mkdir "$0" 2>/dev/null || exit 97; echo $$ >"$0/pid"; "$@" >"$0/out" 2>&1 </dev/null; c=$?; '
+         'echo $c >"$0/tmp" && mv "$0/tmp" "$0/code"; exit $c')
+# A second look covers the instant between mkdir and the pid file.
+PROBE = ('for i in 1 2; do if [ -f "$0/code" ]; then echo done $(cat "$0/code"); exit; '
+         'elif [ -f "$0/pid" ] && kill -0 $(cat "$0/pid") 2>/dev/null; then echo running; exit; '
+         'elif [ ! -d "$0" ]; then echo absent; exit; fi; sleep 0.2; done; echo lost')
+FETCH = 'wc -c <"$0/out" && head -c "$1" "$0/out"'
+KILL_JOB = ('for e in /proc/[0-9]*/environ; do p=${e#/proc/}; p=${p%/environ}; '
+            '[ "$p" = $$ ] || { tr "\\0" "\\n" <"$e" | grep -qx "AGENTQ_JOB=$0" && kill -9 "$p"; } 2>/dev/null; '
+            'done; true')
+
+
+class BackendError(RuntimeError):
+    pass
+
+
+class Gone(BackendError):
+    """The container no longer runs."""
+
+
+class _Connection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("docker", timeout=30)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+class Docker:
+    def __init__(self, cfg, instance, sock="/var/run/docker.sock"):
+        self.cfg, self.instance, self.sock = cfg, instance, sock
+        self.cgroups = {}
+
+    def call(self, method, path, body=None, ok=(200, 201, 204, 304), raw=False):
+        conn = _Connection(self.sock)
+        try:
+            data = None if body is None else json.dumps(body)
+            conn.request(method, API + path, data, {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            payload = response.read()
+        except (OSError, http.client.HTTPException) as error:
+            raise BackendError(f"{method} {path}: {error}") from error
+        finally:
+            conn.close()
+        if response.status not in ok:
+            text = payload.decode(errors="replace")[:300]
+            kind = Gone if response.status == 404 or "is not running" in text else BackendError
+            raise kind(f"{method} {path}: {response.status} {text}")
+        return payload if raw else json.loads(payload) if payload.strip() else None
+
+    def check(self):
+        info = self.call("GET", "/info")
+        if info.get("CgroupVersion") != "2":
+            raise BackendError("this adapter needs cgroup v2")
+
+    def name(self, task):
+        return f"agentq-{self.instance}-{task}"
+
+    def create(self, task, image, limit_mib):
+        """Create and start the container. Safe to repeat."""
+        box = self.cfg["container"]
+        uid, gid = box["user"].split(":")
+        sizes = {**box["tmpfs_mib"], RESULTS: box["results_mib"]}
+        host = dict(NetworkMode="none", ReadonlyRootfs=True, CapDrop=["ALL"], SecurityOpt=["no-new-privileges"],
+                    PidsLimit=box["pids"], CpusetCpus=box["cpuset"], ShmSize=box["shm_mib"] * MIB,
+                    Memory=int(limit_mib * MIB), MemorySwap=int(limit_mib * MIB), OomScoreAdj=1000,
+                    LogConfig={"Type": "none"},
+                    Tmpfs={path: f"size={size}m,uid={uid},gid={gid},mode=0700,nosuid,nodev"
+                           for path, size in sizes.items()})
+        body = dict(Image=self.cfg["images"][image], Entrypoint=["sh", "-c", IDLE], Cmd=[], User=box["user"],
+                    WorkingDir=next(iter(box["tmpfs_mib"]), "/"), Labels={"agentq.instance": self.instance},
+                    HostConfig=host)
+        self.call("POST", f"/containers/create?name={quote(self.name(task))}", body, ok=(201, 409))
+        self.call("POST", f"/containers/{self.name(task)}/start")
+
+    def remove(self, task):
+        self.cgroups.pop(task, None)
+        self.call("DELETE", f"/containers/{self.name(task)}?force=true&v=true", ok=(204, 404))
+
+    def names(self):
+        query = quote(json.dumps({"label": [f"agentq.instance={self.instance}"]}))
+        prefix = f"/agentq-{self.instance}-"
+        return {item["Names"][0].removeprefix(prefix)
+                for item in self.call("GET", f"/containers/json?all=true&filters={query}")}
+
+    def paused(self, task):
+        state = self.call("GET", f"/containers/{self.name(task)}/json")["State"]
+        if not state["Running"]:
+            raise Gone(f"container of {task} is not running")
+        return state["Paused"]
+
+    def freeze(self, task, on):
+        if self.paused(task) != on:
+            self.call("POST", f"/containers/{self.name(task)}/{'pause' if on else 'unpause'}")
+
+    def limit(self, task, mib, cpus, weight):
+        size = int(mib * MIB)
+        self.call("POST", f"/containers/{self.name(task)}/update",
+                  dict(Memory=size, MemorySwap=size, CpuPeriod=100000, CpuQuota=int(cpus * 100000), CpuShares=weight))
+
+    def start(self, task, job, argv, env):
+        body = dict(Cmd=["sh", "-c", START, f"{RESULTS}/{job}", *argv],
+                    Env=[f"{key}={value}" for key, value in env.items()])
+        run = self.call("POST", f"/containers/{self.name(task)}/exec", body)["Id"]
+        self.call("POST", f"/exec/{run}/start", {"Detach": True})
+        return run
+
+    def poll(self, task, job, run):
+        """Return ("running"|"done"|"lost"|"absent", exit code or None)."""
+        if run:
+            try:
+                state = self.call("GET", f"/exec/{run}/json")
+                if state["Running"] or state["ExitCode"] is None:
+                    return "running", None
+                if state["ExitCode"] != 97:  # 97 may mean that an earlier start won.
+                    return "done", state["ExitCode"]
+            except Gone:
+                pass
+        words = self.shell(task, PROBE, f"{RESULTS}/{job}").decode().split()
+        return words[0], int(words[1]) if len(words) > 1 else None
+
+    def output(self, task, job, limit):
+        data = self.shell(task, FETCH, f"{RESULTS}/{job}", str(limit))
+        size, _, text = data.partition(b"\n")
+        return text, int(size or 0) > limit
+
+    def forget(self, task, job):
+        self.shell(task, 'rm -rf "$0"', f"{RESULTS}/{job}")
+
+    def kill(self, task, job=None):
+        """Kill one job by its inherited marker, or everything in the container."""
+        self.shell(task, KILL_JOB if job else "kill -9 -1; true", str(job or "sh"))
+
+    def shell(self, task, script, *args):
+        run = self.call("POST", f"/containers/{self.name(task)}/exec",
+                        dict(Cmd=["sh", "-c", script, *args], AttachStdout=True, AttachStderr=True))["Id"]
+        data, out = self.call("POST", f"/exec/{run}/start", {"Detach": False, "Tty": False}, raw=True), b""
+        while len(data) >= 8:
+            size = int.from_bytes(data[4:8], "big")
+            if data[0] == 1:
+                out += data[8:8 + size]
+            data = data[8 + size:]
+        return out
+
+    def _cgroup(self, task):
+        if task not in self.cgroups:
+            state = self.call("GET", f"/containers/{self.name(task)}/json")["State"]
+            if not state["Running"]:
+                raise Gone(f"container of {task} is not running")
+            path = Path(f"/proc/{state['Pid']}/cgroup").read_text().strip().split("::", 1)[1]
+            self.cgroups[task] = state["Pid"], Path("/sys/fs/cgroup" + path)
+        return self.cgroups[task]
+
+    def sample(self, task):
+        """Read CPU seconds, MiB in use, peak MiB, OOM kills and the number of task processes."""
+        try:
+            init, path = self._cgroup(task)
+            stat = _pairs(path / "memory.stat")
+            usage = int((path / "memory.current").read_text()) - stat["active_file"] - stat["inactive_file"]
+            return dict(cpu=_pairs(path / "cpu.stat")["usage_usec"] / 1e6, usage=max(0, usage) / MIB,
+                        peak=int((path / "memory.peak").read_text()) / MIB,
+                        oom=_pairs(path / "memory.events")["oom_kill"],
+                        procs=_work(init, (path / "cgroup.procs").read_text().split()))
+        except OSError as error:
+            self.cgroups.pop(task, None)
+            raise Gone(f"container of {task} has no cgroup") from error
+
+
+def _pairs(path):
+    return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
+
+
+def _work(init, pids):
+    """Count processes other than PID 1 and its one idle sleep."""
+    count, idle = 0, False
+    for pid in map(int, pids):
+        if pid == init:
+            continue
+        try:
+            head, rest = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)
+        except OSError:
+            continue
+        fields = rest.split()
+        if fields[0] == "Z":
+            continue
+        spent = int(fields[11]) + int(fields[12])
+        if not idle and int(fields[1]) == init and spent < 2 and head.split("(", 1)[1] in ("sleep", "sh"):
+            idle = True
+            continue
+        count += 1
+    return count
+
+
+def host(path):
+    """Available RAM in MiB, memory pressure if the kernel reports it, and free disk in MiB."""
+    lines = Path("/proc/meminfo").read_text().splitlines()
+    available = next(int(line.split()[1]) for line in lines if line.startswith("MemAvailable:")) / 1024
+    try:
+        psi = float(Path("/proc/pressure/memory").read_text().split("avg10=", 1)[1].split()[0])
+    except OSError:
+        psi = None
+    return dict(available=available, psi=psi, disk=shutil.disk_usage(os.fspath(path)).free / MIB)
