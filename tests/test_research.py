@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from harness import adapters, codex, research as r
+from harness import adapters, codex, research as r, research_finish as finish
 from harness.common import assignments, dump, fingerprint, load_config, read
 from harness.research_runtime import CONFIG, check_inner, digest
 
@@ -69,7 +69,8 @@ class Study(unittest.TestCase):
     @staticmethod
     def quota(folder, batch):
         with (folder / "codex-quota.jsonl").open("a") as f:
-            print(json.dumps(dict(primary=dict(resetsAt=1, usedPercent=5), allowed=True)), file=f)
+            print(json.dumps(dict(primary=dict(resetsAt=1, usedPercent=5), allowed=True,
+                                  subscription_stop_percent=batch["subscription_stop_percent"])), file=f)
         return True
 
     def dispatch(self, path, batch, truth, done):
@@ -332,6 +333,12 @@ class Study(unittest.TestCase):
         return row
 
     def test_generated_stream_only_materializes_current_panel(self):
+        self.generated_stream(False)
+
+    def test_finish_only_remaining_frozen_pairs(self):
+        self.generated_stream(True)
+
+    def generated_stream(self, extend):
         base = self.root.parent
         self.root = base / "generated"
         exposure = base / "exposure.json"
@@ -376,7 +383,66 @@ class Study(unittest.TestCase):
             self.advance()
             revealed = read(self.root / "r1-outer/exposure.json")
             self.assertFalse({v["case"] for v in revealed.values()} & reg["index"]["heldout"].keys())
+            if extend:
+                reg, h, decision = self.decision()
+                decision["action"] = "reject"
+                r.review(self.root, reg, h, decision)
+                self.advance()
+                self.advance()
+                self.advance()
+                self.advance()
+                r.review(self.root, *self.decision())
+                self.finish_pairs()
+                return
             record = next((self.root / "draws").glob("*/draw.json"))
             dump(record, {})
             with self.assertRaisesRegex(ValueError, "changed problem draw"):
                 r.validate(self.root)
+
+    def finish_pairs(self):
+        args = r.argparse.Namespace(start="r2-origin", stage="r2-origin", runs=10,
+                                   stop_percent=33, reason="operator approval")
+        initial = read(self.root / "registration.json")
+        for name in ("r2-origin", "r2-current", "final-current", "final-origin"):
+            args.stage = name
+            r.prepare(self.root, *r.validate(self.root))
+            folder = self.root / name
+            batch = read(folder / "batch.json")
+            with self.assertRaises(ValueError):
+                finish.finish(self.root, r.argparse.Namespace(**dict(vars(args), runs=11)), "admin")
+            self.assertFalse((folder / "subscription-extension.json").exists())
+            if name == args.start:
+                with patch.object(r.dispatcher, "dispatch", return_value="quota_review") as gate:
+                    self.assertEqual(finish.finish(self.root, args, "admin"), os.EX_TEMPFAIL)
+                    self.assertEqual(gate.call_args.args[1]["subscription_stop_percent"], 33)
+                self.assertFalse((folder / "usage.json").exists())
+            with self.assertRaises(ValueError):
+                finish.finish(self.root, args, "changed")
+            self.assertIsNone(finish.finish(self.root, args, "admin"))
+            self.assertEqual(read(folder / "batch.json"), batch)
+            self.assertEqual(read(folder / "subscription-extension.json"),
+                             read(self.root / "history.json")["stages"][-1]["extension"])
+            with self.assertRaises(ValueError):
+                finish.finish(self.root, args, "admin")
+        self.assertEqual(read(self.root / "registration.json"), initial)
+        reg, h, cfg, _ = r.validate(self.root)
+        args.stage = None
+        args.lock = self.root / "disclosures.json"
+        dump(args.lock, {})
+        receipt = folder / "subscription-extension.json"
+        original = read(receipt)
+        dump(receipt, {})
+        with self.assertRaisesRegex(ValueError, "receipt"):
+            finish.finish(self.root, args, "admin")
+        dump(receipt, original)
+        with self.assertRaisesRegex(ValueError, "thresholds"):
+            finish.check_log(folder, 30)
+        finish.finish(self.root, args, "admin")
+        args.report, args.lock = True, None
+        finish.finish(self.root, args, "admin")
+        result = read(self.root / "results.json")
+        finish.finish(self.root, args, "admin")
+        self.assertEqual(result, read(self.root / "results.json"))
+        self.assertEqual(read(self.root / "subscription-groups.json")["panels"],
+                         dict(r0=30, r1=30, r2=33, final=33))
+        self.assertEqual(set(result["evaluations"]), {"r0", "r1", "r2"})
