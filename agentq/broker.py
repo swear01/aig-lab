@@ -75,7 +75,8 @@ class Broker:
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
                                       or not 0 < value < float("inf")):
                 raise Refused(400, f"{name} must be a positive number")
-        spec = json.dumps(dict(argv=argv, cpus=cpus, mem=mem, background=background))
+        cpus, mem = (None if value is None else float(value) for value in (cpus, mem))
+        spec = json.dumps(dict(argv=argv, cpus=cpus, mem=mem))  # How the caller waits is not part of the job.
         with self.store.lock:
             row = self._open(task)
             old = self.store.one("SELECT * FROM jobs WHERE task=? AND key=?", task, key)
@@ -357,6 +358,8 @@ class Broker:
     def _apply(self, task):
         """Make the container match its recorded lease, then start the jobs the lease covers."""
         row = self._open(task)
+        if row["state"] != "open":
+            return  # Finished since this tick began; the next one removes the container.
         lanes = self.cfg["lanes"]
         if row["lease"] == "wait_heavy" and not row["applied"] and (row["procs"] or self._jobs(task, "running")):
             self.backend.freeze(task, True)
