@@ -1,0 +1,11 @@
+{
+  "name": "performance-only-core",
+  "cpuset": "24-27",
+  "seconds": 1200,
+  "children": 0,
+  "profile": [[7, 5, 35], [9, 6, 60], [11, 9, 110]],
+  "profile_seed": 381922,
+  "trace_seeds": [7919, 8861],
+  "trace_steps": 2048,
+  "prompt": "Improve only the execution speed of the supplied single-thread C++ AIG optimizer in /work/environment/pearl.cpp. Profile on the independent inputs under /work/development. Keep exactly the same RNG draws, candidate enumeration and order, scores, acceptance, restart, output, step order, single thread, command interface and all instrumentation. Do not alter timing, counters, trace hooks, compile options, include files or resource use policies. No input-specific special cases or precomputed answers. Compile with {compiler}. Usage: executable depth seconds seed < input.aag. For fixed steps set AIG_TRACE_STEPS to the count; compare stderr and stdout exactly. Save only the edited pearl.cpp in /work/environment alongside the unchanged header. Report optimizations and profile evidence in your response. You have {seconds} seconds. {tool_info}"
+}

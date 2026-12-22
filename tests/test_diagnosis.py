@@ -75,3 +75,23 @@ class Behavior(unittest.TestCase):
             (root/"codex-quota.jsonl").write_text("")
             with self.assertRaisesRegex(ValueError, "missing quota"):
                 b.projection(root, [dict(name=".")], 4)
+
+
+class Speed(unittest.TestCase):
+    def test_independent_profiles(self):
+        from harness import diagnostic_speed as speed
+        from bench.verify import _parse, _order
+        cfg = d.read(speed.SPEED)
+        profiles = speed.profiles(cfg)
+        self.assertEqual(profiles, speed.profiles(cfg))
+        for (n,m,k),text in zip(cfg["profile"], profiles.values(), strict=True):
+            graph = _parse(text.encode())
+            self.assertEqual(len(_order(*graph)[0]), k)
+            self.assertEqual(len(graph[1]), m)
+            self.assertEqual(len(graph[0]), n)
+
+    def test_hooks_require_unique_anchor(self):
+        from harness.diagnostic_speed import change
+        for text in ("absent", "hook hook"):
+            with self.assertRaises(ValueError):
+                change(text,"hook","instrument")
