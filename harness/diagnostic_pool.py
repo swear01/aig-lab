@@ -4,9 +4,8 @@ from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
-import select
 import socket
-import subprocess
+import sys
 import time
 
 from bench import resources, run
@@ -31,7 +30,7 @@ def machine(root, reg):
     actual = identity.verify_image(docker, reg["image"])
     model = next(l.split(":", 1)[1].strip() for l in Path("/proc/cpuinfo").read_text().splitlines()
                  if l.startswith("model name"))
-    return dict(commit=pin(), host=host, cpu_model=model, profile=profile, resources_sha256=run.digest(raw),
+    return dict(commit=pin(), python=sys.version, host=host, cpu_model=model, profile=profile, resources_sha256=run.digest(raw),
                 identity=actual, references=DOCS, registration=digest(reg), config=cpu)
 
 
@@ -86,22 +85,21 @@ arm=sys.argv[2]
 cfg=plan['generation']
 if arm=='origin':
     os.chdir('material')
-    subprocess.run(['python3','gen.py'],check=True)
-    subprocess.run([*plan['cpu']['compiler'],'s.cpp','-o','generate'],check=True)
-    raw=Path('start').read_bytes()
-    assert subprocess.check_output(['python3','build.py','start'])==Path('origin-start.aag').read_bytes()
+if sys.argv[3]=='setup':
+    if arm=='origin':
+        subprocess.run(['python3','gen.py'],check=True)
+        subprocess.run([*plan['cpu']['compiler'],'s.cpp','-o','generate'],check=True)
+        assert subprocess.check_output(['python3','build.py','start'])==Path('origin-start.aag').read_bytes()
+    print(sys.version)
+elif arm=='origin':
+    Path('out').unlink(missing_ok=True)
+    subprocess.run(['./generate',sys.argv[3],'out'],input=Path('start').read_bytes(),stderr=subprocess.PIPE,check=True)
+    if Path('out').exists():
+        sys.stdout.buffer.write(subprocess.check_output(['python3','build.py','out']))
 else:
     g=Aig.read('material/current-start.aag')
-for line in sys.stdin:
-    seed=int(line)
-    if arm=='origin':
-        Path('out').unlink(missing_ok=True)
-        subprocess.run(['./generate',str(seed),'out'],input=raw,stderr=subprocess.PIPE,check=True)
-        graph=subprocess.check_output(['python3','build.py','out']).decode() if Path('out').exists() else None
-    else:
-        graph=ascii_aig(polish(g,seconds=cfg['polish_seconds'],limit=plan['depth'],
-                               jobs=cfg['jobs'],seed=seed))
-    print(json.dumps(graph),flush=True)
+    print(ascii_aig(polish(g,seconds=cfg['polish_seconds'],limit=plan['depth'],
+                           jobs=cfg['jobs'],seed=int(sys.argv[3]))),end='')
 """
 
 
@@ -112,24 +110,19 @@ def produce(root, arm, pair, batch, reg, accept):
     files = ["current-start.aag"] if arm == "current" else ["s.cpp", "gen.py", "build.py", "origin-start.aag"]
     with reserve(batch["profile"], pair), sandbox(out, batch, pair) as (docker, name, record):
         send(docker, name, reg, root, files)
-        cmd = [*docker, "exec", "-i", name, "python3", "-B", "-c", _GENERATE, json.dumps(plan), arm]
-        with (out / "errors.log").open("wb") as log, subprocess.Popen(
-                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log) as proc:
+        cmd = [*docker, "exec", name, "python3", "-B", "-c", _GENERATE, json.dumps(plan), arm]
+        timeout = batch["config"]["preflight_seconds"]
+        record["guest_python"] = run.checked([*cmd, "setup"], timeout).stdout.decode().strip()
+        for index in range(plan["generation"]["attempts"]):
+            seed = plan["generation"]["seed"] + index
             try:
-                for index in range(plan["generation"]["attempts"]):
-                    seed = plan["generation"]["seed"] + index
-                    proc.stdin.write(f"{seed}\n".encode())
-                    proc.stdin.flush()
-                    require(select.select([proc.stdout], [], [], batch["config"]["preflight_seconds"])[0],
-                            "generator timeout")
-                    line = proc.stdout.readline()
-                    require(line, "generator stopped, see private errors.log")
-                    raw = json.loads(line)
-                    if accept(arm, seed, raw.encode() if raw else None):
-                        break
-            finally:
-                proc.stdin.close()
-            require(proc.wait(timeout=batch["config"]["preflight_seconds"]) == 0, "generator failure")
+                data = run.checked([*cmd, str(seed)], timeout).stdout
+                if accept(arm, seed, data):
+                    break
+            except Exception as error:
+                with (root / "pool/attempts.jsonl").open("a") as log:
+                    print(json.dumps(dict(arm=arm, seed=seed, selected=False, error=type(error).__name__)), file=log)
+                raise
     dump(out / "run.json", record)
 
 
@@ -146,16 +139,16 @@ def build(root):
     chosen = {k: [] for k in plan["source_areas"]}
 
     def accept(arm, seed, data):
-        row = dict(arm=arm, seed=seed, selected=False)
+        row = dict(arm=arm, seed=seed, selected=False, reason="no candidate")
         if data:
             verdict = check_graph(data, truth, plan)
-            row.update(ands=verdict["ands"], depth=verdict["depth"], sha256=run.digest(data))
+            row.update(reason="area", ands=verdict["ands"], depth=verdict["depth"], sha256=run.digest(data))
             if verdict["ands"] == plan["start_ands"]:
                 key = structure(data, plan["operand_bits"])
-                row["structure"] = key
+                row.update(structure=key, reason="duplicate")
                 if key not in unique:
                     unique.add(key)
-                    row.update(selected=True, file=f"{arm}-{len(chosen[arm])}.aag")
+                    row.update(reason="eligible", selected=True, file=f"{arm}-{len(chosen[arm])}.aag")
                     (pool / row["file"]).write_bytes(data)
                     chosen[arm].append(row)
         with (pool / "attempts.jsonl").open("a") as log:
@@ -167,6 +160,7 @@ def build(root):
         require(len(chosen[arm]) == 1, "originals must be distinct")
     for i, arm in enumerate(chosen):
         produce(root, arm, batch["config"]["slots"][i], batch, reg, accept)
+    dump(pool / "counts.json", {a: len(xs) for a, xs in chosen.items()})
     require(all(len(xs) == plan["graphs_per_source"] for xs in chosen.values()), "insufficient distinct graphs")
     dump(pool / "frozen.json", dict(graphs=chosen, attempts=sha(pool / "attempts.jsonl"),
                                     batch=sha(pool / "batch.json")))

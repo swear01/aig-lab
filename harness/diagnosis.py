@@ -2,7 +2,6 @@
 import argparse
 import ast
 import itertools
-import json
 import math
 import os
 from pathlib import Path
@@ -20,7 +19,7 @@ from harness.research import require, sha
 from harness.research_runtime import REFERENCES, digest
 
 PLAN = ROOT / "configs/diagnostic/plan.json"
-DOCS = REFERENCES + ["docs/protocol.md#四數相乘診斷"]
+DOCS = REFERENCES + [f"docs/{x}.md#四數相乘診斷" for x in ("proposal", "protocol", "environment")]
 
 
 def check_root(root):
@@ -89,8 +88,8 @@ def blocks(plan, seed):
 
 
 def note(cfg, kind):
-    texts = [cfg[k].encode("ascii") for k in ("neutral", "reminder")]
-    return cfg[kind].encode("ascii").ljust(max(map(len, texts))) + b"\n"
+    require(len(cfg["neutral"]) == len(cfg["reminder"]), "different note lengths")
+    return cfg[kind].encode("ascii") + b"\n"
 
 
 def extract(folder, rec, calls, package):
@@ -130,7 +129,9 @@ def register(root, old):
         return math.prod((x >> i) % (1 << width) for i in range(0, plan["inputs"], width))
     truth = b"\n".join(bytes(48 + (product(x) >> i & 1)
                            for x in reversed(range(1 << plan["inputs"]))) for i in range(plan["outputs"]))
-    pair = {x["stage"]["arm"]: x for x in history["stages"] if x["stage"].get("panel") == plan["source_panel"]}
+    matches = [x for x in history["stages"] if x["stage"].get("panel") == plan["source_panel"]]
+    pair = {x["stage"]["arm"]: x for x in matches}
+    require(len(matches) == 2 and set(pair) == {"origin", "current"}, "incomplete source panel")
     require(pair["origin"]["stage"]["snapshot"] == panel["left"] == history["snapshots"][0]
             and pair["current"]["stage"]["snapshot"] == panel["right"] == history["snapshots"][1]
             and pair["origin"]["stage"]["order"] == pair["current"]["stage"]["order"], "wrong source pair")
@@ -157,7 +158,9 @@ def register(root, old):
         source[arm] = dict(snapshot=stage["snapshot"], run=item["runs"][label])
         trees.verify(old / "store", stage["snapshot"], base, policy)
         for role, count in (("start", plan["source_areas"][arm]), ("original", plan["start_ands"])):
-            event = next(e for e in rec["calls"] if e["status"] == "passed" and e["verdict"]["ands"] == count)
+            events = [e for e in rec["calls"] if e["status"] == "passed" and e["verdict"]["ands"] == count]
+            require(len(events) == 1, "ambiguous source graph")
+            event, = events
             data = (path / event["id"] / "candidate.aiger").read_bytes()
             require(r.run.digest(data) == event["artifacts"]["candidate.aiger"]
                     and check_graph(data, truth, plan)["ands"] == count, "wrong archived graph")

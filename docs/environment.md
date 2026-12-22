@@ -2,6 +2,10 @@
 
 [研究提案](./proposal.md) · [工具架構](./tools.md) · [題單](./benchmarks.md)
 
+## 四數相乘診斷
+
+A 專用 configs/diagnostic/cpu.json 取代四核 CPU 設定，單執行緒、4 GiB、禁用 swap 和 GPU。逐槽鎖住實體 P 核及其同核執行緒，只派前者，與 B 分機。B 沿用 Astra 單槽與隔離。主機間只經 SSH 移交新登錄、摘要和診斷材料，私有目錄限操作帳號讀寫。不得傳憑證。詳見[執行規格](protocol.md#四數相乘診斷)。
+
 ## Astra 自主研究
 
 本節配合 [Astra 執行規格](./protocol.md#astra-自主研究)。新線隔離內外圈，以下既有 E 系列的「外圈可看全部資料」、沿用 E3 提示及可改提示規則僅供原批次使用。新線仍沿用共同的主機資源、獨立驗收與稽核要求。
