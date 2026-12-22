@@ -89,3 +89,16 @@ taskset -c "$SLOT" "${ctl[@]}" report
 ## 介面
 
 沿用 E3 的固定工具映像作基底。原策略說明由唯讀的中性資源檔覆蓋，固定工作區入口是 `/work/INDEX.txt`。內圈使用 `run_python`、`submit`，外圈只有 `run_python`，啟用助手時主模型另有 `delegate`。模型自行讀取 `/work/environment` 下的低位階文件。固定 app-server 隔離、上層指令與原生上下文壓縮。與 Freehand 的差異包括領域工具、動態工具介面、無可編輯原生歷史及只回報剩餘時間。外圈只能交付此目錄的內容，沒有正式提交入口。各場次重新複製檔案。
+
+### 多機首輪耗盡後的補充工具
+
+僅限[已修訂的配對補充](protocol.md#多機首輪的來源補充)。從原控制器乾淨工作樹執行，另指定包含補充工具的乾淨合併版 OP 和[私有來源根目錄](original-sources.md) SOURCE。保持原主機、系統 Python 和原設定槽位，沿用相同訂閱與額度檢查。
+
+```sh
+taskset -c "$SLOT" /usr/bin/python3 -I -B "$OP/harness/fleet_supplement.py" --root "$STUDY" --sources "$SOURCE" register
+taskset -c "$SLOT" /usr/bin/python3 -I -B "$OP/harness/fleet_supplement.py" --root "$STUDY" --sources "$SOURCE" stage
+```
+
+register 先查原停止點、外圈和開發收據，固定增補種子及來源身分。stage 核對兩次重播，窮舉比對全部原語言設定，再從合格家族洗牌補充。確認成功才由原 fleet prepare 一次提交已存在的整組題，接著用上述工具的 check 核實原控制器已接收。失敗保留原件並停下核查，禁止換種子重抽。不可對此登錄重新執行原生成器補題。
+
+依原流程 heldout、稽核、鎖定。補充工具 report 會呼叫原報告並另存分層結果，重做兩次比對。來源摘要、資格判斷、選樣順序及核驗證據留在私有 source-supplement/。控制器和工作端維持原版，模型看不到增補身分。
