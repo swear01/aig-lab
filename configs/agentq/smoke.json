@@ -1,0 +1,21 @@
+{
+  "purpose": "Synthetic tests on a busy workstation only. Never use for experiments.",
+  "images": {"python": "python:3.12-slim"},
+  "container": {
+    "user": "65534:65534", "pids": 64, "cpuset": "2-3", "shm_mib": 16, "results_mib": 4,
+    "tmpfs_mib": {"/work": 64, "/tmp": 16}
+  },
+  "lanes": {
+    "light_slots": 2, "light_cpus": 1, "light_mem_mib": 64, "light_cpu_seconds": 0.5, "light_mem_fraction": 0.7,
+    "light_weight": 1024, "heavy_slots": 1, "heavy_cpus": 1, "heavy_cpus_max": 2, "heavy_mem_mib": 128,
+    "heavy_weight": 128, "heavy_turn_seconds": 2, "starve_seconds": 5
+  },
+  "memory": {
+    "budget_mib": 512, "task_reserve_mib": 32, "stop_available_mib": 8192, "kill_available_mib": 4096,
+    "stop_psi_some_avg10": 50, "stall_seconds": 5
+  },
+  "service": {
+    "tasks": 8, "output_bytes": 65536, "tick_seconds": 0.05, "wait_seconds": 20, "min_free_disk_mib": 10240,
+    "backend_errors": 5
+  }
+}

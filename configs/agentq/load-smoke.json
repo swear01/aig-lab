@@ -1,0 +1,11 @@
+{
+  "image": "python",
+  "tasks": [
+    [{"think": 0.2, "cpu": 0.05, "procs": 1, "mem_mib": 1}, {"think": 0.2, "cpu": 1.5, "procs": 1, "mem_mib": 8}],
+    [{"think": 0.1, "cpu": 0.05, "procs": 1, "mem_mib": 1}, {"think": 0.3, "cpu": 0.05, "procs": 1, "mem_mib": 1}],
+    [{"think": 0.3, "cpu": 0.1, "procs": 2, "mem_mib": 1}, {"think": 0.1, "cpu": 0.05, "procs": 1, "mem_mib": 1}],
+    [{"think": 0.1, "cpu": 1.5, "procs": 1, "mem_mib": 45}, {"think": 0.1, "cpu": 0.05, "procs": 1, "mem_mib": 1}],
+    [{"think": 0.2, "cpu": 0.05, "procs": 1, "mem_mib": 1}, {"think": 0.2, "cpu": 0.05, "procs": 1, "mem_mib": 1}],
+    [{"think": 0.1, "cpu": 0.1, "procs": 1, "mem_mib": 1}, {"think": 0.2, "cpu": 0.05, "procs": 1, "mem_mib": 1}]
+  ]
+}
