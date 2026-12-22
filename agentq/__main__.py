@@ -26,11 +26,12 @@ def main():
     cfg = config.load(args.config)
     os.umask(0o077)
     args.state.mkdir(parents=True, exist_ok=True)
-    lock = open(args.state / "lock", "w")
+    locks = [open(path, "w") for path in (args.state / "lock", f"{args.socket}.lock")]
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for lock in locks:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        parser.exit(1, "another broker is using this state directory\n")
+        parser.exit(1, "another broker is using this state directory or socket\n")
     broker = Broker(cfg, Store(args.state / "state.db"),
                     lambda cfg, instance: Docker(cfg, instance, args.runtime), args.state)
     broker.backend.check()

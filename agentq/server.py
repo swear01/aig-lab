@@ -65,6 +65,7 @@ class Handler(BaseHTTPRequestHandler):
         except Refused as error:
             self.reply(error.status, {"error": str(error)})
         except ValueError:
+            self.close_connection = True  # The body may still be unread.
             self.reply(400, {"error": "malformed request"})
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True  # The job goes on; the client can ask again by key or id.
@@ -107,7 +108,7 @@ class Server(ThreadingHTTPServer):
 
     def server_bind(self):
         try:
-            os.unlink(self.server_address)  # The state directory lock proves that no other broker owns it.
+            os.unlink(self.server_address)  # The lock beside it proves that no other broker owns it.
         except FileNotFoundError:
             pass
         self.socket.bind(self.server_address)

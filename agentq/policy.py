@@ -70,13 +70,16 @@ def preempt(leases, now, capacity, heavy_slots, turn):
 
 
 def stalled(leases, now, seconds):
-    """Paused work can fill RAM so that nothing fits. Name the largest holder to give up."""
+    """Paused work can fill RAM so that nothing fits. Name the largest holder to give up.
+
+    Work that never ran (base 0) frees nothing, so it is only the last resort.
+    """
     waiting = [lease for lease in leases if lease.state in WAITING]
     if not waiting or any(lease.state in RUNNING for lease in leases):
         return None
     if now - max(lease.since for lease in leases) < seconds:
         return None
-    return max(waiting, key=lambda lease: lease.usage).task
+    return max(waiting, key=lambda lease: (lease.base > 0, lease.usage)).task
 
 
 def _queue(leases, state):

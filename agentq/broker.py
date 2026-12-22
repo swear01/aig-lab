@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -36,7 +37,7 @@ class Broker:
     def open_task(self, task, image):
         if not isinstance(task, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", task):
             raise Refused(400, "id must be 1-64 letters, digits, dots, dashes or underscores")
-        if image not in self.cfg["images"]:
+        if not isinstance(image, str) or image not in self.cfg["images"]:
             raise Refused(400, "image is not in the configuration")
         memory, service = self.cfg["memory"], self.cfg["service"]
         with self.store.lock:
@@ -172,7 +173,10 @@ class Broker:
 
     def serve(self, stop):
         while not stop.is_set():
-            self.tick()
+            try:
+                self.tick()
+            except Exception:
+                log.exception("scheduler tick failed")
             with self.changed:
                 if not stop.is_set():
                     self.changed.wait(self.cfg["service"]["tick_seconds"])
@@ -367,13 +371,15 @@ class Broker:
         """Contain one container's failure. Repeated failures end that task as an infrastructure error."""
         try:
             action(task)
-        except BackendError as error:
+        except sqlite3.Error:
+            raise  # The store failed, not this container.
+        except Exception as error:
             if isinstance(error, Gone) and self._open(task)["state"] == "open":
                 return self._lost(task, f"container lost: {error}")
             if task not in self.failed:
                 self.errors[task] = self.errors.get(task, 0) + 1
                 self.failed.add(task)
-            log.warning("%s: %s", task, error)
+            log.warning("%s: %r", task, error, exc_info=not isinstance(error, BackendError))
             if self.errors[task] >= self.cfg["service"]["backend_errors"]:
                 self._lost(task, f"container runtime failed: {error}")
 

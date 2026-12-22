@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -146,9 +147,34 @@ class DockerTests(unittest.TestCase):
             self.assertEqual(self.client.run(task, "2", ["cat", "/work/n"])["output"], "x")
 
     def test_second_broker_is_refused(self):
-        run = subprocess.run([sys.executable, "-m", "agentq", "--config", self.root / "config.json", "--state",
-                              self.root / "state", "--socket", self.root / "other"], cwd=ROOT, capture_output=True, timeout=20)
-        self.assertEqual(run.returncode, 1)
+        for state, sock in (("state", "other"), ("other", "sock")):
+            run = subprocess.run([sys.executable, "-m", "agentq", "--config", self.root / "config.json", "--state",
+                                  self.root / state, "--socket", self.root / sock], cwd=ROOT, capture_output=True, timeout=20)
+            self.assertEqual(run.returncode, 1)
+        self.assertTrue(self.client.call("GET", "/status")["admitting"])
+
+    def test_malformed_length_closes_the_connection(self):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(10)
+            sock.connect(str(self.root / "sock"))
+            sock.sendall(b"POST /tasks HTTP/1.1\r\nHost: x\r\nContent-Length: x\r\n\r\nGET /status HTTP/1.1\r\nHost: x\r\n\r\n")
+            data = b""
+            while part := sock.recv(65536):
+                data += part
+        self.assertEqual(data.count(b"HTTP/1.1 "), 1)
+        self.assertIn(b" 400 ", data)
+
+    def test_image_environment_and_short_client_timeout(self):
+        self.open("a")
+        out = Client(self.root / "sock", timeout=1).run("a", "1", ["sh", "-c", "sleep 1.5; echo $PYTHON_VERSION"])
+        self.assertTrue(out["output"].startswith("3.12"))
+
+    def test_orphaned_sleep_counts_as_work_until_it_ends(self):
+        self.open("a")
+        self.client.run("a", "1", ["sh", "-c", "sleep 3 & exit 0"])
+        time.sleep(0.5)
+        self.assertEqual(self.state("a")["lease"], "light")
+        self.until(lambda: self.state("a")["lease"] == "idle", 6)
 
     def test_replay(self):
         out = self.root / "replay.json"

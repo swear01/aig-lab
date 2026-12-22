@@ -196,9 +196,13 @@ class V2:
 
     def read(self):
         stat = _pairs(self.path / "memory.stat")
-        return (_pairs(self.path / "cpu.stat")["usage_usec"] / 1e6,
-                int((self.path / "memory.current").read_text()) - stat["active_file"] - stat["inactive_file"],
-                int((self.path / "memory.peak").read_text()), _pairs(self.path / "memory.events")["oom_kill"],
+        usage = int((self.path / "memory.current").read_text()) - stat["active_file"] - stat["inactive_file"]
+        try:
+            peak = int((self.path / "memory.peak").read_text())
+        except FileNotFoundError:  # Before Linux 5.19. The broker keeps the largest sample.
+            peak = max(0, usage)
+        return (_pairs(self.path / "cpu.stat")["usage_usec"] / 1e6, usage, peak,
+                _pairs(self.path / "memory.events")["oom_kill"],
                 (self.path / "cgroup.procs").read_text().split())
 
 
@@ -239,18 +243,21 @@ def _pairs(path):
 def _work(init, pids):
     """Count processes other than PID 1 and its one idle sleep."""
     count, idle = 0, False
+    try:
+        loop = Path(f"/proc/{init}/cmdline").read_bytes()  # Its fork shows this until it becomes the sleep.
+    except OSError:
+        return 0
     for pid in map(int, pids):
         if pid == init:
             continue
         try:
-            head, rest = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            line = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             continue
-        fields = rest.split()
         if fields[0] == "Z":
             continue
-        spent = int(fields[11]) + int(fields[12])
-        if not idle and int(fields[1]) == init and spent < 2 and head.split("(", 1)[1] in ("sleep", "sh"):
+        if not idle and int(fields[1]) == init and line in (b"sleep\0002\0", loop):
             idle = True
             continue
         count += 1
