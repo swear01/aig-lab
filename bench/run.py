@@ -69,6 +69,9 @@ def dimensions(case):
     if (not isinstance(case, dict) or case.keys() - {"fields"} != limits.keys()
             or any(type(case[k]) is not int or case[k] not in limits[k] for k in limits)):
         raise ValueError(f"case.json requires inputs (0–{MAX_INPUTS}), outputs (1–256), depth (0–100000)")
+    if case["outputs"] * ((1 << case["inputs"]) + 1) > MAX_TRUTH:
+        raise ValueError(f"case.json with {case['inputs']} inputs and {case['outputs']} outputs "
+                         f"exceeds the {MAX_TRUTH >> 20} MiB truth limit")
     if "fields" in case:
         fields = case["fields"]
         if (not isinstance(fields, list) or not fields
