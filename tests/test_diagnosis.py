@@ -27,3 +27,51 @@ class Diagnosis(unittest.TestCase):
         cpu = plan["cpu"]
         self.assertEqual(len(cpu["solvers"])*len(cpu["seeds"])*2*plan["graphs_per_source"], 360)
         self.assertEqual(cpu["seconds"]*360, 12*3600)
+
+
+class Behavior(unittest.TestCase):
+    def test_snapshot_only_adds_note(self):
+        from harness import diagnostic_behavior as b
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = d.Path(directory)
+            policy = d.read(d.r.CONFIG / "plan.json")["workspace"]
+            old = root / "previous"
+            old.mkdir()
+            base = "f"*64
+            parent = d.trees.freeze(d.r.CONFIG / "start", old / "store", base, policy)
+            reg = dict(plan=d.read(d.PLAN), policy=policy, base=base, source={"origin": dict(snapshot=parent)})
+            snaps = [b.snapshot(root, old, reg, "origin", cue) for cue in ("neutral", "reminder")]
+            self.assertNotEqual(*snaps)
+            self.assertEqual(snaps[0], b.snapshot(root, old, reg, "origin", "neutral"))
+            a,c = (d.trees.verify(root/"store", name, base, policy)["files"] for name in snaps)
+            diff, = [(x,y) for x,y in zip(a,c) if x != y]
+            self.assertEqual(diff[0]["path"], "NOTE.txt")
+            self.assertEqual(diff[0]["size"],diff[1]["size"])
+            self.assertEqual(diff[0]["mode"],diff[1]["mode"])
+
+    def test_cost_uses_observed_windows(self):
+        from harness import diagnostic_behavior as b
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = d.Path(directory)
+            d.dump(root/"usage.json", [dict(seconds=60, total=10, reasoning=None)])
+            (root/"codex-quota.jsonl").write_text(
+                '{"primary":{"resetsAt":5,"usedPercent":31}}\n{"primary":{"resetsAt":5,"usedPercent":32}}\n')
+            projection = b.projection(root, [dict(name=".")], 4)
+            self.assertEqual(projection["subscription"]["primary"]["projected"], 35)
+            self.assertEqual(projection["seconds"],240)
+            self.assertIsNone(projection["reasoning"])
+
+            report = root / "projection.json"
+            d.dump(report, projection)
+            h = {}
+            with self.assertRaises(ValueError):
+                b.cost_review(h, None, report)
+            b.cost_review(h, d.sha(report), report)
+            for _ in range(2):
+                b.cost_review(h, None, report)
+                self.assertEqual(h["cost_review"], d.sha(report))
+            (root/"codex-quota.jsonl").write_text("")
+            with self.assertRaisesRegex(ValueError, "missing quota"):
+                b.projection(root, [dict(name=".")], 4)
