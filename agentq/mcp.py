@@ -38,6 +38,10 @@ def report(out):
     return head + "\n" + (out["output"] or "") + ("\n[output truncated]" if out["truncated"] else "")
 
 
+class UnknownMethod(Exception):
+    pass
+
+
 class Session:
     def __init__(self, client, task, text, calls, hold):
         self.client, self.task, self.text, self.calls, self.hold, self.used = client, task, text, calls, hold, 0
@@ -58,13 +62,16 @@ class Session:
             if name == "shell":
                 out = shell(self.client, self.task, args, self.hold)
             else:
-                if self.client.call("GET", f"/jobs/{int(args['job'])}")["task"] != self.task:
+                if self.client.call("GET", f"/jobs/{args['job']}")["task"] != self.task:
                     return "no such job"
-                out = wait(self.client, int(args["job"]), self.hold)
+                out = wait(self.client, args["job"], self.hold)
         except Rejected as error:
             out = f"refused: {error}"
         finally:
-            self.client.call("POST", f"/tasks/{self.task}/usage", active=True)
+            try:
+                self.client.call("POST", f"/tasks/{self.task}/usage", active=True)
+            except (OSError, Rejected) as error:
+                print(f"agentq: {error!r}", file=sys.stderr)  # The result matters more than the clock.
         return out + ("\n" + self.text["wrap_up"] if self.used == self.calls else "")
 
     def handle(self, method, params):
@@ -78,11 +85,12 @@ class Session:
         if method == "tools/call":
             fields = {tool["name"]: tool["inputSchema"] for tool in self.tools()}
             name, args = params.get("name"), params.get("arguments") or {}
-            if name not in fields or not set(fields[name]["required"]) <= set(args) <= set(fields[name]["properties"]) \
-                    or name == "shell" and not isinstance(args["command"], str):
+            if name not in fields or not isinstance(args, dict) or not set(fields[name]["required"]) <= set(args) <= set(fields[name]["properties"]) \
+                    or name == "shell" and not isinstance(args["command"], str) \
+                    or name == "wait" and type(args["job"]) is not int:
                 return dict(isError=True, content=[dict(type="text", text="unknown tool or arguments")])
             return dict(content=[dict(type="text", text=self.call(name, args))])
-        raise LookupError(method)
+        raise UnknownMethod(method)
 
 
 def main():
@@ -96,7 +104,7 @@ def main():
         reply = dict(jsonrpc="2.0", id=msg["id"])
         try:
             reply["result"] = session.handle(msg["method"], msg.get("params") or {})
-        except LookupError:
+        except UnknownMethod:
             reply["error"] = dict(code=-32601, message="Method not found")
         except Exception as error:
             print(f"agentq: {error!r}", file=sys.stderr)

@@ -51,7 +51,8 @@ class SessionTests(unittest.TestCase):
 
     def test_bad_arguments(self):
         for params in (dict(name="rm"), dict(name="shell", arguments={}), dict(name="shell", arguments=dict(command=1)),
-                       dict(name="shell", arguments=dict(command="ls", image="x"))):
+                       dict(name="shell", arguments=dict(command="ls", image="x")), dict(name="shell", arguments=["command"]),
+                       dict(name="wait", arguments=dict(job=1.5)), dict(name="wait", arguments=dict(job=None))):
             self.assertTrue(self.session.handle("tools/call", params)["isError"])
 
 
@@ -72,6 +73,31 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(killed, [])
         self.run_.event(dict(type="rate_limit_event", rate_limit_info=dict(isUsingOverage=True, rateLimitType="x")))
         self.assertEqual(killed, [1])
+
+    def test_unrelated_retries_do_not_stop_the_run(self):
+        self.run_.event(dict(type="system", subtype="api_retry", error="failed to generate"))
+        self.assertFalse(self.fleet.stop.is_set())
+        self.run_.event(dict(type="system", subtype="api_retry", error="rate_limit"))
+        self.assertTrue(self.fleet.stop.is_set())
+
+    def test_no_client_starts_after_a_stop(self):
+        self.fleet.client = Broker()
+
+        def halt(method, path, **body):
+            self.fleet.halt("limit")
+            return {}
+        self.fleet.client.call = halt
+        with unittest.mock.patch("subprocess.Popen") as popen:
+            self.fleet.worker(0)
+        popen.assert_not_called()
+        self.assertEqual(self.fleet.rows[0]["outcome"], "not opened")
+
+    def test_runner_failure_is_recorded(self):
+        def fail(*_):
+            raise OSError("broker is gone")
+        self.fleet.solve = fail
+        self.fleet.worker(0)
+        self.assertEqual(self.fleet.rows[0]["outcome"], "infrastructure")
 
     def test_client_must_use_the_subscription(self):
         tools = ["mcp__lab__shell", "mcp__lab__wait"]

@@ -22,8 +22,10 @@ FIELDS = {"purpose", "client", "model", "effort", "auto_compact_tokens", "system
 
 def load(path):
     cfg = json.loads(path.read_text())
-    if cfg.keys() != FIELDS:
+    if not isinstance(cfg, dict) or cfg.keys() != FIELDS:
         raise ValueError(f"agent configuration needs exactly {sorted(FIELDS)}")
+    if not cfg["tasks"] or any(not isinstance(task["answer"], str) for task in cfg["tasks"]):
+        raise ValueError("tasks must be a list with answers as strings")
     if "fable" in cfg["model"]:
         raise ValueError("disallowed model")
     return cfg
@@ -66,7 +68,7 @@ class Run:
                 self.fleet.halt(f"unexpected model or tools: {obj.get('model')} {obj.get('tools')}", kill=True)
         elif kind == "system" and obj.get("subtype") == "api_retry":
             self.retries += 1
-            if obj.get("error_status") == 429 or "rate" in str(obj.get("error")):
+            if obj.get("error_status") == 429 or re.search("rate.?limit", str(obj.get("error")), re.I):
                 self.fleet.halt("provider rate limit")
         elif kind == "system" and obj.get("subtype") == "compact_boundary":
             self.compactions += 1
@@ -95,7 +97,7 @@ class Fleet:
         self.cfg, self.socket, self.out, self.prefix, self.total = cfg, socket, out, prefix, total
         self.client = Client(socket, patience=60)
         self.lock, self.stop = threading.Lock(), threading.Event()
-        self.fatal, self.next, self.reason, self.limits, self.procs, self.rows = False, 0, None, {}, set(), []
+        self.next, self.reason, self.limits, self.procs, self.rows = 0, None, {}, set(), []
 
     def halt(self, reason, kill=False):
         """Open no new task. Running ones finish, unless they could cost money."""
@@ -103,7 +105,6 @@ class Fleet:
             self.reason = self.reason or reason
             self.stop.set()
             if kill:
-                self.fatal = True
                 for proc in self.procs:
                     proc.kill()
 
@@ -112,10 +113,14 @@ class Fleet:
         while not self.stop.is_set():
             with self.lock:
                 index = self.next
-                if index >= self.total:
+                if index >= self.total or self.stop.is_set():
                     return
                 self.next += 1
-            row = self.solve(f"{self.prefix}-{index}", self.cfg["tasks"][index % len(self.cfg["tasks"])])
+            task, spec = f"{self.prefix}-{index}", self.cfg["tasks"][index % len(self.cfg["tasks"])]
+            try:
+                row = self.solve(task, spec)
+            except Exception as error:  # Keep the row; losing it would hide a failure from the summary.
+                row = dict(task=task, name=spec["name"], outcome="infrastructure", error=f"runner: {error!r}")
             with self.lock:
                 self.rows.append(row)
                 with open(self.out / "runs.jsonl", "a") as file:
@@ -132,12 +137,14 @@ class Fleet:
         self.client.call("POST", f"/tasks/{task}/usage", active=True)
         run, start, late = Run(self), time.monotonic(), threading.Event()
         with open(self.out / f"{task}.jsonl", "w") as log, open(self.out / f"{task}.err", "w") as err:
-            proc = subprocess.Popen(command(self.cfg, self.socket, task), cwd=self.out, env=environment(self.cfg),
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
-            with self.lock:
-                self.procs.add(proc)
-                if self.fatal:  # The run was stopped while this client was starting.
-                    proc.kill()
+            with self.lock:  # halt takes the same lock, so it sees every client and none starts after it.
+                proc = None if self.stop.is_set() else subprocess.Popen(
+                    command(self.cfg, self.socket, task), cwd=self.out, env=environment(self.cfg),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
+                self.procs |= {proc} - {None}
+            if not proc:
+                self.client.call("POST", f"/tasks/{task}/finish")
+                return dict(task=task, name=spec["name"], outcome="not opened", error=self.reason)
             timer = threading.Timer(self.cfg["task_seconds"], lambda: (late.set(), proc.kill()))
             timer.start()
             try:
@@ -164,7 +171,7 @@ class Fleet:
         right = bool(found) and found[-1].replace(",", "") == spec["answer"]
         outcome = ("infrastructure" if end["state"] == "infrastructure" else "timeout" if late.is_set() else
                    "client error" if code or run.error else "correct" if right else "wrong")
-        return dict(task=task, name=spec["name"], outcome=outcome, error=run.error or end["reason"], exit=code, wall=wall,
+        return dict(task=task, name=spec["name"], outcome=outcome, error=run.error, closed=end["reason"], exit=code, wall=wall,
                     requests=len(run.requests), retries=run.retries, context_peak=run.peak, compactions=run.compactions,
                     usage=run.usage, broker=end)
 

@@ -71,9 +71,14 @@ class Docker:
 
     def check(self):
         """Choose the cgroup version. Version 1 needs a rootful Podman and a root broker."""
-        self.version = V2 if str(self.call("GET", "/info").get("CgroupVersion")) == "2" else V1
+        version = str(self.call("GET", "/info").get("CgroupVersion"))
+        if version not in ("1", "2"):
+            raise BackendError(f"unknown cgroup version {version}")
+        self.version = V2 if version == "2" else V1
         if self.version is V1 and os.geteuid() != 0:
             raise BackendError("cgroup v1 limits need root")
+        if self.version is V1 and not Path("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes").exists():
+            raise BackendError("cgroup v1 needs swap accounting, or a job could swap instead of stopping at its limit")
         missing = _cpus(self.cfg["container"]["cpuset"]) - _cpus(Path("/sys/devices/system/cpu/online").read_text())
         if missing:
             raise BackendError(f"container.cpuset names CPUs that are not online: {sorted(missing)}")
@@ -233,6 +238,7 @@ class V1:
         for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
             _, names, path = line.split(":", 2)
             for name in names.split(","):
+                # Controllers mounted together, such as cpu,cpuacct, also have a link for each name.
                 self.path[name] = Path(f"/sys/fs/cgroup/{name}{path}")
 
     def read(self):
