@@ -59,7 +59,8 @@ def delegate(out, cfg, folder, args, event):
         batch = read(out.parent/"batch.json")
         if "fleet" in batch:
             from harness import codex_quota
-            if not codex_quota.record(out.parent,batch):
+            # Helpers share the already reserved parent budget, regardless of arm order.
+            if not codex_quota.record(out.parent,batch,outstanding=0):
                 event["status"]="busy"
                 return {"error":"Helper admission unavailable."}
     with ExitStack() as slots:

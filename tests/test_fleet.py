@@ -109,6 +109,7 @@ class Fleet(unittest.TestCase):
             root=Path(tmp)
             dump(root/"batch.json",batch)
             self.assertTrue(codex_quota.record(root,batch,outstanding=0))
+            response["rateLimitsByLimitId"]["codex"]=usage(70,self.reset)
             event=dict(child=False)
             bridge.delegate(root/"run",dict(role="inner",children=2),root/"unused",{"task":"test"},event)
             self.assertEqual(event["status"],"busy")
@@ -120,3 +121,22 @@ class Fleet(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"finished"):
             pool.recover(None,None,dict(finished={"q-origin":{}}),
                          dict(key="q-origin",reviewer="test",reason="test"))
+
+    def test_prepaid_helpers_consume_no_new_pair_reservation(self):
+        from harness import bridge
+        from harness.common import dump
+        import json
+        for minimum in (2,4):
+            batch=dict(fleet=self.policy,fleet_epoch=f.windows(usage(20,self.reset)),
+                       fleet_minimum=minimum,subscription_stop_percent=70)
+            response=dict(ordinaryUsageAllowed=True,rateLimitsByLimitId={"codex":usage(67,self.reset)})
+            with tempfile.TemporaryDirectory() as tmp,patch.object(codex_quota,"_read",return_value=response):
+                root=Path(tmp)
+                dump(root/"batch.json",batch)
+                (root/"run").mkdir()
+                with patch.object(bridge.multiprocessing,"get_context",side_effect=RuntimeError("before fork")):
+                    with self.assertRaisesRegex(RuntimeError,"before fork"):
+                        bridge.delegate(root/"run",dict(role="inner",children=2),root,{"task":"test"},dict(child=False))
+                entry=json.loads((root/"codex-quota.jsonl").read_text())
+                self.assertTrue(entry["allowed"])
+                self.assertEqual(entry["reserved"],0)
