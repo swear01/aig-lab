@@ -1,0 +1,8 @@
+{
+  "profile_cpu_seconds": 2,
+  "time_guard_margin": 0.25,
+  "branch_min_seconds": 0.25,
+  "trace_timeout": 30,
+  "idle_sample_seconds": 3,
+  "max_busy_fraction": 0.25
+}
