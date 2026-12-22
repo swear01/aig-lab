@@ -92,6 +92,21 @@ class FleetTests(unittest.TestCase):
         popen.assert_not_called()
         self.assertEqual(self.fleet.rows[0]["outcome"], "not opened")
 
+    def test_failed_client_start_closes_the_task(self):
+        self.fleet.client = Broker()
+        with unittest.mock.patch("subprocess.Popen", side_effect=FileNotFoundError("claude")):
+            self.fleet.worker(0)
+        self.assertEqual(self.fleet.client.calls[-1][1], "/tasks/p-0/finish")
+        self.assertEqual(self.fleet.rows[0]["outcome"], "infrastructure")
+
+    def test_incomplete_configuration_is_refused(self):
+        path = self.fleet.out / "bad.json"
+        for change in (dict(model="Claude-FABLE-9"), dict(tasks=[]), dict(tasks=[dict(name="a", answer="1")]),
+                       dict(tools={**CFG["tools"], "grace_calls": "2"})):
+            path.write_text(json.dumps(CFG | change))
+            with self.subTest(change), self.assertRaises(ValueError):
+                agents.load(path)
+
     def test_runner_failure_is_recorded(self):
         def fail(*_):
             raise OSError("broker is gone")

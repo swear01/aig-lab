@@ -98,8 +98,12 @@ def main():
     session = Session(Client(env["AGENTQ_SOCKET"], patience=60), env["AGENTQ_TASK"], json.loads(env["AGENTQ_TOOLS"]),
                       int(env["AGENTQ_CALLS"]), float(env["AGENTQ_HOLD"]))
     for line in sys.stdin:
-        msg = json.loads(line)
-        if "id" not in msg:
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            print(json.dumps(dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error"))), flush=True)
+            continue
+        if not isinstance(msg, dict) or "id" not in msg:
             continue
         reply = dict(jsonrpc="2.0", id=msg["id"])
         try:

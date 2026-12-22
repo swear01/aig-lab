@@ -23,9 +23,10 @@ class Client:
             try:
                 return self._call(method, path, body)
             except (OSError, http.client.HTTPException):
-                if time.monotonic() >= end:
+                left = end - time.monotonic()
+                if left <= 0:
                     raise
-                time.sleep(0.5)
+                time.sleep(min(0.5, left))
 
     def _call(self, method, path, body):
         conn = http.client.HTTPConnection("agentq", timeout=self.timeout)

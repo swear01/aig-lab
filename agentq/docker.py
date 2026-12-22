@@ -77,6 +77,8 @@ class Docker:
         self.version = V2 if version == "2" else V1
         if self.version is V1 and os.geteuid() != 0:
             raise BackendError("cgroup v1 limits need root")
+        if self.version is V1 and not all(Path("/sys/fs/cgroup", name).is_dir() for name in ("memory", "cpu", "cpuacct")):
+            raise BackendError("cgroup v1 needs the memory, cpu and cpuacct controllers")
         if self.version is V1 and not Path("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes").exists():
             raise BackendError("cgroup v1 needs swap accounting, or a job could swap instead of stopping at its limit")
         missing = _cpus(self.cfg["container"]["cpuset"]) - _cpus(Path("/sys/devices/system/cpu/online").read_text())
@@ -110,7 +112,7 @@ class Docker:
         if self.version is V1:
             try:
                 self.freeze(task, False)  # A frozen v1 cgroup cannot act on SIGKILL.
-            except BackendError:
+            except Gone:
                 pass
         self.call("DELETE", f"/containers/{self.name(task)}?force=true&v=true", ok=(204, 404))
 

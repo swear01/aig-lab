@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -18,17 +19,26 @@ from .client import Client, Rejected
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = {"purpose", "client", "model", "effort", "auto_compact_tokens", "system_prompt", "image", "agents",
           "stagger_seconds", "task_seconds", "tool_calls", "hold_seconds", "max_retries", "tools", "tasks"}
+TEXTS = {"shell": str, "wait": str, "wrap_up": str, "closed": str, "grace_calls": int}
 
 
 def load(path):
     cfg = json.loads(path.read_text())
     if not isinstance(cfg, dict) or cfg.keys() != FIELDS:
         raise ValueError(f"agent configuration needs exactly {sorted(FIELDS)}")
-    if not cfg["tasks"] or any(not isinstance(task["answer"], str) for task in cfg["tasks"]):
-        raise ValueError("tasks must be a list with answers as strings")
-    if "fable" in cfg["model"]:
+    if not _typed(cfg["tools"], TEXTS):
+        raise ValueError(f"tools needs exactly {sorted(TEXTS)}")
+    if not isinstance(cfg["tasks"], list) or not cfg["tasks"] or \
+            not all(_typed(task, dict(name=str, prompt=str, answer=str)) for task in cfg["tasks"]):
+        raise ValueError("tasks must be a list of objects with name, prompt and answer as strings")
+    if "fable" in cfg["model"].lower():
         raise ValueError("disallowed model")
     return cfg
+
+
+def _typed(value, fields):
+    return isinstance(value, dict) and value.keys() == fields.keys() and \
+        all(type(value[name]) is kind for name, kind in fields.items())
 
 
 def command(cfg, socket, task):
@@ -96,7 +106,7 @@ class Fleet:
     def __init__(self, cfg, socket, out, prefix, total):
         self.cfg, self.socket, self.out, self.prefix, self.total = cfg, socket, out, prefix, total
         self.client = Client(socket, patience=60)
-        self.lock, self.stop = threading.Lock(), threading.Event()
+        self.lock, self.stop = threading.RLock(), threading.Event()
         self.next, self.reason, self.limits, self.procs, self.rows = 0, None, {}, set(), []
 
     def halt(self, reason, kill=False):
@@ -134,6 +144,23 @@ class Fleet:
             except Rejected as error:
                 if error.status != 503 or self.stop.wait(2):
                     return dict(task=task, name=spec["name"], outcome="not opened", error=str(error))
+        try:
+            played = self.play(task, spec)
+        finally:  # An open task would keep its container and its share of RAM.
+            end = self.client.call("POST", f"/tasks/{task}/finish")
+        if not played:
+            return dict(task=task, name=spec["name"], outcome="not opened", error=self.reason)
+        run, code, wall, late = played
+        found = re.findall(r"ANSWER:\s*`?([^\s`*]+)", run.text)
+        right = bool(found) and found[-1].replace(",", "") == spec["answer"]
+        outcome = ("infrastructure" if end["state"] == "infrastructure" else "timeout" if late else
+                   "client error" if code or run.error else "correct" if right else "wrong")
+        return dict(task=task, name=spec["name"], outcome=outcome, error=run.error, closed=end["reason"], exit=code, wall=wall,
+                    requests=len(run.requests), retries=run.retries, context_peak=run.peak, compactions=run.compactions,
+                    usage=run.usage, broker=end)
+
+    def play(self, task, spec):
+        """Run one client to its end, or return None if the run was stopped first."""
         self.client.call("POST", f"/tasks/{task}/usage", active=True)
         run, start, late = Run(self), time.monotonic(), threading.Event()
         with open(self.out / f"{task}.jsonl", "w") as log, open(self.out / f"{task}.err", "w") as err:
@@ -143,8 +170,7 @@ class Fleet:
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
                 self.procs |= {proc} - {None}
             if not proc:
-                self.client.call("POST", f"/tasks/{task}/finish")
-                return dict(task=task, name=spec["name"], outcome="not opened", error=self.reason)
+                return None
             timer = threading.Timer(self.cfg["task_seconds"], lambda: (late.set(), proc.kill()))
             timer.start()
             try:
@@ -165,15 +191,7 @@ class Fleet:
                 proc.kill()
                 with self.lock:
                     self.procs.discard(proc)
-        wall = time.monotonic() - start
-        end = self.client.call("POST", f"/tasks/{task}/finish")
-        found = re.findall(r"ANSWER:\s*`?([^\s`*]+)", run.text)
-        right = bool(found) and found[-1].replace(",", "") == spec["answer"]
-        outcome = ("infrastructure" if end["state"] == "infrastructure" else "timeout" if late.is_set() else
-                   "client error" if code or run.error else "correct" if right else "wrong")
-        return dict(task=task, name=spec["name"], outcome=outcome, error=run.error, closed=end["reason"], exit=code, wall=wall,
-                    requests=len(run.requests), retries=run.retries, context_peak=run.peak, compactions=run.compactions,
-                    usage=run.usage, broker=end)
+        return run, code, time.monotonic() - start, late.is_set()
 
     def run(self):
         start = time.monotonic()
@@ -241,7 +259,10 @@ def main():
     os.umask(0o077)
     args.out.mkdir(parents=True)
     (args.out / "config.json").write_text(json.dumps(cfg, indent=1) + "\n")
-    summary = Fleet(cfg, args.socket.resolve(), args.out.resolve(), args.prefix, args.total).run()
+    fleet = Fleet(cfg, args.socket.resolve(), args.out.resolve(), args.prefix, args.total)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: fleet.halt("interrupted", kill=True))
+    summary = fleet.run()
     (args.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary, indent=1))
 
