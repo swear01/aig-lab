@@ -78,7 +78,7 @@ class BaselineTest(unittest.TestCase):
         path = self.tmp / "start.aig"
         guest.bdd(2, 1, [0, 0, 0, 1], path)
         cfg = dict(baseline.settings(CONFIG), checkpoints_cpu_seconds=[1, 2])
-        search = guest.Search(cfg, [path], 64, 1, 100)
+        search = guest.Search(cfg, [path], 64, 1, 1000, 1 << 20)
         self.assertFalse(search.keep(path, 1, 1))
         search.front = []
         for ands, depth, kept in ((10, 5, True), (8, 9, True), (10, 6, False), (7, 9, True), (200, 2, True), (6, 4, True)):
@@ -88,11 +88,22 @@ class BaselineTest(unittest.TestCase):
         current = path, 50, 4
         self.assertTrue(search.accepts(current, (path, 51, 4)))
         self.assertFalse(search.accepts(current, (path, 51, 5)))
-        self.assertTrue(search.accepts(current, (path, 300, 1)))
+        self.assertFalse(search.accepts(current, (path, 300, 1)))
+        self.assertTrue(search.accepts(current, (path, 50, 1)))
+        self.assertFalse(search.keep(path, 1001, 1))
         search.snapshot(1.5)
         self.assertEqual([len(p["front"]) for p in search.saved], [2])
-        self.assertIn("unverified", search.saved[0]["front"][0])
-        self.assertEqual(list(search.graphs), [search.saved[0]["front"][1]["graph"]])
+        self.assertEqual([g["depth"] for g in search.saved[0]["front"]], [2, 4])
+
+    def test_smallest_graph_within_the_limit_keeps_its_file(self):
+        paths = [self.tmp / f"{i}.aig" for i in range(3)]
+        for path, values in zip(paths, ([0, 0, 0, 1], [0, 1, 1, 1], [0, 1, 1, 0])):
+            guest.bdd(2, 1, values, path)
+        cfg = dict(baseline.settings(CONFIG), checkpoints_cpu_seconds=[1])
+        search = guest.Search(cfg, [paths[0]], 64, 1, 100, 60)
+        search.front = [(paths[0], 30, 5), (paths[1], 20, 60), (paths[2], 10, 90)]
+        search.snapshot(2)
+        self.assertEqual([g["graph"] is not None for g in search.saved[0]["front"]], [False, True, False])
 
     def test_calibration_batch_is_complete(self):
         batch = baseline_batch.load(baseline.ROOT / "configs/baseline/calibration.json")

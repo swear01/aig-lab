@@ -1,4 +1,5 @@
-"""Classical search inside the solver container. The host prepends CONFIG, VERILOG, GRAPHS, SEED and MAX_ANDS.
+"""Classical search inside the solver container. The host prepends CONFIG, VERILOG, GRAPHS, SEED,
+MAX_ANDS and MAX_OUTPUT.
 
 Only Yosys and ABC change the circuit. All workers share the Pareto front of ANDs and
 depth. Each worker keeps one graph, applies a random flow from the configuration and moves
@@ -18,9 +19,6 @@ import subprocess
 import threading
 import time
 import zlib
-
-# Compressed graphs share the 8 MiB stdout the host accepts.
-MAX_OUTPUT = 7 << 20
 
 
 def cpu():
@@ -127,8 +125,9 @@ def bdd(n, m, values, path, high_first=True):
 
 
 class Search:
-    def __init__(self, config, starts, depth, seed, max_ands):
-        self.config, self.depth, self.seed, self.max_ands = config, depth, seed, max_ands
+    def __init__(self, config, starts, depth, seed, max_ands, max_output):
+        self.config, self.depth, self.seed = config, depth, seed
+        self.max_ands, self.max_output = max_ands, max_output
         self.lock = threading.Lock()
         self.began = time.monotonic()
         self.final = config["checkpoints_cpu_seconds"][-1]
@@ -144,6 +143,8 @@ class Search:
         """Copy a graph into the front unless a known one is as small and as shallow."""
         if any(a <= ands and d <= depth for _, a, d in self.front):
             return False
+        if ands > self.max_ands and any(a <= self.max_ands for _, a, _ in self.front):
+            return False  # the host could not verify it
         self.count += 1
         copy = path.with_name(f"front-{self.count}.aig")
         shutil.copy(path, copy)
@@ -155,16 +156,20 @@ class Search:
 
     def accepts(self, current, result):
         ands, depth = result[1:]
+        """A result shallower than the whole front joins it, but a worker only follows it if it
+        is also about as small as its own graph. Restarts can still pick it up."""
         limit = 1 + self.config["slack"]
         rivals = [a for _, a, d in self.front if d <= depth]
-        return (depth <= current[2] and ands <= current[1] * limit) or not rivals or ands <= min(rivals) * limit
+        return (depth <= current[2] and ands <= current[1] * limit) or bool(rivals) and ands <= min(rivals) * limit
 
     def snapshot(self, now, end=None):
         """Save the front known before a finished job is applied. Caller holds the lock."""
         while self.pending and (now >= self.pending[0] or end):
             rows = []
-            # If space runs out, the deepest graphs lose their files first.
-            for path, ands, depth in self.front:
+            # Compressed graphs share one stdout, so each checkpoint may use its share plus what is left.
+            room = self.max_output * (len(self.saved) + 1) // len(self.config["checkpoints_cpu_seconds"])
+            # Graphs within the depth limit go first, smallest first.
+            for path, ands, depth in sorted(self.front, key=lambda g: (g[2] > self.depth, g[1])):
                 row = dict(ands=ands, depth=depth, graph=None)
                 if ands > self.max_ands:
                     row["unverified"] = "over the verifier's AND limit"
@@ -172,7 +177,7 @@ class Search:
                     data = path.read_bytes()
                     name = hashlib.sha256(data).hexdigest()
                     text = "" if name in self.graphs else base64.b64encode(zlib.compress(data, 9)).decode()
-                    if self.output + len(text) > MAX_OUTPUT:
+                    if self.output + len(text) > room:
                         row["unverified"] = "no room left in the output"
                     else:
                         self.output += len(text)
@@ -180,7 +185,8 @@ class Search:
                         row["graph"] = name
                 rows.append(row)
             self.saved.append(dict(budget=self.pending.pop(0), cpu_seconds=round(now, 2),
-                                   wall_seconds=round(time.monotonic() - self.began, 2), stopped=end, front=rows))
+                                   wall_seconds=round(time.monotonic() - self.began, 2), stopped=end,
+                                   front=sorted(rows, key=lambda g: g["depth"])))
 
     def grant(self):
         """CPU and wall limits of the next job, or None at the end. A job that finishes after
@@ -247,7 +253,7 @@ class Search:
         self.snapshot(cpu(), end="wall" if wall else "cpu")
 
 
-def main(config, verilog, graphs, seed, max_ands):
+def main(config, verilog, graphs, seed, max_ands, max_output):
     case = json.loads(Path("/task/case.json").read_bytes())
     if graphs is not None:
         starts = [Path(f"/work/start-{i}.aig") for i in range(len(graphs))]
@@ -263,7 +269,7 @@ def main(config, verilog, graphs, seed, max_ands):
         subprocess.run(["yosys", "-q", "-p", config["synthesis"]], stdout=subprocess.DEVNULL, check=True)
         starts = [Path("/work/start.aig")]
     setup = cpu()
-    search = Search(config, starts, case["depth"], seed, max_ands)
+    search = Search(config, starts, case["depth"], seed, max_ands, max_output)
     search.run()
     peak = Path("/sys/fs/cgroup/memory.peak")  # Absent before Linux 5.19.
     peak = int(peak.read_text()) >> 20 if peak.exists() else None
@@ -272,4 +278,4 @@ def main(config, verilog, graphs, seed, max_ands):
 
 
 if __name__ == "__main__":
-    main(CONFIG, VERILOG, GRAPHS, SEED, MAX_ANDS)
+    main(CONFIG, VERILOG, GRAPHS, SEED, MAX_ANDS, MAX_OUTPUT)

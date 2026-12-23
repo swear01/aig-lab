@@ -29,7 +29,10 @@ FIELDS = {"purpose": str, "resources": str, "jobs": int, "checkpoints_cpu_second
           "templates": str, "flows": list}
 # Container start, setup and the last snapshot happen outside the search's own wall limit.
 MARGIN_SECONDS = 600
+# The checkpoints share one stdout, so more of them leave less room for the graphs of each.
 MAX_CHECKPOINTS = 10
+# The rest of the stdout limit is for the statistics.
+MAX_OUTPUT = run.MAX_AIGER * 7 // 8
 
 
 def settings(path):
@@ -62,6 +65,7 @@ def cpu_model():
 
 def solver(cfg, verilog, graphs, seed):
     head = f"CONFIG = {cfg!r}\nVERILOG = {verilog!r}\nGRAPHS = {graphs!r}\nSEED = {seed!r}\nMAX_ANDS = {MAX_ANDS}\n"
+    head += f"MAX_OUTPUT = {MAX_OUTPUT}\n"
     return head + (ROOT / "harness/baseline_guest.py").read_text()
 
 
@@ -122,16 +126,19 @@ def main():
     run.dimensions(case)
     truth = run.read_file(args.truth, run.MAX_TRUTH)
     verilog = run.read_file(args.case / "ref.v", run.MAX_SOURCE).decode() if args.start == "rtl" else None
-    graphs = None
+    graphs, compile_seconds = None, None
     if args.start == "function":
+        began = time.monotonic()
         templates = json.loads((ROOT / cfg["templates"]).read_bytes())
         records = function_aig.compile_case(args.case, truth, templates, out / "starts")
         graphs = [base64.b64encode(zlib.compress((out / "starts" / r["file"]).read_bytes(), 9)).decode() for r in records]
+        compile_seconds = round(time.monotonic() - began, 2)
     source = solver(cfg, verilog, graphs, args.seed)
     (out / "solver.py").write_text(source)
 
     report = dict(versions={}, commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
-                  host=platform.node(), cpu_model=cpu_model(), config=cfg, start=args.start, seed=args.seed, case=case,
+                  host=platform.node(), cpu_model=cpu_model(), config=cfg, start=args.start,
+                  compile_seconds=compile_seconds, seed=args.seed, case=case,
                   sha256=dict(truth=run.digest(truth), solver=run.digest(source.encode()),
                               verifier=run.digest((ROOT / "bench/verify.py").read_bytes()),
                               **{name: run.digest(data) for name, data in files.items()}))
