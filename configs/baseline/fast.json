@@ -1,0 +1,27 @@
+{
+  "purpose": "Short-flow Pareto exploration for issue 88. Development only.",
+  "resources": "configs/resources/e0-cpu.json",
+  "jobs": 4,
+  "checkpoints_cpu_seconds": [
+    60,
+    600
+  ],
+  "wall_seconds": 600,
+  "job_cpu_seconds": 300,
+  "slack": 0.02,
+  "restart_probability": 0.25,
+  "synthesis": "read_verilog ref.v; synth -top top; aigmap; write_aiger start.aig",
+  "templates": "configs/baseline/function.json",
+  "flows": [
+    "resyn2; compress2rs",
+    "if -g -K 6; strash; dch; compress2rs",
+    "resub -K 12 -N 3; rewrite -z; refactor -z; drwsat",
+    "orchestrate; dc2",
+    "dch; if -K 6 -C 16; mfs2; strash; dch; if -g; strash",
+    "if -g -K 6; strash; if -g -K 6; strash",
+    "balance; rewrite -z; balance; refactor -z; balance",
+    "&get; &dch -f; &if -a -K 6; &mfs -e; &st; &put",
+    "resub -K 8 -N 2 -z; dc2; balance",
+    "if -g -K 4; strash; balance"
+  ]
+}
