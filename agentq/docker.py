@@ -112,12 +112,12 @@ class Docker:
         self.call("POST", f"/containers/{self.name(task)}/start")
 
     def remove(self, task):
-        self.cgroups.pop(task, None)
         if self.version is V1:
             try:
                 self.freeze(task, False)  # A frozen v1 cgroup cannot act on SIGKILL.
             except Gone:
                 pass
+        self.cgroups.pop(task, None)  # A new container of this name gets another cgroup.
         self.call("DELETE", f"/containers/{self.name(task)}?force=true&v=true", ok=(204, 404))
 
     def names(self):

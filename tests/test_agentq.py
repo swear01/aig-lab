@@ -13,7 +13,7 @@ import unittest.mock
 
 from agentq import config, policy
 from agentq.broker import Broker, Refused
-from agentq.docker import BackendError, Gone, V1
+from agentq.docker import BackendError, Docker, Gone, V1
 from agentq.policy import Lease
 from agentq.store import Store
 
@@ -774,6 +774,16 @@ class CgroupV1Tests(unittest.TestCase):
         with unittest.mock.patch("agentq.docker.time.monotonic", side_effect=[0, 6]):
             with self.assertRaises(BackendError):
                 self.group.freeze(True)
+
+    def test_removal_forgets_the_old_cgroup(self):
+        (self.root / "freezer.state").write_text("FROZEN")
+        docker = Docker({}, "probe")
+        docker.version = V1
+        docker.call = lambda *_, **__: dict(State=dict(Running=True, Pid=1))
+        with unittest.mock.patch.object(V1, "__init__", lambda group, pid: setattr(group, "path", self.group.path)):
+            docker.freeze("a", False)
+            docker.remove("a")
+        self.assertEqual((docker.cgroups, (self.root / "freezer.state").read_text()), ({}, "THAWED"))
 
 
 if __name__ == "__main__":
