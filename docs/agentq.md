@@ -274,6 +274,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 |---|---|---|---|
 | CPU、RAM 上限 | `cpu.max`、`memory.max` | `cpu.cfs_quota_us`、`memory.limit_in_bytes` | 同 cgroup v2 |
 | 測試狀態 | 真容器測過 | 真機測過（合成測試與模型任務） | 未實作 |
+| 暫停 | 容器 API | 直接寫 `freezer.state` 並等到完全停住；`runc` 遇到受 CPU 配額限制的程序會太早放棄 | 同 cgroup v2 |
 | 計量 | `cpu.stat`、`memory.peak` | `cpuacct.usage`、`memory.max_usage_in_bytes` | 同 cgroup v2 |
 | 記憶體壓力 | PSI 加 `MemAvailable` | 只用 `MemAvailable` | PSI 加 `MemAvailable` |
 | 中斷 | 可能當機或重開 | 可能當機或重開 | 隨時可能被收回 |
