@@ -11,6 +11,7 @@ from threading import Lock
 import time
 
 from harness.baseline_guest import cpu, size
+from harness.slots import PROBE
 from harness.relay_logic import Window, cpu_pairs
 
 
@@ -28,8 +29,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     templates = [(path.read_bytes(), *size(path)) for path in starts]
     for graph in templates:
         keep(front, graph)
-    flows = json.loads(Path(cfg["short"]).read_bytes())["flows"]
-    long = [f for f in json.loads(Path(cfg["long"]).read_bytes())["flows"] if f not in flows]
+    flows = cfg["short_flows"]
+    long = cfg["extra_flows"]
     lock = Lock()
     start = time.monotonic()
     end = start + cfg["wall_seconds"]
@@ -62,7 +63,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 trial, op = move
             else:
                 slow = rng.random() < cfg["long_probability"] and mode != "short"
-                flow = rng.choice(long if slow else flows).replace("{seed}", str(rng.getrandbits(30)))
+                flow = rng.choice(long if slow else flows).replace("{seed}", str(rng.getrandbits(cfg["seed_bits"])))
                 src.write_bytes(current[0])
                 dst.unlink(missing_ok=True)
                 try:
@@ -96,7 +97,9 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
 
     with ThreadPoolExecutor(cfg["jobs"]) as pool:
         counts = list(pool.map(worker, range(cfg["jobs"])))
-    return front, dict(counts=counts, cpu=cpu(), wall=time.monotonic() - start)
+    report = dict(counts=counts, cpu=cpu(), wall=time.monotonic() - start)
+    report["cgroup"] = json.loads(subprocess.check_output([sys.executable, "-I", "-B", "-S", "-c", PROBE]))
+    return front, report
 
 
 if __name__ == "__main__":

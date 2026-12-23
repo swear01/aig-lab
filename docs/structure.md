@@ -37,3 +37,12 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM、亂數或搜尋。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。建圖時每個節點都帶著完整真值表，等於常數或既有節點的 gate 不會重建，因此多餘位寬與恆成立的條件會自動消失。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
 - 樣板都不看題目名稱，也不限位寬：乘法有基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda 三種；平方固定合併 xᵢxⱼ；除法固定用 restoring，開根號固定用 nonrestoring。邏輯運算會合併選擇訊號相同的多工器，兩個互補的移位因此變成一個旋轉。Booth 編碼、逐列 array、wallace、nonrestoring 除法與 restoring 開根號都量測過，在校準題上沒有貢獻，所以不列為選項。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
+
+### ABC 與真值表重合成接力
+
+`python3 -m harness.relay_batch --config configs/baseline/relay/dev.json --image IMAGE --cpusets CPUSET --out NEW_DIR` 只跑開發題，不呼叫模型。從 repo 根目錄執行；輸出放 repo 外。只使用已審查的本機題目和設定。每組 CPU 必須符合資源設定。各題只編譯一次，所有種子和模式共用起點。搜尋時保留所有架構，包含被支配的起點，供重啟抽樣。另存所有未被支配的圖，供 ABC 和重合成互相接力。工作執行緒也可暫時離開前緣，受 `growth` 和 `walk_steps` 限制。長跑調高 `wall_seconds`，單次 ABC 仍受 `flow_seconds` 限制。
+
+- `short` 全部工作執行緒跑短流程；`mixed` 另以 `long_probability` 抽取原設定中短流程沒有的流程。這是同一接力排程器內的對照，不是舊版 CPU 秒檢查點。
+- 其餘模式留下 `abc_workers` 個執行緒跑混合流程，其餘做精修。`delete` 只刪節點；`greedy` 可用一或兩個新 AND 但必須淨縮小；`neutral` 也可等大；`walk` 還可暫時增大。後兩者僅在本次視窗未找到縮小操作時採用備選改寫。
+- 對每個目標，在全部輸入樣式上翻轉訊號並重算扇出。只有影響任一輸出的樣式需要符合原值。要合成 `a & b`，先篩出覆蓋所有必須為 1 的樣式的正反相訊號，再配對檢查兩者不可同時涵蓋任何必須為 0 的樣式。`c & ~(a & b)` 則在 c 為 1 的樣式上反相求解。依新增層數限制因子深度，避免迴圈且不加深原圖。這不是全域窮舉：`targets`、`divisors`、`outer_literals` 限制每步候選數。
+- 前緣可以保留超深的取捨點，但主機逐圖完整驗證，僅深度合格者可計入該上限。`python3 -m harness.relay_summary NEW_DIR --depths 32 48 64` 輸出各深度的每個種子、範圍與中位數。缺任何種子就不報中位數。CPU、搜尋牆鐘和含容器啟停的時間各自加總，不含主機建圖及驗證；並行批次的總歷時不能直接用加總值代替。跨深度列不要重複加計。同種子仍受排程順序影響。

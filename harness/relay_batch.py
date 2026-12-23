@@ -6,30 +6,27 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import time
 
 from bench import resources as limits
 from bench.verify import verify
-from harness.baseline import git
+from harness.baseline import git, settings
 from harness.baseline_batch import table
-from harness.common import ROOT, dump
+from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
 from harness import slots
 
 
 def prepare(cfg, out):
-    templates = json.loads(Path(json.loads(Path(cfg["short"]).read_bytes())["templates"]).read_bytes())
+    templates = read(ROOT / settings(ROOT / cfg["short"])["templates"])
     for name in cfg["cases"]:
         folder = out / name
         folder.mkdir()
         case = ROOT / "data/baseline" / name
-        if name in cfg["extra"]:
-            case = folder
-            spec = cfg["extra"][name].copy()
-            expression = spec.pop("expression")
-            (case / "function.py").write_text(f"def f(x: int) -> int:\n    return {expression}\n")
-            dump(case / "case.json", spec)
+        if not case.exists():
+            case = ROOT / "data/relay" / name
         truth = table(case)
         (folder / "truth").write_bytes(truth)
         compile_case(case, truth, templates, folder / "starts")
@@ -43,7 +40,9 @@ def job(cfg, out, image, resources, cpuset, item):
     target.mkdir()
     cmd = ["docker", "run", "--rm", "--network=none", "--read-only",
            "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
-    cmd.extend(["-v", f"{ROOT}:/repo:ro", "-v", f"{folder}/starts:/starts:ro",
+    for directory in ("harness", "bench"):
+        cmd.extend(["-v", f"{ROOT}/{directory}:/repo/{directory}:ro"])
+    cmd.extend(["-v", f"{folder}/starts:/starts:ro",
                 "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
                 "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m", "harness.relay_guest",
                 "/config.json", mode, str(seed), str(case["depth"])])
@@ -52,12 +51,15 @@ def job(cfg, out, image, resources, cpuset, item):
         data = subprocess.check_output(cmd)
     report = json.loads(data)
     report.update(seed=seed, mode=mode, cpuset=cpuset, elapsed=time.monotonic()-start, gpu=0)
+    slots.validate_cgroup(report["cgroup"], resources, cpuset)
+    if report["cgroup"]["memory.events"]["oom"]:
+        raise RuntimeError(f"container memory exhaustion: {target}")
     truth = (folder / "truth").read_bytes()
     for row in report["front"]:
         result = verify((target / row["file"]).read_bytes(), truth, dimensions=(case["inputs"], case["outputs"]))
         if not result["equivalent"] or any(result[k] != row[k] for k in ("ands", "depth")):
             raise ValueError((target, row, result))
-        row.update(result)
+        row.update(result, qualified=row["depth"] <= case["depth"])
     dump(target / "run.json", report)
     print(name, seed, mode, min((r["ands"] for r in report["front"] if r["depth"] <= case["depth"]), default=None),
           flush=True)
@@ -74,7 +76,22 @@ def main():
     if out.is_relative_to(ROOT):
         parser.error("output must be outside repository")
     cfg = json.loads(args.config.read_bytes())
-    resources, _ = limits.load(cfg["cpu"])
+    resources, _ = limits.load(ROOT / cfg["cpu"])
+    cfg["short_flows"] = settings(ROOT / cfg["short"])["flows"]
+    cfg["extra_flows"] = [f for f in settings(ROOT / cfg["long"])["flows"] if f not in cfg["short_flows"]]
+    if not cfg["extra_flows"]:
+        parser.error("long profile must provide at least one additional flow")
+    if any(not cfg[k] or len(set(cfg[k])) != len(cfg[k]) for k in ("cases", "seeds", "profiles")):
+        parser.error("expected distinct cases, seeds and profiles")
+    if any(not re.fullmatch(r"[a-zA-Z0-9_-]+", name) for name in cfg["cases"]):
+        parser.error("invalid case name")
+    if any(type(seed) is not int for seed in cfg["seeds"]):
+        parser.error("expected integer seeds")
+    if any(not 0 <= cfg[k] <= 1 for k in ("restart", "headline_probability", "template_probability", "long_probability")):
+        parser.error("probabilities must be in [0,1]")
+    if any(type(cfg[k]) is not int or cfg[k] < 0 for k in ("targets", "divisors", "outer_literals", "growth",
+                                                          "walk_steps", "abc_workers", "jobs", "seed_bits")):
+        parser.error("expected nonnegative integer search parameters")
     if resources["gpus"]:
         parser.error("CPU profile required")
     if not 0 < cfg["abc_workers"] < cfg["jobs"] or cfg["jobs"] != resources["cpus"]:
@@ -88,7 +105,8 @@ def main():
     out.mkdir(mode=0o700)
     dump(out / "config.json", cfg)
     dump(out / "batch.json", dict(config=cfg, image=image, resources=resources, cpusets=args.cpusets,
-                                  commit=git("rev-parse", "HEAD"), host=platform.node()))
+                                  commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
+                                  host=platform.node()))
     cases = list(prepare(cfg, out))
     jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
 
