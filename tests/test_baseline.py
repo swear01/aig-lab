@@ -39,7 +39,7 @@ class BaselineTest(unittest.TestCase):
         good = baseline.settings(CONFIG)
         bad = [{k: v for k, v in good.items() if k != "slack"}, dict(good, extra=1), dict(good, jobs=0),
                dict(good, checkpoints_cpu_seconds=[300, 60]),
-               dict(good, checkpoints_cpu_seconds=list(range(1, 12))), dict(good, flows=[]), dict(good, slack=20), dict(good, restart_probability=2.0)]
+               dict(good, checkpoints_cpu_seconds=list(range(1, 12))), dict(good, flows=[]), dict(good, templates="configs/baseline/cpu.json"), dict(good, slack=20), dict(good, restart_probability=2.0)]
         path = self.tmp / "integer.json"
         path.write_text(json.dumps(dict(good, slack=0)))
         self.assertEqual(baseline.settings(path)["slack"], 0)
@@ -52,16 +52,47 @@ class BaselineTest(unittest.TestCase):
     def test_host_rejects_wrong_graphs_and_wrong_sizes(self):
         path = self.tmp / "and.aig"
         guest.bdd(2, 1, [0, 0, 0, 1], path)
-        point = dict(budget=1, graph=base64.b64encode(zlib.compress(path.read_bytes())).decode(), ands=1, depth=1)
+        name = hashlib.sha256(path.read_bytes()).hexdigest()
+        graphs = {name: base64.b64encode(zlib.compress(path.read_bytes())).decode()}
+        point = dict(graph=name, ands=1, depth=1)
         case = dict(inputs=2, outputs=1, depth=64)
-        check = lambda p, truth, c=case: baseline.check(dict(checkpoints=[p]), truth, c)[0][0]
+        check = lambda p, truth, c=case: baseline.check(
+            dict(checkpoints=[dict(budget=1, front=[p])], graphs=graphs), truth, c)[0][0]["front"][0]
         self.assertTrue(check(point, b"1000\n")["qualified"])
         self.assertFalse(check(point, b"1110\n")["qualified"])
         self.assertFalse(check(point, b"1000\n", dict(case, depth=0))["qualified"])
         self.assertIn("error", check(dict(point, ands=0), b"1000\n"))
-        huge = check(dict(point, ands=100001, graph=None), b"1000\n")
+        huge = check(dict(point, ands=100001, graph=None, unverified="too large"), b"1000\n")
         self.assertIn("unverified", huge)
         self.assertEqual((huge["qualified"], huge["ands"], huge["depth"]), (False, 100001, 1))
+
+    def test_headline_is_the_smallest_graph_within_the_depth_limit(self):
+        path = self.tmp / "and.aig"
+        guest.bdd(2, 1, [0, 0, 0, 1], path)
+        rows = [dict(ands=a, depth=d, graph=None, unverified="") for a, d in ((9, 3), (5, 7), (4, 90))]
+        point = lambda depth: baseline.check(dict(checkpoints=[dict(budget=1, front=rows)], graphs={}), b"1000\n",
+                                             dict(inputs=2, outputs=1, depth=depth))[0][0]
+        self.assertEqual((point(64)["ands"], point(2)["ands"], point(64)["qualified"]), (5, 9, False))
+
+    def test_front_keeps_only_undominated_graphs(self):
+        path = self.tmp / "start.aig"
+        guest.bdd(2, 1, [0, 0, 0, 1], path)
+        cfg = dict(baseline.settings(CONFIG), checkpoints_cpu_seconds=[1, 2])
+        search = guest.Search(cfg, [path], 64, 1, 100)
+        self.assertFalse(search.keep(path, 1, 1))
+        search.front = []
+        for ands, depth, kept in ((10, 5, True), (8, 9, True), (10, 6, False), (7, 9, True), (200, 2, True), (6, 4, True)):
+            self.assertEqual(search.keep(path, ands, depth), kept)
+        self.assertEqual([g[1:] for g in search.front], [(200, 2), (6, 4)])
+        self.assertEqual(len(list(self.tmp.glob("front-*.aig"))), 3)  # the first start's copy remains
+        current = path, 50, 4
+        self.assertTrue(search.accepts(current, (path, 51, 4)))
+        self.assertFalse(search.accepts(current, (path, 51, 5)))
+        self.assertTrue(search.accepts(current, (path, 300, 1)))
+        search.snapshot(1.5)
+        self.assertEqual([len(p["front"]) for p in search.saved], [2])
+        self.assertIn("unverified", search.saved[0]["front"][0])
+        self.assertEqual(list(search.graphs), [search.saved[0]["front"][1]["graph"]])
 
     def test_calibration_batch_is_complete(self):
         batch = baseline_batch.load(baseline.ROOT / "configs/baseline/calibration.json")
@@ -92,7 +123,7 @@ class BaselineTest(unittest.TestCase):
         cfg = dict(baseline.settings(CONFIG), checkpoints_cpu_seconds=[5, 20], wall_seconds=60, job_cpu_seconds=5)
         cfg["flows"] = [*cfg["flows"], "no_such_command"]
         (self.tmp / "config.json").write_text(json.dumps(cfg))
-        for start in ("rtl", "truth"):
+        for start in ("function", "rtl", "truth"):
             out = self.tmp / f"out-{start}"
             subprocess.run([sys.executable, "-B", "-m", "harness.baseline", "--config", self.tmp / "config.json",
                             "--case", case, "--truth", self.tmp / "truth", "--start", start, "--seed", "1",
@@ -103,6 +134,10 @@ class BaselineTest(unittest.TestCase):
             print(json.dumps({k: report[k] for k in ("starts", "flows", "setup_cpu_seconds", "wall_seconds")}))
             self.assertEqual(report["flows"][-1]["failed"], report["flows"][-1]["runs"])
             self.assertTrue(all(row["qualified"] for row in report["checkpoints"]))
+            for row in report["checkpoints"]:
+                front = [(g["ands"], g["depth"]) for g in row["front"]]
+                self.assertEqual(front, sorted(front, key=lambda g: (g[1], -g[0])))
+                self.assertTrue(all((out / "graphs" / g["file"]).is_file() for g in row["front"]))
             self.assertEqual([row["budget"] for row in report["checkpoints"]], [5, 20])
 
 
