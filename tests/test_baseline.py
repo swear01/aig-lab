@@ -65,6 +65,11 @@ class BaselineTest(unittest.TestCase):
 
     def test_calibration_batch_is_complete(self):
         batch = baseline_batch.load(baseline.ROOT / "configs/baseline/calibration.json")
+        for bad in (dict(cases=[1]), dict(starts=["other"]), dict(seeds=["1"]), dict(seeds=[1, 1]), dict(cases=[])):
+            path = self.tmp / "batch.json"
+            path.write_text(json.dumps(dict(batch, **bad)))
+            with self.assertRaises(ValueError):
+                baseline_batch.load(path)
         for case in batch["cases"]:
             folder = baseline.ROOT / batch["data"] / case
             self.assertTrue((folder / "ref.v").is_file())

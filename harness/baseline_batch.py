@@ -29,6 +29,9 @@ def load(path):
     if (not isinstance(batch, dict) or batch.keys() != FIELDS.keys()
             or any(type(batch[k]) is not t or not batch[k] for k, t in FIELDS.items())):
         raise ValueError(f"baseline batch requires nonempty {sorted(FIELDS)}")
+    if (any(type(c) is not str for c in batch["cases"]) or any(s not in ("rtl", "truth") for s in batch["starts"])
+            or any(type(s) is not int for s in batch["seeds"])):
+        raise ValueError("cases must be names, starts rtl or truth, seeds integers")
     for key in ("cases", "starts", "seeds"):
         if len(set(batch[key])) != len(batch[key]):
             raise ValueError(f"repeated {key}")
@@ -44,9 +47,11 @@ def table(folder):
         raise ValueError("cases with fields are not supported")
     env = {}
     exec(compile((folder / "function.py").read_bytes(), "function.py", "exec"), env)
+    if not callable(env.get("f")):
+        raise ValueError(f"{folder.name}: function.py must define a callable f")
     values = [env["f"](x) for x in reversed(range(1 << n))]
-    if any(not 0 <= v < 1 << m for v in values):
-        raise ValueError(f"{folder.name}: value out of range")
+    if any(type(v) is not int or not 0 <= v < 1 << m for v in values):
+        raise ValueError(f"{folder.name}: f must return integers in range")
     return b"".join(bytes(48 + (v >> bit & 1) for v in values) + b"\n" for bit in range(m))
 
 
@@ -97,9 +102,11 @@ def main():
                                 "--case", ROOT / batch["data"] / case, "--truth", out / "truth" / case,
                                 "--start", start, "--seed", str(seed), "--image", args.image,
                                 "--cpuset", cpuset, "--out", out / name], cwd=ROOT, stdout=log, stderr=log)
+            row = summary(out, name)
+        except Exception as error:
+            row = dict(job=name, status="no_report", error=repr(error))
         finally:
             free.put(cpuset)
-        row = summary(out, name)
         print(json.dumps(row), flush=True)
         return row
 
