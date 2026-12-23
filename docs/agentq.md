@@ -1,6 +1,6 @@
 # agentq：小機器高併發 Agent 執行服務
 
-2026-12-23。M1（執行核心）已實作於 [`agentq/`](../agentq/)，只用合成負載測過。標示 M2、M3 的內容尚未實作。文中數值都是未驗證的起始值，實際值只來自設定檔。
+2026-12-24。M1（執行核心）已實作於 [`agentq/`](../agentq/)，只用合成負載測過。標示 M2、M3 的內容尚未實作。文中數值都是未驗證的起始值，實際值只來自設定檔。
 
 本服務不 import harness，harness 也尚未使用它。它不改變任何現行批次的規則。
 
@@ -273,12 +273,14 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 | 項目 | Docker，cgroup v2（M1） | rootful podman，cgroup v1（M1b） | 雲端 Spot VM（需要時才做） |
 |---|---|---|---|
 | CPU、RAM 上限 | `cpu.max`、`memory.max` | `cpu.cfs_quota_us`、`memory.limit_in_bytes` | 同 cgroup v2 |
-| 測試狀態 | 真容器測過 | 小規模真機測過（合成測試與 16 題模型任務）；刪除約 2–6 秒、每次 exec 約 0.4 秒，只拖慢該任務自己 | 未實作 |
+| 測試狀態 | 真容器測過 | 真機測過（合成測試與模型任務） | 未實作 |
 | 計量 | `cpu.stat`、`memory.peak` | `cpuacct.usage`、`memory.max_usage_in_bytes` | 同 cgroup v2 |
 | 記憶體壓力 | PSI 加 `MemAvailable` | 只用 `MemAvailable` | PSI 加 `MemAvailable` |
 | 中斷 | 可能當機或重開 | 可能當機或重開 | 隨時可能被收回 |
 | 資料 | 本機碟 | 本機碟，不放網路硬碟 | 每題完成即送出 |
 
+- **podman 的狀態（`--root`、`--runroot`、`--tmpdir`）放 tmpfs，不放傳統硬碟。** 每次建立、exec、暫停和刪除都會寫資料庫。同一台主機上 20 個容器同時操作，放傳統硬碟要 117 秒，單次 exec 中位數 6.7 秒、最長 35 秒並出現逾時；放 tmpfs 只要 2.8 秒，中位數 0.11 秒，沒有錯誤。40 個容器為 5.1 秒。容器與映像因此占用 RAM，主機重開後須重新載入映像。
+- podman 預設讓每次 API exec 的監看程序多留 5 分鐘。在私有 `containers.conf` 的 `[engine]` 設 `exit_command_delay = 15`，避免累積數百個程序。
 - 容器以非 root 執行，唯讀根目錄，無網路，移除全部 capabilities，禁止提權。
 - 能連上 Docker 或 rootful podman 的 socket 等同 root，該 socket 不得掛進容器。
 - 不使用無 root 的 cgroup v1 方案作主力：RAM 沒有硬上限，CPU 計量也有漏洞。
