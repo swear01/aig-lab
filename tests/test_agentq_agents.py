@@ -2,11 +2,14 @@
 
 import json
 from pathlib import Path
+import socket
 import tempfile
+import threading
 import unittest
 import unittest.mock
 
 from agentq import agents, config, mcp
+from agentq.client import Client, Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = agents.load(ROOT / "configs/agentq/haiku.json")
@@ -106,6 +109,41 @@ class FleetTests(unittest.TestCase):
             path.write_text(json.dumps(CFG | change))
             with self.subTest(change), self.assertRaises(ValueError):
                 agents.load(path)
+
+    def test_answer_formats(self):
+        spec = dict(name="a", prompt="", answer="724")
+        self.fleet.client.call = lambda *_, **__: dict(state="closed", reason="finished")
+        for text, outcome in (("ANSWER: 724", "correct"), ("**ANSWER:** `724`.", "correct"), ("ANSWER: **7,24**", "correct"),
+                              ("ANSWER: 7240", "wrong"), ("724", "wrong")):
+            self.run_.text = text
+            self.fleet.play = lambda *_: (self.run_, 0, 1.0, False)
+            with self.subTest(text):
+                self.assertEqual(self.fleet.solve("t", spec)["outcome"], outcome)
+
+    def test_a_host_that_never_admits_ends_the_run(self):
+        self.fleet.cfg = CFG | dict(task_seconds=0)
+
+        def refuse(*_, **__):
+            raise Rejected(503, "disk is low")
+        self.fleet.client.call = refuse
+        self.fleet.worker(0)
+        self.assertIn("disk is low", self.fleet.reason)
+
+    def test_truncated_reply_is_a_connection_error(self):
+        path = str(self.fleet.out / "sock")
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(path)
+            server.listen()
+
+            def answer():
+                with server.accept()[0] as conn:
+                    conn.recv(4096)
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{")
+            thread = threading.Thread(target=answer)
+            thread.start()
+            with self.assertRaises(ConnectionError):
+                Client(path, timeout=5).call("GET", "/status")
+            thread.join()
 
     def test_runner_failure_is_recorded(self):
         def fail(*_):

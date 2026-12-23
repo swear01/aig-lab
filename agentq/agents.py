@@ -137,11 +137,14 @@ class Fleet:
                     file.write(json.dumps(row) + "\n")
 
     def solve(self, task, spec):
+        end = time.monotonic() + self.cfg["task_seconds"]
         while True:
             try:
                 self.client.call("POST", "/tasks", id=task, image=self.cfg["image"])
                 break
             except Rejected as error:
+                if time.monotonic() >= end:
+                    self.halt(f"no task could open for {self.cfg['task_seconds']} s: {error}")
                 if error.status != 503 or self.stop.wait(2):
                     return dict(task=task, name=spec["name"], outcome="not opened", error=str(error))
         try:
@@ -151,8 +154,8 @@ class Fleet:
         if not played:
             return dict(task=task, name=spec["name"], outcome="not opened", error=self.reason)
         run, code, wall, late = played
-        found = re.findall(r"ANSWER:\s*`?([^\s`*]+)", run.text)
-        right = bool(found) and found[-1].replace(",", "") == spec["answer"]
+        found = re.findall(r"ANSWER:[\s`*]*([^\s`*]+)", run.text)
+        right = bool(found) and found[-1].replace(",", "").rstrip(".") == spec["answer"]
         outcome = ("infrastructure" if end["state"] == "infrastructure" else "timeout" if late else
                    "client error" if code or run.error else "correct" if right else "wrong")
         return dict(task=task, name=spec["name"], outcome=outcome, error=run.error, closed=end["reason"], exit=code, wall=wall,
@@ -254,6 +257,8 @@ def main():
     parser.add_argument("--agents", type=int, help="override the configured concurrency")
     parser.add_argument("--total", required=True, type=int, help="number of tasks to open")
     args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.prefix) or len(f"{args.prefix}-{args.total}") > 64:
+        parser.error("--prefix must be short and use only letters, digits, dots, dashes and underscores")
     cfg = load(args.config)
     cfg["agents"] = args.agents or cfg["agents"]
     os.umask(0o077)

@@ -22,7 +22,7 @@ class Client:
         while True:
             try:
                 return self._call(method, path, body)
-            except (OSError, http.client.HTTPException):
+            except OSError:
                 left = end - time.monotonic()
                 if left <= 0:
                     raise
@@ -37,6 +37,8 @@ class Client:
             conn.request(method, path, json.dumps(body) if body else None)
             response = conn.getresponse()
             value = json.loads(response.read())
+        except http.client.HTTPException as error:  # The broker died while it was answering.
+            raise ConnectionError(f"broken reply: {error!r}") from error
         finally:
             conn.close()
         if response.status != 200:
