@@ -229,7 +229,8 @@ def main(config, verilog, seed, max_ands):
     setup = cpu()
     search = Search(config, starts, case["depth"], seed, max_ands)
     search.run()
-    print(json.dumps(dict(setup_cpu_seconds=round(setup, 2), checkpoints=search.saved, flows=search.stats,
+    peak = int(Path("/sys/fs/cgroup/memory.peak").read_text()) >> 20
+    print(json.dumps(dict(setup_cpu_seconds=round(setup, 2), memory_peak_mib=peak, checkpoints=search.saved, flows=search.stats,
                           starts=[dict(ands=s[1], depth=s[2]) for _, s in search.starts])))
 
 

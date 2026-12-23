@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import unittest
 import zlib
 
 from bench.verify import verify
-from harness import baseline, baseline_guest as guest
+from harness import baseline, baseline_batch, baseline_guest as guest
 
 CONFIG = baseline.ROOT / "configs/baseline/cpu.json"
 
@@ -61,6 +62,16 @@ class BaselineTest(unittest.TestCase):
         huge = check(dict(point, ands=100001, graph=None), b"1000\n")
         self.assertIn("unverified", huge)
         self.assertEqual((huge["qualified"], huge["ands"], huge["depth"]), (False, 100001, 1))
+
+    def test_calibration_batch_is_complete(self):
+        batch = baseline_batch.load(baseline.ROOT / "configs/baseline/calibration.json")
+        for case in batch["cases"]:
+            folder = baseline.ROOT / batch["data"] / case
+            self.assertTrue((folder / "ref.v").is_file())
+            truth = baseline_batch.table(folder)
+            sha = hashlib.sha256(truth.removesuffix(b"\n")).hexdigest()
+            rows = (baseline.ROOT / "data/iwls-widths.csv").read_text().splitlines()
+            self.assertIn(sha, next(row for row in rows if row.startswith(f"2026,{case},")))
 
     @unittest.skipUnless(os.getenv("AIG_BASELINE_TEST_CPUSET") and os.getenv("AIG_BASELINE_TEST_IMAGE"),
                          "requires the local pinned image and test CPUs")

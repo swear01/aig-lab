@@ -1,0 +1,1 @@
+Unsigned 8-bit quotient, all ones on division by zero.
