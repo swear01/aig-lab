@@ -7,10 +7,11 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import unittest.mock
 
 from agentq import config, policy
 from agentq.broker import Broker, Refused
-from agentq.docker import BackendError, Gone
+from agentq.docker import BackendError, Gone, V1
 from agentq.policy import Lease
 from agentq.store import Store
 
@@ -150,7 +151,7 @@ class BrokerTests(unittest.TestCase):
 
     def boot(self):
         self.stores.append(Store(self.root / "state.db"))
-        self.broker = Broker(self.cfg, self.stores[-1], self.fake, self.root, self.clock, lambda _: dict(self.host))
+        self.broker = Broker(self.cfg, self.stores[-1], lambda *_: self.fake, self.root, self.clock, lambda _: dict(self.host))
         self.broker.memory = dict(self.host)
         self.broker.recover()
 
@@ -609,6 +610,36 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(json.dumps(cfg)[:80]), self.assertRaises(ValueError):
                 config.check(cfg)
         config.check(change("memory", "stop_psi_some_avg10", None))
+
+
+class CgroupV1Tests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root, self.group = Path(temp.name), V1.__new__(V1)
+        self.group.path = {name: root for name in ("memory", "cpu", "cpuacct")}
+        for name, text in {"cpuacct.usage": "2500000000", "memory.usage_in_bytes": "1000", "cgroup.procs": "7\n9\n",
+                           "memory.max_usage_in_bytes": "2000", "memory.limit_in_bytes": "100",
+                           "memory.memsw.limit_in_bytes": "100",
+                           "memory.stat": "total_active_file 200\ntotal_inactive_file 300\n",
+                           "memory.oom_control": "oom_kill_disable 0\nunder_oom 0\noom_kill 3\n"}.items():
+            (root / name).write_text(text)
+        self.root = root
+
+    def test_read(self):
+        self.assertEqual(self.group.read(), (2.5, 500, 2000, 3, ["7", "9"]))
+
+    def test_limit_order_keeps_ram_below_ram_plus_swap(self):
+        for size, order in ((500, ["memsw.limit", "limit"]), (50, ["limit", "memsw.limit"])):
+            seen, write = [], Path.write_text
+
+            def record(path, text, write=write, seen=seen):
+                seen.append(path.name)
+                return write(path, text)
+            with unittest.mock.patch.object(Path, "write_text", record):
+                self.group.limit(size, 1.5, 64)
+            self.assertEqual(seen[:2], [f"memory.{name}_in_bytes" for name in order])
+        self.assertEqual((self.root / "cpu.cfs_quota_us").read_text(), "150000")
 
 
 if __name__ == "__main__":

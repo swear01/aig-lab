@@ -1,4 +1,4 @@
-"""Container backend: Docker's HTTP API plus the host's cgroup v2 files."""
+"""Container backend: the Docker HTTP API, also served by Podman, plus the host's cgroup files."""
 
 import http.client
 import json
@@ -50,7 +50,7 @@ class _Connection(http.client.HTTPConnection):
 class Docker:
     def __init__(self, cfg, instance, sock="/var/run/docker.sock"):
         self.cfg, self.instance, self.sock = cfg, instance, sock
-        self.cgroups = {}
+        self.cgroups, self.version = {}, V2
 
     def call(self, method, path, body=None, ok=(200, 201, 204, 304), raw=False):
         conn = _Connection(self.sock)
@@ -70,9 +70,17 @@ class Docker:
         return payload if raw else json.loads(payload) if payload.strip() else None
 
     def check(self):
-        info = self.call("GET", "/info")
-        if info.get("CgroupVersion") != "2":
-            raise BackendError("this adapter needs cgroup v2")
+        """Choose the cgroup version. Version 1 needs a rootful Podman and a root broker."""
+        version = str(self.call("GET", "/info").get("CgroupVersion"))
+        if version not in ("1", "2"):
+            raise BackendError(f"unknown cgroup version {version}")
+        self.version = V2 if version == "2" else V1
+        if self.version is V1 and os.geteuid() != 0:
+            raise BackendError("cgroup v1 limits need root")
+        if self.version is V1 and not all(Path("/sys/fs/cgroup", name).is_dir() for name in ("memory", "cpu", "cpuacct")):
+            raise BackendError("cgroup v1 needs the memory, cpu and cpuacct controllers")
+        if self.version is V1 and not Path("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes").exists():
+            raise BackendError("cgroup v1 needs swap accounting, or a job could swap instead of stopping at its limit")
         missing = _cpus(self.cfg["container"]["cpuset"]) - _cpus(Path("/sys/devices/system/cpu/online").read_text())
         if missing:
             raise BackendError(f"container.cpuset names CPUs that are not online: {sorted(missing)}")
@@ -85,13 +93,12 @@ class Docker:
     def create(self, task, image, limit_mib):
         """Create and start the container. Safe to repeat until the first job, because a leftover is replaced."""
         box = self.cfg["container"]
-        uid, gid = box["user"].split(":")
         sizes = {**box["tmpfs_mib"], RESULTS: box["results_mib"]}
         host = dict(NetworkMode="none", ReadonlyRootfs=True, CapDrop=["ALL"], SecurityOpt=["no-new-privileges"],
                     PidsLimit=box["pids"], CpusetCpus=box["cpuset"], ShmSize=box["shm_mib"] * MIB,
                     Memory=int(limit_mib * MIB), MemorySwap=int(limit_mib * MIB), OomScoreAdj=1000,
                     LogConfig={"Type": "none"},
-                    Tmpfs={path: f"size={size}m,uid={uid},gid={gid},mode=0700,nosuid,nodev"
+                    Tmpfs={path: f"size={size}m,mode=1777,nosuid,nodev"
                            for path, size in sizes.items()})
         body = dict(Image=self.cfg["images"][image], Entrypoint=["sh", "-c", IDLE], Cmd=[], User=box["user"],
                     WorkingDir=next(iter(box["tmpfs_mib"]), "/"), Labels={"agentq.instance": self.instance},
@@ -102,6 +109,11 @@ class Docker:
 
     def remove(self, task):
         self.cgroups.pop(task, None)
+        if self.version is V1:
+            try:
+                self.freeze(task, False)  # A frozen v1 cgroup cannot act on SIGKILL.
+            except Gone:
+                pass
         self.call("DELETE", f"/containers/{self.name(task)}?force=true&v=true", ok=(204, 404))
 
     def names(self):
@@ -122,6 +134,11 @@ class Docker:
 
     def limit(self, task, mib, cpus, weight):
         size = int(mib * MIB)
+        if self.version is V1:
+            try:
+                return self._cgroup(task)[1].limit(size, cpus, weight)
+            except OSError as error:
+                raise BackendError(f"cgroup limit of {task}: {error}") from error
         self.call("POST", f"/containers/{self.name(task)}/update",
                   dict(Memory=size, MemorySwap=size, CpuPeriod=100000, CpuQuota=int(cpus * 100000), CpuShares=weight))
 
@@ -185,27 +202,65 @@ class Docker:
             state = self.call("GET", f"/containers/{self.name(task)}/json")["State"]
             if not state["Running"]:
                 raise Gone(f"container of {task} is not running")
-            path = Path(f"/proc/{state['Pid']}/cgroup").read_text().strip().split("::", 1)[1]
-            self.cgroups[task] = state["Pid"], Path("/sys/fs/cgroup" + path)
+            self.cgroups[task] = state["Pid"], self.version(state["Pid"])
         return self.cgroups[task]
 
     def sample(self, task):
         """Read CPU seconds, MiB in use, peak MiB, OOM kills and the number of task processes."""
         try:
-            init, path = self._cgroup(task)
-            stat = _pairs(path / "memory.stat")
-            usage = int((path / "memory.current").read_text()) - stat["active_file"] - stat["inactive_file"]
-            try:
-                peak = int((path / "memory.peak").read_text())
-            except FileNotFoundError:  # Before Linux 5.19. The broker keeps the largest sample.
-                peak = usage
-            return dict(cpu=_pairs(path / "cpu.stat")["usage_usec"] / 1e6, usage=max(0, usage) / MIB,
-                        peak=max(0, peak) / MIB,
-                        oom=_pairs(path / "memory.events")["oom_kill"],
-                        procs=_work(init, (path / "cgroup.procs").read_text().split()))
+            init, group = self._cgroup(task)
+            cpu, usage, peak, oom, pids = group.read()
+            return dict(cpu=cpu, usage=max(0, usage) / MIB, peak=peak / MIB, oom=oom, procs=_work(init, pids))
         except OSError as error:
             self.cgroups.pop(task, None)
             raise Gone(f"container of {task} has no cgroup") from error
+
+
+class V2:
+    def __init__(self, pid):
+        self.path = Path("/sys/fs/cgroup" + Path(f"/proc/{pid}/cgroup").read_text().strip().split("::", 1)[1])
+
+    def read(self):
+        stat = _pairs(self.path / "memory.stat")
+        usage = int((self.path / "memory.current").read_text()) - stat["active_file"] - stat["inactive_file"]
+        try:
+            peak = int((self.path / "memory.peak").read_text())
+        except FileNotFoundError:  # Before Linux 5.19. The broker keeps the largest sample.
+            peak = max(0, usage)
+        return (_pairs(self.path / "cpu.stat")["usage_usec"] / 1e6, usage, peak,
+                _pairs(self.path / "memory.events")["oom_kill"],
+                (self.path / "cgroup.procs").read_text().split())
+
+
+class V1:
+    """Separate controllers. Podman 4 has no Docker-compatible update call, so limits are written directly as root."""
+
+    def __init__(self, pid):
+        self.path = {}
+        for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+            _, names, path = line.split(":", 2)
+            for name in names.split(","):
+                # Controllers mounted together, such as cpu,cpuacct, also have a link for each name.
+                self.path[name] = Path(f"/sys/fs/cgroup/{name}{path}")
+
+    def read(self):
+        memory = self.path["memory"]
+        stat = _pairs(memory / "memory.stat")
+        return (int((self.path["cpuacct"] / "cpuacct.usage").read_text()) / 1e9,
+                int((memory / "memory.usage_in_bytes").read_text())
+                - stat["total_active_file"] - stat["total_inactive_file"],
+                int((memory / "memory.max_usage_in_bytes").read_text()), _pairs(memory / "memory.oom_control")["oom_kill"],
+                (memory / "cgroup.procs").read_text().split())
+
+    def limit(self, size, cpus, weight):
+        memory, cpu = self.path["memory"], self.path["cpu"]
+        both = [memory / "memory.limit_in_bytes", memory / "memory.memsw.limit_in_bytes"]
+        # RAM may never exceed RAM plus swap, so the order depends on the direction.
+        for path in both if size < int(both[1].read_text()) else both[::-1]:
+            path.write_text(str(size))
+        (cpu / "cpu.cfs_period_us").write_text("100000")
+        (cpu / "cpu.cfs_quota_us").write_text(str(int(cpus * 100000)))
+        (cpu / "cpu.shares").write_text(str(weight))
 
 
 def _pairs(path):

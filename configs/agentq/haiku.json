@@ -1,0 +1,64 @@
+{
+  "purpose": "Infrastructure stress test with a small model on the personal subscription. Results are not research data.",
+  "client": "claude",
+  "model": "claude-haiku-5-5",
+  "effort": "low",
+  "auto_compact_tokens": 100000,
+  "system_prompt": "You are a coding agent with shell access. How you explore, plan, edit, and verify is up to you.\nKeep going until the task is done. Stop only when blocked, or before a destructive or irreversible step the user did not ask for. When done, say what changed and where.",
+  "image": "python",
+  "agents": 20,
+  "stagger_seconds": 1,
+  "task_seconds": 1200,
+  "tool_calls": 20,
+  "hold_seconds": 480,
+  "max_retries": 3,
+  "tools": {
+    "shell": "Run a shell command in your container and return its output. The call returns when the command ends, however long it takes; do not poll. Long commands may wait for a free slot first. Optional: cpus and mem (MiB) for work that needs more than 1 CPU or little memory; background=true to go on while it runs, then call wait.",
+    "wait": "Wait for a background job and return its result.",
+    "wrap_up": "You have reached the limit of tool calls for this task. Give your best final answer now.",
+    "closed": "No more tool calls. Give your final answer.",
+    "grace_calls": 2
+  },
+  "tasks": [
+    {
+      "name": "primes",
+      "prompt": "How many primes are there up to 30,000,000?\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "1857859"
+    },
+    {
+      "name": "queens",
+      "prompt": "How many solutions does the 10-queens problem have, counting rotations and reflections as different? Count them with a program, then check the count with a second, independently written method.\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "724"
+    },
+    {
+      "name": "twins",
+      "prompt": "How many pairs (p, p+2) of twin primes have p+2 <= 30,000,000?\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "152891"
+    },
+    {
+      "name": "collatz",
+      "prompt": "Which starting number below 1,000,000 gives the longest Collatz sequence?\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "837799"
+    },
+    {
+      "name": "partitions",
+      "prompt": "What is the number of integer partitions of 2000, modulo 1,000,000,007?\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "298613045"
+    },
+    {
+      "name": "hash",
+      "prompt": "Find the smallest n >= 0 for which the SHA-256 digest of the ASCII string agentq-<n> (decimal, no padding) is at most 0x00000f followed by all f digits, that is, its first three bytes are at most 00 00 0f. Search with several worker processes in parallel.\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "1423709"
+    },
+    {
+      "name": "queens13",
+      "prompt": "How many solutions does the 13-queens problem have, counting rotations and reflections as different? Compute it with a program.\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "73712"
+    },
+    {
+      "name": "bigsieve",
+      "prompt": "How many primes are there up to 400,000,000? Use one plain, unsegmented bytearray sieve (one byte per number, about 400 MB).\n\nWork only through the shell tool. The container has python3 and no compiler or network; write files under /work. End your final message with a line of the form ANSWER: <value>.",
+      "answer": "21336326"
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 import http.client
 import json
 import socket
+import time
 
 
 class Rejected(RuntimeError):
@@ -12,10 +13,22 @@ class Rejected(RuntimeError):
 
 
 class Client:
-    def __init__(self, path, timeout=60):
-        self.path, self.timeout = str(path), timeout
+    def __init__(self, path, timeout=60, patience=0):
+        """Keep asking for `patience` seconds while the broker is away. Every request is safe to repeat."""
+        self.path, self.timeout, self.patience = str(path), timeout, patience
 
     def call(self, method, path, **body):
+        end = time.monotonic() + self.patience
+        while True:
+            try:
+                return self._call(method, path, body)
+            except OSError:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise
+                time.sleep(min(0.5, left))
+
+    def _call(self, method, path, body):
         conn = http.client.HTTPConnection("agentq", timeout=self.timeout)
         conn.sock = socket.socket(socket.AF_UNIX)
         conn.sock.settimeout(self.timeout)
@@ -24,6 +37,8 @@ class Client:
             conn.request(method, path, json.dumps(body) if body else None)
             response = conn.getresponse()
             value = json.loads(response.read())
+        except http.client.HTTPException as error:  # The broker died while it was answering.
+            raise ConnectionError(f"broken reply: {error!r}") from error
         finally:
             conn.close()
         if response.status != 200:

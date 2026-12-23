@@ -192,6 +192,8 @@ HTTP over Unix socket，檔案權限 0600。能連上 socket 就能控制 Broker
 
 `progress` 屬 M2。
 
+模型經 [`agentq/mcp.py`](../agentq/mcp.py) 使用 `shell` 和 `wait` 兩個工具。呼叫會扣到 job 結束，Broker 重啟期間自動重試。工具呼叫次數到上限時附上一次收尾訊息。
+
 ```bash
 python3 -m agentq --config configs/agentq/smoke.json --state "$STATE" --socket "$STATE/sock"
 python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-smoke.json \
@@ -238,9 +240,21 @@ python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-s
 1. **M1 執行核心**（已實作）：輕重車道、RAM 帳本、時鐘、復原、Docker／cgroup v2 adapter，以及合成負載工具。
 2. **M1b 專用主機**：podman／cgroup v1 adapter，補完第 13 節的大規模測試。
 3. **M2 彈性控制**：分級加碼、額度、快取期限、併發伸縮，使用假的 token 事件。
+   基礎設施壓測可先用小模型執行，見下節。
 4. **M3 真模型小測**：需使用者另行授權。先確認兩種 client 能承受長時間工具等待，再比較 CPU 額度與成績。
 
 若 M1 的 RAM 或復原測試不通過，不進入 M2。
+
+### 小模型壓測
+
+[`agentq/agents.py`](../agentq/agents.py) 以個人訂閱執行多個 Haiku agent，解公開小題，只用來測基礎設施，結果不算研究資料。[設定](../configs/agentq/haiku.json)採極簡 system prompt，context 到 100K tokens 時壓縮。遇到限流或額度用盡就不再開題，偵測到付費超額或非訂閱計費時立即停止全部 client。
+
+```bash
+python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/sock" \
+  --out "$STATE/run1" --prefix run1 --agents 20 --total 40
+```
+
+2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、72 題：途中強制終止 Broker 四次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。
 
 ## 15. 執行 adapter
 
@@ -258,6 +272,7 @@ python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-s
 | 項目 | Docker，cgroup v2（M1） | rootful podman，cgroup v1（M1b） | 雲端 Spot VM（需要時才做） |
 |---|---|---|---|
 | CPU、RAM 上限 | `cpu.max`、`memory.max` | `cpu.cfs_quota_us`、`memory.limit_in_bytes` | 同 cgroup v2 |
+| 測試狀態 | 真容器測過 | 只有單元測試，尚未在真機執行 | 未實作 |
 | 計量 | `cpu.stat`、`memory.peak` | `cpuacct.usage`、`memory.max_usage_in_bytes` | 同 cgroup v2 |
 | 記憶體壓力 | PSI 加 `MemAvailable` | 只用 `MemAvailable` | PSI 加 `MemAvailable` |
 | 中斷 | 可能當機或重開 | 可能當機或重開 | 隨時可能被收回 |
