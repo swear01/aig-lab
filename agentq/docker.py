@@ -79,8 +79,9 @@ class Docker:
         self.version = V2 if version == "2" else V1
         if self.version is V1 and os.geteuid() != 0:
             raise BackendError("cgroup v1 limits need root")
-        if self.version is V1 and not all(Path("/sys/fs/cgroup", name).is_dir() for name in ("memory", "cpu", "cpuacct")):
-            raise BackendError("cgroup v1 needs the memory, cpu and cpuacct controllers")
+        if self.version is V1 and not all(Path("/sys/fs/cgroup", name).is_dir()
+                                             for name in ("memory", "cpu", "cpuacct", "freezer")):
+            raise BackendError("cgroup v1 needs the memory, cpu, cpuacct and freezer controllers")
         if self.version is V1 and not Path("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes").exists():
             raise BackendError("cgroup v1 needs swap accounting, or a job could swap instead of stopping at its limit")
         missing = _cpus(self.cfg["container"]["cpuset"]) - _cpus(Path("/sys/devices/system/cpu/online").read_text())
@@ -132,6 +133,12 @@ class Docker:
         return state["Paused"]
 
     def freeze(self, task, on):
+        if self.version is V1:
+            try:
+                return self._cgroup(task)[1].freeze(on)
+            except OSError as error:
+                self.cgroups.pop(task, None)
+                raise Gone(f"container of {task} has no cgroup") from error
         if self.paused(task) != on:
             self.call("POST", f"/containers/{self.name(task)}/{'pause' if on else 'unpause'}")
 
@@ -254,6 +261,15 @@ class V1:
                 - stat["total_active_file"] - stat["total_inactive_file"],
                 int((memory / "memory.max_usage_in_bytes").read_text()), _pairs(memory / "memory.oom_control")["oom_kill"],
                 (memory / "cgroup.procs").read_text().split())
+
+    def freeze(self, on):
+        """runc gives up within milliseconds, but a process held back by its CPU quota needs longer to stop."""
+        state, wanted, end = self.path["freezer"] / "freezer.state", "FROZEN" if on else "THAWED", time.monotonic() + 5
+        while state.read_text().strip() != wanted:
+            if time.monotonic() > end:
+                raise BackendError(f"the container did not become {wanted}")
+            state.write_text(wanted)  # Repeating it also catches processes that started meanwhile.
+            time.sleep(0.005)
 
     def limit(self, size, cpus, weight):
         memory, cpu = self.path["memory"], self.path["cpu"]

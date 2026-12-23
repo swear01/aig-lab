@@ -738,7 +738,7 @@ class CgroupV1Tests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root, self.group = Path(temp.name), V1.__new__(V1)
-        self.group.path = {name: root for name in ("memory", "cpu", "cpuacct")}
+        self.group.path = {name: root for name in ("memory", "cpu", "cpuacct", "freezer")}
         for name, text in {"cpuacct.usage": "2500000000", "memory.usage_in_bytes": "1000", "cgroup.procs": "7\n9\n",
                            "memory.max_usage_in_bytes": "2000", "memory.limit_in_bytes": "100",
                            "memory.memsw.limit_in_bytes": "100",
@@ -761,6 +761,19 @@ class CgroupV1Tests(unittest.TestCase):
                 self.group.limit(size, 1.5, 64)
             self.assertEqual(seen[:2], [f"memory.{name}_in_bytes" for name in order])
         self.assertEqual((self.root / "cpu.cfs_quota_us").read_text(), "150000")
+
+    def test_freeze_waits_until_every_process_has_stopped(self):
+        state, late = self.root / "freezer.state", ["FREEZING\n"] * 3
+        state.write_text("THAWED\n")
+        read = Path.read_text
+        with unittest.mock.patch.object(Path, "read_text", lambda path: late.pop() if late else read(path)):
+            self.group.freeze(True)
+        self.assertEqual((late, state.read_text()), ([], "FROZEN"))
+        self.group.freeze(False)
+        self.assertEqual(state.read_text(), "THAWED")
+        with unittest.mock.patch("agentq.docker.time.monotonic", side_effect=[0, 6]):
+            with self.assertRaises(BackendError):
+                self.group.freeze(True)
 
 
 if __name__ == "__main__":
