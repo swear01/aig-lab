@@ -4,6 +4,7 @@
     "python": "python:3.12-slim"
   },
   "container": {
+    "slice": "agentq.slice",
     "user": "65534:65534",
     "pids": 1024,
     "cpuset": "2-23,26-47",

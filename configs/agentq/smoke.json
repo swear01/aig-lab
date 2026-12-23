@@ -2,7 +2,7 @@
   "purpose": "Synthetic tests on a busy workstation only. Never use for experiments.",
   "images": {"python": "python:3.12-slim"},
   "container": {
-    "user": "65534:65534", "pids": 64, "cpuset": "2-3", "shm_mib": 16, "results_mib": 4,
+    "slice": null, "user": "65534:65534", "pids": 64, "cpuset": "2-3", "shm_mib": 16, "results_mib": 4,
     "tmpfs_mib": {"/work": 64, "/tmp": 16}
   },
   "lanes": {

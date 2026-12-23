@@ -4,7 +4,7 @@ import json
 import re
 
 FIELDS = {
-    "container": {"user": str, "pids": int, "cpuset": str, "shm_mib": int, "results_mib": int, "tmpfs_mib": dict},
+    "container": {"slice": (str, type(None)), "user": str, "pids": int, "cpuset": str, "shm_mib": int, "results_mib": int, "tmpfs_mib": dict},
     "lanes": {"light_slots": int, "light_cpus": float, "light_mem_mib": int, "light_cpu_seconds": float,
               "light_mem_fraction": float, "light_weight": int, "heavy_slots": int, "heavy_cpus": float,
               "heavy_cpus_max": float, "heavy_mem_mib": int, "heavy_weight": int, "heavy_turn_seconds": float,
@@ -33,6 +33,8 @@ def check(cfg):
     images, box, lanes, memory = cfg["images"], cfg["container"], cfg["lanes"], cfg["memory"]
     if not isinstance(images, dict) or not images or any(not isinstance(v, str) or not v for v in images.values()):
         raise ValueError("images must map names to image references")
+    if box["slice"] is not None and not re.fullmatch(r"[a-z]+\.slice", box["slice"]):
+        raise ValueError("container.slice must be a top-level systemd slice")
     if not re.fullmatch(r"[1-9]\d*:[1-9]\d*", box["user"]):
         raise ValueError("container.user must be a numeric non-root uid:gid")
     if not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", box["cpuset"]) or any(
