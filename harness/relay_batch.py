@@ -102,7 +102,7 @@ def main():
         parser.error("unknown profile")
     slots.validate_slots(resources, args.cpusets)
     image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
-    out.mkdir(mode=0o700)
+    out.mkdir(mode=0o700, parents=True)
     dump(out / "config.json", cfg)
     dump(out / "batch.json", dict(config=cfg, image=image, resources=resources, cpusets=args.cpusets,
                                   commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),

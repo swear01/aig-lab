@@ -66,10 +66,13 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 flow = rng.choice(long if slow else flows).replace("{seed}", str(rng.getrandbits(cfg["seed_bits"])))
                 src.write_bytes(current[0])
                 dst.unlink(missing_ok=True)
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    break
                 try:
                     subprocess.run(["abc", "-c", f"read_aiger {src}; {flow}; strash; write_aiger {dst}"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-                                   timeout=min(cfg["flow_seconds"], max(0, end - time.monotonic())))
+                                   timeout=min(cfg["flow_seconds"], remaining))
                     trial = dst.read_bytes(), *size(dst)
                 except subprocess.TimeoutExpired:
                     stats["timeout"] += 1
