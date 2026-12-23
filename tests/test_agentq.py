@@ -356,6 +356,13 @@ class BrokerTests(unittest.TestCase):
             self.step()
         self.assertIn("resource_killed", [self.broker.job(job)["state"] for job in (1, 2)])
 
+    def test_slow_runtime_is_not_a_stall(self):
+        """Each round may outlast the stall limit. Work that was admitted in between shows progress."""
+        self.open(*"abcdefgh")
+        jobs = [self.broker.submit(task, "1", ["0.1"]) for task in "abcdefgh"]
+        self.step(self.cfg["memory"]["stall_seconds"] + 1, times=12)
+        self.assertEqual({self.broker.job(job)["state"] for job in jobs}, {"done"})
+
     def store_touch(self, task):
         """Stand in for a task that keeps joining the queue."""
         self.stores[-1].set("tasks", task, since=self.clock.now)

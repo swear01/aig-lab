@@ -273,7 +273,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 | 項目 | Docker，cgroup v2（M1） | rootful podman，cgroup v1（M1b） | 雲端 Spot VM（需要時才做） |
 |---|---|---|---|
 | CPU、RAM 上限 | `cpu.max`、`memory.max` | `cpu.cfs_quota_us`、`memory.limit_in_bytes` | 同 cgroup v2 |
-| 測試狀態 | 真容器測過 | 只有單元測試，尚未在真機執行 | 未實作 |
+| 測試狀態 | 真容器測過 | 小規模真機測過（合成測試與 16 題模型任務）；刪除約 2–6 秒、每次 exec 約 0.4 秒，會拖慢單執行緒的 Broker，大量並行前要先改善 | 未實作 |
 | 計量 | `cpu.stat`、`memory.peak` | `cpuacct.usage`、`memory.max_usage_in_bytes` | 同 cgroup v2 |
 | 記憶體壓力 | PSI 加 `MemAvailable` | 只用 `MemAvailable` | PSI 加 `MemAvailable` |
 | 中斷 | 可能當機或重開 | 可能當機或重開 | 隨時可能被收回 |
