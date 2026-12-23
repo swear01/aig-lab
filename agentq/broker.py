@@ -1,5 +1,9 @@
-"""The scheduler. One thread owns every container and lease change; API threads only record requests."""
+"""The scheduler. One thread grants leases; each task has at most one worker, which alone touches its container.
 
+API threads only record requests. A slow container operation therefore delays its own task and no other.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import re
@@ -25,8 +29,11 @@ class Refused(Exception):
 class Broker:
     def __init__(self, cfg, store, backend, root, clock=time.time, probe=host):
         self.cfg, self.store, self.root, self.clock, self.probe = cfg, store, root, clock, probe
-        self.changed = threading.Condition()
-        self.errors, self.failed = {}, set()  # Consecutive ticks with an error, and errors in this tick.
+        self.changed, self.wake = threading.Condition(), threading.Event()  # For waiting callers and for the scheduler.
+        self.run = lambda work, *args: work(*args)  # serve() replaces this with a thread pool.
+        self.busy = set()  # Tasks with a worker. The scheduler leaves their leases alone.
+        self.relief = None  # The task whose work is being stopped.
+        self.errors = {}  # Consecutive failures of each task.
         self.stuck = None  # Since when work waits while nothing runs.
         self.leftover = set()  # Closed tasks whose container could not be removed yet.
         self.capacity = config.heavy_room(cfg)
@@ -48,7 +55,7 @@ class Broker:
                 if old["image"] != image or old["state"] not in OPEN:
                     raise Refused(409, "task id was already used")
                 return self.task(task)
-            rows = self.store.all("SELECT * FROM tasks WHERE state IN ('creating', 'open', 'closing')")
+            rows = self._rows("creating", "open", "closing")
             resident = memory["task_reserve_mib"]
             left = policy.room([self._lease(row) for row in rows], self.capacity)
             left -= sum(resident for row in rows if row["state"] == "creating")
@@ -156,13 +163,12 @@ class Broker:
 
     def status(self):
         with self.store.lock:
-            rows = self._rows()
-            leases = [self._lease(row) for row in rows]
+            leases = self._leases()
             jobs = dict(self.store.all("SELECT state, count(*) FROM jobs GROUP BY state"))
         count = {}
         for lease in leases:
             count[lease.state] = count.get(lease.state, 0) + 1
-        return dict(instance=self.instance, tasks=len(rows), leases=count, jobs=jobs, host=self.memory,
+        return dict(instance=self.instance, tasks=len(leases), leases=count, jobs=jobs, host=self.memory,
                     free_mib=policy.room(leases, self.capacity), admitting=not self._pressed())
 
     # Scheduling
@@ -175,30 +181,58 @@ class Broker:
         self.store.run("UPDATE tasks SET applied=0 WHERE state='open'")
 
     def serve(self, stop):
-        while not stop.is_set():
-            try:
-                self.tick()
-            except Exception:
-                log.exception("scheduler tick failed")
-            with self.changed:
+        with ThreadPoolExecutor(self.cfg["service"]["tasks"]) as pool:
+            self.run = pool.submit
+            while not stop.is_set():
+                self.wake.clear()
+                try:
+                    self.tick()
+                except Exception:
+                    log.exception("scheduler tick failed")
                 if not stop.is_set():
-                    self.changed.wait(self.cfg["service"]["tick_seconds"])
+                    self.wake.wait(self.cfg["service"]["tick_seconds"])
 
     def tick(self):
         self.memory = self.probe(self.root)
-        self.failed.clear()
-        for task in list(self.leftover):
-            self._discard(task)
-        for row in self.store.all("SELECT * FROM tasks WHERE state IN ('creating', 'closing')"):
-            self._guard(row["id"], self._lifecycle)
-        for row in self._rows():
-            self._guard(row["id"], self._observe)
         self._relieve()
         self._schedule()
-        for row in self._rows():
-            self._guard(row["id"], self._apply)
-        self.errors = {task: count for task, count in self.errors.items() if task in self.failed}
-        self._notify()
+        for task in list(self.leftover):
+            self._send(task, self._discard)
+        for row in self._rows("creating", "open", "closing"):
+            if row["state"] != "open" or row["lease"] != "idle" or self._jobs(row["id"], "queued"):
+                self._send(row["id"], self._guard, self._step)  # An idle task without jobs cannot change.
+
+    def _send(self, task, work, *args):
+        """Give a task to a worker unless it has one."""
+        if task not in self.busy:
+            self.busy.add(task)
+            self.run(self._work, task, work, *args)
+
+    def _work(self, task, work, *args):
+        try:
+            before = self._mark(task)
+            work(task, *args)
+            if self._mark(task) != before:
+                self.wake.set()  # Only progress wakes the scheduler, so that idle polling keeps its pace.
+        except Exception:
+            log.exception("%s: worker failed", task)
+        finally:
+            if self.relief == task:
+                self.relief = None
+            self.busy.discard(task)
+            with self.changed:
+                self.changed.notify_all()
+
+    def _mark(self, task):
+        return tuple(self.store.one("SELECT state, lease FROM tasks WHERE id=?", task) or ())
+
+    def _step(self, task):
+        state = self._open(task)["state"]  # An earlier worker may have ended the task since this round began.
+        if state in ("creating", "closing"):
+            self._lifecycle(task)
+        elif state == "open":
+            self._observe(task)
+            self._apply(task)
 
     def _lifecycle(self, task):
         row, now = self._open(task), self.clock()
@@ -218,9 +252,6 @@ class Broker:
 
     def _observe(self, task):
         """Read usage, collect finished jobs, and release or promote the lease."""
-        row = self._open(task)
-        if row["lease"] == "idle" and not self._jobs(task, "queued"):
-            return  # Without processes nothing can change.
         self._sample(task)
         row = self._open(task)
         if row["lease"] == "wait_heavy" and row["procs"] == 0:
@@ -316,19 +347,21 @@ class Broker:
 
     def _relieve(self):
         """Give up one piece of work when the host is short of RAM or paused work has filled the budget."""
-        now, rows = self.clock(), self._rows()
-        leases = [self._lease(row) for row in rows]
-        victim, why = None, "host RAM is nearly exhausted"
-        if self.memory["available"] < self.cfg["memory"]["kill_available_mib"]:
-            heavy = [lease for lease in leases if lease.state == "heavy" or lease.state == "wait_heavy" and lease.base]
-            victim = max(heavy, key=lambda lease: lease.since).task if heavy else None
-        stalled = None if self._pressed() else policy.stalled(leases)
-        self.stuck = (self.stuck or now) if stalled else None
-        if victim is None and stalled and now - self.stuck >= self.cfg["memory"]["stall_seconds"]:
-            victim, why, self.stuck = stalled, "paused work filled the RAM budget", None
-        if victim:
-            log.warning("stopping work of %s: %s", victim, why)
-            self._guard(victim, lambda task: self._sacrifice(task, why))
+        with self.store.lock:
+            now, leases = self.clock(), self._leases()
+            victim, why = None, "host RAM is nearly exhausted"
+            if self.memory["available"] < self.cfg["memory"]["kill_available_mib"]:
+                heavy = [lease for lease in leases if lease.state == "heavy" or lease.state == "wait_heavy" and lease.base]
+                victim = max(heavy, key=lambda lease: lease.since).task if heavy else None
+            stalled = None if self._pressed() else policy.stalled(leases)
+            self.stuck = (self.stuck or now) if stalled else None
+            if victim is None and stalled and now - self.stuck >= self.cfg["memory"]["stall_seconds"]:
+                victim, why = stalled, "paused work filled the RAM budget"
+            if not victim or self.relief or victim in self.busy or self._open(victim)["state"] != "open":
+                return  # RAM that is already being freed counts before more work is stopped.
+            self.relief, self.stuck = victim, None
+        log.warning("stopping work of %s: %s", victim, why)
+        self._send(victim, self._guard, lambda task: self._sacrifice(task, why))
 
     def _sacrifice(self, task, why):
         self._thaw(task)
@@ -343,19 +376,25 @@ class Broker:
     def _schedule(self):
         lanes, now = self.cfg["lanes"], self.clock()
         with self.store.lock:
-            rows = {row["id"]: row for row in self._rows()}
-            leases = [self._lease(row) for row in rows.values()]
-            granted = [] if self._pressed() else policy.admit(
-                leases, now, self.capacity, lanes["light_slots"], lanes["heavy_slots"], lanes["starve_seconds"])
+            rows = {row["id"]: row for row in self._rows("open", "closing")}
+            if self._pressed() or any(self._unpaused(row) for row in rows.values()):
+                return  # Work that has lost its lease may still grow until it is paused.
+            leases = self._leases()
+            granted = policy.admit(leases, now, self.capacity, lanes["light_slots"], lanes["heavy_slots"],
+                                   lanes["starve_seconds"])
             for task, lane in granted:
-                row = rows[task]
-                self._move(row, lane, outcome="granted", base=row["usage"], mark=row["cpu"])
+                if task not in self.busy:  # Otherwise its slot is kept for the next round.
+                    row = rows[task]
+                    self._move(row, lane, outcome="granted", base=row["usage"], mark=row["cpu"])
             if granted:
                 self.stuck = None  # Work moves again, even if it ends before the next look.
-            if not granted and not self._pressed():
-                victim = policy.preempt(leases, now, self.capacity, lanes["heavy_slots"], lanes["heavy_turn_seconds"])
-                if victim:
-                    self._move(rows[victim], "wait_heavy")
+                return
+            victim = policy.preempt(leases, now, self.capacity, lanes["heavy_slots"], lanes["heavy_turn_seconds"])
+            if victim and victim not in self.busy and rows[victim]["state"] == "open":
+                self._move(rows[victim], "wait_heavy")
+
+    def _unpaused(self, row):
+        return row["lease"] == "wait_heavy" and not row["applied"] and (row["procs"] or self._jobs(row["id"], "running"))
 
     def _apply(self, task):
         """Make the container match its recorded lease, then start the jobs the lease covers."""
@@ -363,7 +402,7 @@ class Broker:
         if row["state"] != "open":
             return  # Finished since this tick began; the next one removes the container.
         lanes = self.cfg["lanes"]
-        if row["lease"] == "wait_heavy" and not row["applied"] and (row["procs"] or self._jobs(task, "running")):
+        if self._unpaused(row):
             self.backend.freeze(task, True)
             self.store.set("tasks", task, applied=1)
         if row["lease"] not in policy.RUNNING:
@@ -391,14 +430,13 @@ class Broker:
         """Contain one container's failure. Repeated failures end that task as an infrastructure error."""
         try:
             action(task)
+            self.errors.pop(task, None)
         except sqlite3.Error:
             raise  # The store failed, not this container.
         except Exception as error:
             if isinstance(error, Gone) and self._open(task)["state"] == "open":
                 return self._lost(task, f"container lost: {error}")
-            if task not in self.failed:
-                self.errors[task] = self.errors.get(task, 0) + 1
-                self.failed.add(task)
+            self.errors[task] = self.errors.get(task, 0) + 1
             log.warning("%s: %r", task, error, exc_info=not isinstance(error, BackendError))
             if self.errors[task] >= self.cfg["service"]["backend_errors"]:
                 self._lost(task, f"container runtime failed: {error}")
@@ -477,8 +515,9 @@ class Broker:
         marks = ",".join("?" * len(states))
         return self.store.all(f"SELECT * FROM jobs WHERE task=? AND state IN ({marks}) ORDER BY id", task, *states)
 
-    def _rows(self):
-        return self.store.all("SELECT * FROM tasks WHERE state='open' ORDER BY opened, id")
+    def _rows(self, *states):
+        marks = ",".join("?" * len(states))
+        return self.store.all(f"SELECT * FROM tasks WHERE state IN ({marks}) ORDER BY opened, id", *states)
 
     def _open(self, task):
         row = self.store.one("SELECT * FROM tasks WHERE id=?", task)
@@ -486,10 +525,18 @@ class Broker:
             raise Refused(404, "no such task")
         return row
 
+    def _leases(self):
+        """Every lease that holds RAM. A closing task keeps its share until its container is gone, but waits for nothing."""
+        leases = []
+        for row in self._rows("open", "closing"):
+            leases.append(self._lease(row))
+            if row["state"] == "closing" and row["lease"] in policy.WAITING:
+                leases[-1].state = "idle"
+        return leases
+
     @staticmethod
     def _lease(row):
         return policy.Lease(row["id"], row["lease"], row["usage"], row["base"], row["mem"], row["since"])
 
     def _notify(self):
-        with self.changed:
-            self.changed.notify_all()
+        self.wake.set()

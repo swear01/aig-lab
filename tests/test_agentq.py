@@ -4,8 +4,10 @@ import copy
 import json
 import logging
 from pathlib import Path
+import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 
@@ -52,8 +54,8 @@ class Fake:
 
     def pass_time(self, seconds):
         self.clock.now += seconds
-        for box in self.boxes.values():
-            for job in box["jobs"].values():
+        for box in list(self.boxes.values()):
+            for job in list(box["jobs"].values()):
                 if job["code"] is None and not box["paused"]:
                     box["cpu"] += seconds
                     job["left"] -= seconds
@@ -156,7 +158,9 @@ class BrokerTests(unittest.TestCase):
         self.broker.recover()
 
     def step(self, seconds=0.1, times=1):
+        """Two rounds, because a request seen in one round is granted in the next."""
         for _ in range(times):
+            self.broker.tick()
             self.broker.tick()
             self.fake.pass_time(seconds)
 
@@ -466,10 +470,120 @@ class BrokerTests(unittest.TestCase):
     def test_no_job_starts_after_finish(self):
         self.open("a")
         self.broker.submit("a", "1", ["1"])
-        schedule = self.broker._schedule
-        self.broker._schedule = lambda: (schedule(), self.stores[-1].set("tasks", "a", state="closing"))
         self.broker.tick()
-        self.assertEqual(self.fake.boxes["a"]["starts"], [])
+        observe = self.broker._observe
+        self.broker._observe = lambda task: (observe(task), self.stores[-1].set("tasks", task, state="closing"))
+        self.broker.tick()
+        self.assertEqual((self.lease("a"), self.fake.boxes["a"]["starts"]), ("light", []))
+
+    def serve(self):
+        """Run the broker with its real threads."""
+        stop = threading.Event()
+        thread = threading.Thread(target=self.broker.serve, args=(stop,))
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(stop.set)
+
+    def soon(self, test):
+        end = time.monotonic() + 5
+        while not test():
+            self.assertLess(time.monotonic(), end, "condition was not reached")
+            self.fake.pass_time(0.01)
+            time.sleep(0.005)
+
+    def test_slow_container_does_not_hold_up_the_others(self):
+        self.open("a", "b")
+        remove, entered, release = self.fake.remove, threading.Event(), threading.Event()
+
+        def slow(task):
+            if task == "a":
+                entered.set()
+                release.wait(10)
+            remove(task)
+        self.fake.remove = slow
+        self.serve()
+        self.addCleanup(release.set)
+        self.broker.finish("a")
+        self.assertTrue(entered.wait(5))
+        jobs = [self.broker.submit("b", str(number), ["0.01"]) for number in range(3)]
+        self.soon(lambda: self.ended(*jobs))
+        self.assertEqual(self.broker.task("a")["state"], "closing")
+        release.set()
+        self.soon(lambda: self.broker.task("a")["state"] == "closed")
+
+    def test_each_container_has_one_worker_and_slots_hold_under_threads(self):
+        tasks, inside, faults = "abcdef", {}, []
+
+        def watch(name):
+            call = getattr(self.fake, name)
+
+            def run(task, *args):
+                if inside.setdefault(task, threading.get_ident()) != threading.get_ident():
+                    faults.append((name, task))
+                time.sleep(0.002)
+                try:
+                    return call(task, *args)
+                finally:
+                    inside.pop(task, None)
+                    running = [box for box in list(self.fake.boxes.values()) if not box["paused"] and box["limit"] > 150
+                               and any(job["code"] is None for job in list(box["jobs"].values()))]
+                    if len(running) > self.cfg["lanes"]["heavy_slots"]:
+                        faults.append("heavy slots")
+            setattr(self.fake, name, run)
+        for name in ("create", "remove", "freeze", "limit", "start", "output", "forget"):
+            watch(name)
+        self.serve()
+        for task in tasks:
+            self.broker.open_task(task, "python")
+        jobs = [self.broker.submit(task, str(number), ["1"], cpus=2) for task in tasks for number in range(2)]
+        self.soon(lambda: self.ended(*jobs))
+        self.assertEqual(({self.broker.job(job)["state"] for job in jobs}, faults), ({"done"}, []))
+        self.assertEqual([len(box["starts"]) for box in self.fake.boxes.values()], [2] * len(tasks))
+
+    def test_late_worker_leaves_an_ended_task_alone(self):
+        self.open("a")
+        self.broker._lost("a", "test")
+        self.broker._work("a", self.broker._guard, self.broker._step)
+        self.assertEqual(self.broker.task("a")["state"], "infrastructure")
+
+    def test_store_failure_releases_the_task(self):
+        self.open("a")
+        mark = self.broker._mark
+
+        def fail(task):
+            raise sqlite3.OperationalError("disk I/O error")
+        self.broker._mark = fail
+        self.broker.submit("a", "1", ["0.1"])
+        self.broker.tick()
+        self.assertEqual(self.broker.busy, set())
+        self.broker._mark = mark
+        self.until(lambda: self.ended(1))
+
+    def test_nothing_is_admitted_beside_unpaused_closing_work(self):
+        self.open("a", "b")
+        job = self.broker.submit("b", "1", ["1"], cpus=2)
+        self.broker.tick()
+        self.stores[-1].set("tasks", "a", state="closing", lease="wait_heavy", applied=0, procs=1)
+        self.broker._schedule()
+        self.assertEqual(self.lease("b"), "wait_heavy")
+        self.until(lambda: self.ended(job))
+
+    def test_closing_task_keeps_its_share_until_its_container_is_gone(self):
+        self.open("a", "b")
+        self.broker.submit("a", "1", ["100"], cpus=2)
+        self.until(lambda: self.lease("a") == "heavy")
+        remove = self.fake.remove
+
+        def fail(task):
+            raise BackendError("busy")
+        self.fake.remove = fail
+        self.broker.finish("a")
+        self.broker.submit("b", "1", ["1"], cpus=2)
+        self.step()
+        self.assertEqual(self.lease("b"), "wait_heavy")
+        self.fake.remove = remove
+        self.step()
+        self.assertEqual(self.lease("b"), "heavy")
 
     def test_finish_removes_the_container(self):
         self.open("a")
