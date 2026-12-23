@@ -15,6 +15,7 @@ import platform
 import queue
 import subprocess
 import sys
+import threading
 
 from bench import resources, run
 from harness import slots
@@ -89,6 +90,7 @@ def main():
     for case in batch["cases"]:
         (out / "truth" / case).write_bytes(table(ROOT / batch["data"] / case))
 
+    printing = threading.Lock()
     free = queue.SimpleQueue()
     for cpuset in args.cpusets:
         free.put(cpuset)
@@ -107,7 +109,8 @@ def main():
             row = dict(job=name, status="no_report", error=repr(error))
         finally:
             free.put(cpuset)
-        print(json.dumps(row), flush=True)
+        with printing:
+            print(json.dumps(row), flush=True)
         return row
 
     with ThreadPoolExecutor(len(args.cpusets)) as pool:
