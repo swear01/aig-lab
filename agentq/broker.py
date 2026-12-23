@@ -350,6 +350,8 @@ class Broker:
             for task, lane in granted:
                 row = rows[task]
                 self._move(row, lane, outcome="granted", base=row["usage"], mark=row["cpu"])
+            if granted:
+                self.stuck = None  # Work moves again, even if it ends before the next look.
             if not granted and not self._pressed():
                 victim = policy.preempt(leases, now, self.capacity, lanes["heavy_slots"], lanes["heavy_turn_seconds"])
                 if victim:

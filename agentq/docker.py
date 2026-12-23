@@ -102,6 +102,7 @@ class Docker:
                            for path, size in sizes.items()})
         body = dict(Image=self.cfg["images"][image], Entrypoint=["sh", "-c", IDLE], Cmd=[], User=box["user"],
                     WorkingDir=next(iter(box["tmpfs_mib"]), "/"), Labels={"agentq.instance": self.instance},
+                    StopTimeout=0,  # Podman's forced removal first waits this long; PID 1 ignores SIGTERM.
                     HostConfig=host)
         self.remove(task)
         self.call("POST", f"/containers/create?name={quote(self.name(task))}", body)
