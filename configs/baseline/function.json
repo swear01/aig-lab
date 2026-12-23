@@ -1,7 +1,5 @@
 {
   "adder": ["ripple", "brent_kung", "sklansky", "kogge_stone"],
-  "multiplier": ["chain", "array", "wallace", "dadda"],
-  "square": ["multiply", "fold"],
-  "divider": ["restoring", "nonrestoring"],
+  "multiplier": ["radix4", "greedy", "dadda"],
   "comparator": ["ripple", "tree"]
 }

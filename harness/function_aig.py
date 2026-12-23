@@ -5,7 +5,8 @@
 
 The Python function is executed once per style. Its integers become words of AIG
 literals with a known value range, and every operator is replaced by a fixed circuit
-template. No LLM, random choice or search is involved, so the same function, style and
+template. Nodes that compute the same function of the inputs are merged while building.
+No LLM, random choice or search is involved, so the same function, style and
 code always give the same file. Every graph is checked against the full truth table and
 the run fails if one differs. starts.json lists the graphs and marks the Pareto front.
 
@@ -21,6 +22,7 @@ import importlib.util
 import itertools
 import json
 import math
+import operator
 from pathlib import Path
 import sys
 
@@ -53,15 +55,138 @@ aigwords = _load()
 
 STYLES = {
     "adder": aigwords.ADDERS,
-    "multiplier": ("chain", *aigwords.MULTIPLIERS),
-    "square": ("multiply", "fold"),
-    "divider": ("restoring", "nonrestoring"),
+    "multiplier": ("radix4", "greedy", "dadda"),
     "comparator": aigwords.COMPARATORS,
 }
 
 
 class Unsupported(ValueError):
     pass
+
+
+class Builder(aigwords.Builder):
+    """Knows the truth table of every literal over all inputs, so a gate that repeats a
+    constant or an existing literal is never built. That trims words to the values they can
+    really take and drops conditions that always hold. Multiplexers are remembered too.
+    While merge is set, a gate on two of them with one select moves inside. That joins
+    shifts into rotations, but inside adders it would build both cases of every carry."""
+
+    merge = False
+
+    def __init__(self, *widths):
+        super().__init__(*widths)
+        size = 1 << self.inputs
+        self._all = (1 << size) - 1
+        self._tables = [0]
+        for i in range(self.inputs):  # input i is 0 for 2^i rows, then 1 for 2^i rows
+            self._tables.append(self._all // ((1 << (2 << i)) - 1) * ((1 << (1 << i)) - 1) << (1 << i))
+        self._known = {table: 2 * var for var, table in enumerate(self._tables)}
+        self._mux = {}
+
+    def table(self, lit):
+        return self._tables[lit >> 1] ^ (self._all if lit & 1 else 0)
+
+    def find(self, table):
+        """The literal with this truth table, or None."""
+        flip = table & 1  # row 0 of a stored table is 0
+        lit = self._known.get(table ^ self._all if flip else table)
+        return None if lit is None else lit ^ flip
+
+    def _split(self, lit):
+        """(select, then, other) when lit was built as a multiplexer, else None."""
+        inner = self._mux.get(lit >> 1)
+        return inner and (inner[0], inner[2] ^ lit & 1, inner[1] ^ lit & 1)
+
+    def and_(self, a, b):
+        table = self.table(a) & self.table(b)
+        lit = self.find(table)
+        if lit is None and self.merge:
+            x, y = self._split(a), self._split(b)
+            if x and y and x[0] == y[0]:  # one multiplexer instead of two
+                return self.mux(x[0], self.and_(x[1], y[1]), self.and_(x[2], y[2]))
+        return self.gate(a, b) if lit is None else lit
+
+    def gate(self, a, b):
+        """An AND that stays as it is."""
+        table = self.table(a) & self.table(b)
+        lit = self.find(table)
+        if lit is None:
+            lit = super().and_(a, b)
+            self._tables.append(table)
+            flip = table & 1
+            self._known[table ^ self._all if flip else table] = lit ^ flip
+        return lit
+
+    def xor(self, a, b):
+        p, q = self.table(a), self.table(b)
+        # Leave one-gate results (an operand implies the other or its inverse) to and_.
+        if self.find(p ^ q) is None and p & q and p & ~q and q & ~p and p | q != self._all:
+            for x, y in ((a, b), (b, a)):  # x ^ (g & (x ^ z)) selects z or x
+                for g, h in itertools.permutations(self._gates.get(y >> 1, ()), 2):
+                    z = self.find(self.table(h) ^ self.table(x))
+                    if z is not None:
+                        return self.mux(g, z, x) ^ y & 1
+        return super().xor(a, b)
+
+    def add(self, a, b, carry_in=0, arch="ripple"):
+        if arch == "ripple":
+            return super().add(a, b, carry_in, arch)
+        n = len(a)
+        half = [self.xor(x, y) for x, y in zip(a, b)]
+        gen = [self.and_(x, y) for x, y in zip(a, b)]
+        prop = [self.or_(x, y) for x, y in zip(a, b)]  # part of half, one level earlier
+        gen[0] = self.or_(gen[0], self.and_(prop[0], carry_in))
+
+        def join(high, low):
+            gen[high] = self.or_(gen[high], self.and_(prop[high], gen[low]))
+            prop[high] = self.and_(prop[high], prop[low])
+
+        steps = [1 << k for k in range(n.bit_length()) if 1 << k < n]
+        if arch == "kogge_stone":
+            for d in steps:
+                for i in range(n - 1, d - 1, -1):
+                    join(i, i - d)
+        elif arch == "sklansky":
+            for d in steps:
+                for i in range(n):
+                    if i & d:
+                        join(i, (i // d) * d - 1)
+        else:  # brent_kung
+            for d in steps:
+                for i in range(2 * d - 1, n, 2 * d):
+                    join(i, i - d)
+            for d in reversed(steps):
+                for i in range(3 * d - 1, n, 2 * d):
+                    join(i, i - d)
+        return [self.xor(h, c) for h, c in zip(half, [carry_in, *gen])], gen[-1]
+
+    def less(self, a, b, signed=False, arch="ripple", borrow=0):
+        """1 when a < b + borrow. Only the ripple comparator takes a borrow."""
+        if arch != "ripple":
+            return super().less(a, b, signed, arch)
+        if signed:
+            a, b = [*a[:-1], a[-1] ^ 1], [*b[:-1], b[-1] ^ 1]
+        for x, y in zip(a, b):
+            borrow = self.or_(self.and_(x ^ 1, y), self.and_(self.or_(x ^ 1, y), borrow))
+        return borrow
+
+    def mux(self, select, then, other):
+        if select & 1:
+            select, then, other = select ^ 1, other, then
+        for side in (0, 1):  # a branch that tests the same select again is already decided
+            value = (other, then)[side]
+            inner = self._mux.get(value >> 1)
+            if inner and inner[0] == select:
+                value = inner[1 + side] ^ value & 1
+                then, other = (then, value) if side == 0 else (value, other)
+        if select == 0:
+            return other
+        new = len(self._tables)
+        lit = self.gate(self.gate(select, then) ^ 1, self.gate(select ^ 1, other) ^ 1) ^ 1
+        if lit >> 1 >= new:
+            flip = lit & 1
+            self._mux.setdefault(lit >> 1, (select, other ^ flip, then ^ flip))
+        return lit
 
 
 class Int:
@@ -73,6 +198,7 @@ class Int:
         width = _width(low, high)
         self.c, self.low, self.high = circuit, low, high
         self.bits = circuit.b.extend(bits or [0], width, low < 0)
+        self.origin = None  # (base, function) when self = function(base), see _derive
 
     def __bool__(self):
         raise Unsupported("the input decides a loop, a slice or another native Python branch")
@@ -92,7 +218,7 @@ def _width(low, high):
 
 class Circuit:
     def __init__(self, inputs, style):
-        self.b = aigwords.Builder(inputs)
+        self.b = Builder(inputs)
         self.style = style
 
     def lift(self, value):
@@ -115,7 +241,10 @@ class Circuit:
     def add(self, x, y):
         low, high = x.low + y.low, x.high + y.high
         width = _width(low, high)
-        return self.make(self.b.add(x.word(width), y.word(width), arch=self.style["adder"])[0], low, high)
+        b, left, right = self.b, x.word(width), y.word(width)
+        if all(b.table(p) & b.table(q) == 0 for p, q in zip(left, right)):  # never both 1: no carries
+            return self.make(self.bitwise(b.or_, left, right), low, high)
+        return self.make(b.add(left, right, arch=self.style["adder"])[0], low, high)
 
     def sub(self, x, y):
         low, high = x.low - y.high, x.high - y.low
@@ -128,25 +257,29 @@ class Circuit:
         width = len(x.bits)
         return self.make(self.b.abs_(x.bits, self.style["adder"])[:width], 0, max(-x.low, x.high))
 
-    def _columns(self, columns):
-        """Sum bits by weight, modulo 2^len(columns)."""
-        b, arch = self.b, self.style["multiplier"]
-        if arch in ("wallace", "dadda"):
-            return b._reduce(columns, arch, self.style["adder"])
-        total = []
-        for i, column in enumerate(columns):  # one long full-adder chain per column
-            while len(column) > 1:
-                x, y, z = column.pop(0), column.pop(0), column.pop(0) if column else 0
+    def _columns(self, columns, constant=0):
+        """Sum bits by weight plus a constant, modulo 2^len(columns)."""
+        b, adder = self.b, self.style["adder"]
+        columns = [[t for t in column if t] + [1] * (constant >> i & 1) for i, column in enumerate(columns)]
+        if self.style["multiplier"] == "dadda":
+            return b._reduce(columns, "dadda", adder)
+        keep, rows = 1 if adder == "ripple" else 2, ([], [])
+        for i, column in enumerate(columns):  # add the three earliest bits first
+            while len(column) > keep:
+                column.sort(key=b.level, reverse=True)
+                x, y, z = column.pop(), column.pop(), column.pop() if column else 0
                 half = b.xor(x, y)
-                column.insert(0, b.xor(half, z))
-                if i + 1 < len(columns):
-                    columns[i + 1].append(b.or_(b.and_(x, y), b.and_(half, z)))
-            total += column or [0]
-        return total
+                column.append(b.xor(half, z))
+                carry = b.or_(b.and_(x, y), b.and_(half, z))
+                if carry and i + 1 < len(columns):
+                    columns[i + 1].append(carry)
+            for row in rows:
+                row.append(column.pop() if column else 0)
+        return rows[0] if keep == 1 else b.add(*rows, arch=adder)[0]
 
     def mul(self, x, y):
         b = self.b
-        if self.style["square"] == "fold" and x.bits == y.bits and (x.low < 0) == (y.low < 0):
+        if x.bits == y.bits and (x.low < 0) == (y.low < 0):
             x = self.lift(self.abs(x))
             n = len(x.bits)
             columns = [[] for _ in range(2 * n)]
@@ -154,48 +287,76 @@ class Circuit:
                 columns[2 * i].append(x.bits[i])
                 for j in range(i + 1, n):
                     columns[i + j + 1].append(b.and_(x.bits[i], x.bits[j]))
-            return self.make(self._columns([[t for t in c if t] for c in columns]), x.low ** 2, x.high ** 2)
+            return self.make(self._columns(columns), x.low ** 2, x.high ** 2)
         corners = [i * j for i in (x.low, x.high) for j in (y.low, y.high)]
         low, high = min(corners), max(corners)
+        if self.style["multiplier"] == "radix4":
+            return self.make(self._radix4(x, y), low, high)
         signed = x.low < 0 or y.low < 0
         left = x.word(len(x.bits) + (signed and x.low >= 0))
         right = y.word(len(y.bits) + (signed and y.low >= 0))
-        if self.style["multiplier"] != "chain":
-            return self.make(b.mul(left, right, signed, self.style["multiplier"], self.style["adder"]), low, high)
         n, m = len(left), len(right)
         columns = [[] for _ in range(n + m)]
         for j in range(m):
-            for i in range(n):
-                term = b.and_(left[i], right[j]) ^ (signed and (i == n - 1) != (j == m - 1))
-                if term:
-                    columns[i + j].append(term)
-        if signed:  # Baugh-Wooley constants
-            for position in (n - 1, m - 1, n + m - 1):
-                columns[position].append(1)
-        return self.make(self._columns(columns), low, high)
+            for i in range(n):  # Baugh-Wooley: invert the terms with exactly one sign bit
+                columns[i + j].append(b.and_(left[i], right[j]) ^ (signed and (i == n - 1) != (j == m - 1)))
+        constant = (1 << n - 1) + (1 << m - 1) + (1 << n + m - 1) if signed else 0
+        return self.make(self._columns(columns, constant), low, high)
 
-    def divmod(self, x, y):
+    def _radix4(self, x, y):
+        """x * y with one row for two bits of y. A row selects 0, x, 2x or 3x, and all rows
+        share one 3x. That takes fewer adders than two rows of ANDs once y has a few digits."""
+        b = self.b
+        if len(x.bits) < len(y.bits):
+            x, y = y, x
+        size, width = len(x.bits) + 2, len(x.bits) + len(y.bits)
+        once, twice = x.word(size), [0, *x.word(size - 1)]
+        three = b.add(once, twice, arch=self.style["adder"])[0]
+        columns, constant, digits = [[] for _ in range(width + size)], 0, y.word(len(y.bits) + 1)
+        for j in range(0, len(y.bits), 2):
+            low, high = digits[j:j + 2]
+            words = once, twice, three
+            negative = y.low < 0 and j + 2 >= len(y.bits)
+            if negative:  # the top digit is low - 2 high: 1, -2 or -1, where -v = ~v + 1
+                words = once, b.invert(twice), b.invert(once)
+                columns[j].append(high)
+            selects = b.and_(low, high ^ 1), b.and_(high, low ^ 1), b.and_(low, high)
+            for i, bits in enumerate(zip(*words)):
+                shared = {}  # multiples with the same bit here need one gate
+                for bit, select in zip(bits, selects):
+                    shared.setdefault(bit, []).append(select)
+                columns[i + j].append(b.any_([b.and_(b.any_(group), bit) for bit, group in shared.items()]))
+            if negative or x.low < 0:  # the top bit s of the row counts as -s = (1 - s) - 1
+                columns[j + size - 1][-1] ^= 1
+                constant -= 1 << j + size - 1
+        return self._columns(columns[:width], constant)
+
+    def _take(self, rest, step, last):
+        """(1 when step fits in rest, rest without it if so). The last call skips the rest."""
+        b, adder = self.b, self.style["adder"]
+        if adder != "ripple":
+            less, borrow = b.sub(rest, step, adder)
+            return borrow ^ 1, b.mux_word(borrow, rest, less)
+        if last:
+            return b.less(rest, step) ^ 1, rest
+        borrow, flips = 0, []
+        for r, s in zip(rest, step):  # nine gates a bit, one less than subtract and select
+            flips.append(b.xor(s, borrow))
+            borrow = b.or_(b.and_(s, borrow), b.and_(r ^ 1, flips[-1]))
+        return borrow ^ 1, [b.xor(r, b.and_(flip, borrow ^ 1)) for r, flip in zip(rest, flips)]
+
+    def divmod(self, x, y, remainder=True):
         if y.low == y.high and y.low > 0 and not y.low & y.low - 1:  # floor semantics, any sign
             shift = y.low.bit_length() - 1
             rest = x.high if 0 <= x.low and x.high < y.low else y.low - 1
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
-        b, adder, quotient = self.b, self.style["adder"], []
-        width = len(y.bits) + 2
+        quotient, width = [], len(y.bits) + 1
         divisor, rest = y.word(width), [0] * width
-        if self.style["divider"] == "restoring":
-            for bit in reversed(x.bits):
-                rest = [bit, *rest[:-1]]
-                less, borrow = b.sub(rest, divisor, adder)
-                rest = b.mux_word(borrow, rest, less)
-                quotient.append(borrow ^ 1)
-        else:
-            for bit in reversed(x.bits):
-                keep = rest[-1] ^ 1  # subtract while the partial remainder is not negative
-                rest = b.add([bit, *rest[:-1]], [b.xor(d, keep) for d in divisor], keep, adder)[0]
-                quotient.append(rest[-1] ^ 1)
-            rest = b.add(rest, [b.and_(d, rest[-1]) for d in divisor], arch=adder)[0]
+        for i in reversed(range(len(x.bits))):
+            fits, rest = self._take([x.bits[i], *rest[:-1]], divisor, i == 0 and not remainder)
+            quotient.append(fits)
         # Division by zero has no Python value. Its bits only survive if the function lets them.
         return (self.make(quotient[::-1], 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
@@ -208,18 +369,25 @@ class Circuit:
         rest, root = [0] * width, []  # root is least significant bit first
         for i in reversed(range(n)):
             shifted = [bits[2 * i], bits[2 * i + 1], *rest[:-2]]
-            if self.style["divider"] == "restoring":
-                less, borrow = b.sub(shifted, b.extend([1, 0, *root], width), adder)
-                rest = b.mux_word(borrow, shifted, less)
-                root = [borrow ^ 1, *root]
-            else:  # subtract 4 root + 1, or add 4 root + 3 after a negative remainder
-                keep = rest[-1] ^ 1
-                step = b.extend([1, keep ^ 1, *root], width)
-                rest = b.add(shifted, [b.xor(s, keep) for s in step], keep, adder)[0]
-                root = [rest[-1] ^ 1, *root]
+            # Subtract 4 root + 1, or add 4 root + 3 after a negative remainder.
+            keep = rest[-1] ^ 1
+            step = [b.xor(s, keep) for s in b.extend([1, keep ^ 1, *root], width)]
+            if i == 0 and adder == "ripple":  # only the sign, which is the missing carry
+                fits = b.less(b.invert(shifted), step, borrow=keep)
+            else:
+                rest = b.add(shifted, step, keep, adder)[0]
+                fits = rest[-1] ^ 1
+            root = [fits, *root]
         return self.make(root, math.isqrt(x.low), math.isqrt(x.high))
 
     # Logic, comparison and selection
+
+    def bitwise(self, gate, left, right):
+        self.b.merge = True
+        try:
+            return [gate(p, q) for p, q in zip(left, right)]
+        finally:
+            self.b.merge = False
 
     def logic(self, x, y, gate, name):
         if x.low >= 0 and y.low >= 0:
@@ -230,7 +398,7 @@ class Circuit:
             size = max(_width(x.low, x.high), _width(y.low, y.high)) + 1
             low, high = -(1 << size - 1), (1 << size - 1) - 1
         width = max(len(x.bits), len(y.bits)) + 1
-        return self.make([gate(p, q) for p, q in zip(x.word(width), y.word(width))], low, high)
+        return self.make(self.bitwise(gate, x.word(width), y.word(width)), low, high)
 
     def less(self, x, y):
         if x.high < y.low:
@@ -256,6 +424,13 @@ class Circuit:
                 return self.make(x.bits[k:] or [x.bits[-1] if x.low < 0 else 0], x.low >> k, x.high >> k)
             return self.make([0] * k + x.bits, x.low << k, x.high << k)
         k = amount.high
+        if amount.origin and amount.origin[0].low >= 0:
+            # Select on the word that the amount was computed from. Then x << n and x >> (16 - n)
+            # select on the same bits and merge into one rotation.
+            base, function = amount.origin
+            rows = [self.shift(x, self.lift(min(max(function(i), amount.low), k)), right)
+                    for i in range(base.high + 1)]
+            return self.lookup(rows, base)
         if right:
             low, high = min(x.low >> amount.low, x.low >> k), max(x.high >> amount.low, x.high >> k)
             return self.make(self.b.shift(x.bits, amount.bits, True, "sign" if x.low < 0 else "zero"), low, high)
@@ -286,28 +461,47 @@ class Circuit:
         return self.make(self.b.choose(index.bits, [r.word(width) for r in rows]), low, high)
 
 
+def _derive(result, x, function):
+    """Remember that result = function(x) on plain numbers, unless x has more bits than result."""
+    base, inner = x.origin or (x, lambda value: value)
+    if isinstance(result, Int) and result is not x and len(base.bits) <= len(result.bits):
+        def composed(value):
+            try:
+                return function(inner(value))
+            except (ValueError, ZeroDivisionError):  # Python never gets here either
+                return 0
+        result.origin = base, composed
+    return result
+
+
 def _operators():
-    def binary(function):
+    def binary(function, python=None):
         def forward(self, other):
             if not isinstance(other, (int, Int)):
                 return NotImplemented
-            return function(self.c, self, self.c.lift(other))
+            result = function(self.c, self, self.c.lift(other))
+            if python and not isinstance(other, Int):
+                _derive(result, self, lambda value: python(value, other))
+            return result
 
         def reverse(self, other):
             if not isinstance(other, (int, Int)):
                 return NotImplemented
-            return function(self.c, self.c.lift(other), self)
+            result = function(self.c, self.c.lift(other), self)
+            if python:
+                _derive(result, self, lambda value: python(other, value))
+            return result
         return forward, reverse
 
     for name, function in {
         "add": Circuit.add, "sub": Circuit.sub, "mul": Circuit.mul, "divmod": Circuit.divmod,
-        "floordiv": lambda c, x, y: c.divmod(x, y)[0], "mod": lambda c, x, y: c.divmod(x, y)[1],
+        "floordiv": lambda c, x, y: c.divmod(x, y, False)[0], "mod": lambda c, x, y: c.divmod(x, y)[1],
         "lshift": lambda c, x, y: c.shift(x, y, False), "rshift": lambda c, x, y: c.shift(x, y, True),
         "and": lambda c, x, y: c.logic(x, y, c.b.and_, "and"),
         "or": lambda c, x, y: c.logic(x, y, c.b.or_, "or"),
         "xor": lambda c, x, y: c.logic(x, y, c.b.xor, "xor"),
     }.items():
-        forward, reverse = binary(function)
+        forward, reverse = binary(function, getattr(operator, f"__{name}__", None))
         setattr(Int, f"__{name}__", forward)
         setattr(Int, f"__r{name}__", reverse)
     for name, function in {
@@ -318,7 +512,8 @@ def _operators():
         setattr(Int, f"__{name}__", binary(function)[0])
     Int.__neg__ = lambda self: 0 - self
     Int.__pos__ = lambda self: self
-    Int.__invert__ = lambda self: self.c.make([x ^ 1 for x in self.bits] + [1], -self.high - 1, -self.low - 1)
+    Int.__invert__ = lambda self: _derive(
+        self.c.make([x ^ 1 for x in self.bits] + [1], -self.high - 1, -self.low - 1), self, operator.invert)
     Int.__abs__ = lambda self: self.c.abs(self)
 
 
@@ -452,7 +647,9 @@ def build(source, case, style):
         bits = bits[width:]
     result = env["f"](*args)
     circuit.b.output(circuit.lift(result).word(case["outputs"]))
-    return circuit.b.aig()
+    graph = circuit.b.aig()
+    circuit.b = None  # frees the truth tables now, the helpers keep circuit alive in a cycle
+    return graph
 
 
 def styles(config):
