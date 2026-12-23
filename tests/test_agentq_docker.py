@@ -1,10 +1,12 @@
 """End-to-end tests with real containers and a real broker process. Small on purpose; no model is involved."""
 
+import http.server
 import json
 import os
 from pathlib import Path
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,7 @@ import time
 import unittest
 
 from agentq.client import Client, Rejected
-from agentq.docker import Docker, BackendError
+from agentq.docker import BackendError, Docker, Gone
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = json.loads((ROOT / "configs/agentq/smoke.json").read_text())
@@ -28,6 +30,34 @@ def ready():
         return True
     except BackendError:
         return False
+
+
+class ErrorTests(unittest.TestCase):
+    def test_a_lost_exec_record_is_not_a_lost_container(self):
+        class Runtime(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(404)
+                self.end_headers()
+
+            def address_string(self):
+                return ""
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as root:
+            server = socketserver.UnixStreamServer(f"{root}/sock", Runtime)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            docker = Docker(CFG, "probe", f"{root}/sock")
+            with self.assertRaises(BackendError) as caught:
+                docker.call("GET", "/exec/1/json")
+            self.assertNotIsInstance(caught.exception, Gone)
+            with self.assertRaises(Gone):
+                docker.call("GET", "/containers/1/json")
+            docker.shell = lambda *_: b"done 3"
+            self.assertEqual(docker.poll("a", "1", "1"), ("done", 3))
 
 
 @unittest.skipUnless(ready(), "needs local Docker with cgroup v2 and python:3.12-slim")

@@ -65,7 +65,9 @@ class Docker:
             conn.close()
         if response.status not in ok:
             text = payload.decode(errors="replace")[:300]
-            kind = Gone if response.status == 404 or "is not running" in text else BackendError
+            # A runtime can lose the record of one exec while the container is fine.
+            lost = response.status == 404 and path.startswith("/containers/")
+            kind = Gone if lost or "is not running" in text else BackendError
             raise kind(f"{method} {path}: {response.status} {text}")
         return payload if raw else json.loads(payload) if payload.strip() else None
 
@@ -159,8 +161,8 @@ class Docker:
                     return "running", None
                 if state["ExitCode"] != 97:  # 97 may mean that an earlier start won.
                     return "done", state["ExitCode"]
-            except Gone:
-                pass
+            except BackendError:
+                pass  # The files in the container tell the state too.
         words = self.shell(task, PROBE, f"{RESULTS}/{job}").decode().split()
         if words in (["running"], ["lost"], ["absent"]):
             return words[0], None
