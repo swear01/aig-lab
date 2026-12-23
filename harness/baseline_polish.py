@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import heapq
 import json
 from pathlib import Path
 import time
@@ -33,25 +34,37 @@ def substitute(graph):
             if var in fanouts:
                 fanouts[var].add(k)
 
-    original = values
-    for pos, node in enumerate(order):
+    rank = {node: i for i, node in enumerate(order)}
+    for node in order:
         # Flip this signal on every assignment. Recompute all affected paths
         # together: independently propagating care masks misses reconvergence.
-        values = original.copy()
+        saved = {node: values[node]}
         values[node] ^= mask
-        changed = fanouts[node].copy()
-        for k in order[pos + 1:]:
-            if k in changed:
+        # Visit the affected cone in topological order. Save only changed
+        # signals and restore them before testing replacement literals.
+        pending = [rank[node]]
+        queued = {node}
+        while pending:
+            k = order[heapq.heappop(pending)]
+            if k != node:
                 a, b = gates[k]
-                values[k] = read(a) & read(b)
-                if values[k] != original[k]:
-                    changed.update(fanouts[k])
+                new = read(a) & read(b)
+                if new == values[k]:
+                    continue
+                saved[k], values[k] = values[k], new
+            for child in fanouts[k]:
+                if child not in queued:
+                    queued.add(child)
+                    heapq.heappush(pending, rank[child])
         care = 0
         for lit in outputs:
-            care |= values[lit >> 1] ^ original[lit >> 1]
-        target = original[node] & care
+            var = lit >> 1
+            if var in saved:
+                care |= values[var] ^ saved[var]
+        values.update(saved)
+        target = values[node] & care
         opposite = target ^ care
-        for var, table in original.items():
+        for var, table in values.items():
             # Every descendant is strictly deeper, so even a later ID is safe.
             if var == node or levels[var] > levels[node]:
                 continue
@@ -99,14 +112,15 @@ def main():
     args = parser.parse_args()
     if args.out.resolve().is_relative_to(ROOT):
         parser.error("--out must be outside the repository")
+    args.out.mkdir(parents=True, mode=0o700)
     start, cpu = time.monotonic(), time.process_time()
     source, truth = args.graph.read_bytes(), args.truth.read_bytes()
     case = json.loads(args.case.read_bytes())
     graph, trace = polish(source, truth, case, args.max_ands)
-    args.out.mkdir(parents=True, mode=0o700)
     (args.out / "result.aiger").write_bytes(graph)
     report = dict(trace=trace, case=case, source_sha256=hashlib.sha256(source).hexdigest(),
-                  truth_sha256=hashlib.sha256(truth).hexdigest(), max_ands=args.max_ands, cpu_seconds=time.process_time() - cpu,
+                  truth_sha256=hashlib.sha256(truth).hexdigest(),
+                  max_ands=args.max_ands, cpu_seconds=time.process_time() - cpu,
                   wall_seconds=time.monotonic() - start, gpu_seconds=0)
     (args.out / "run.json").write_text(json.dumps(report, indent=2) + "\n")
 
