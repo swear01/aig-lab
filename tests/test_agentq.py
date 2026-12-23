@@ -4,6 +4,7 @@ import copy
 import json
 import logging
 from pathlib import Path
+import sqlite3
 import tempfile
 import threading
 import time
@@ -538,6 +539,34 @@ class BrokerTests(unittest.TestCase):
         self.soon(lambda: self.ended(*jobs))
         self.assertEqual(({self.broker.job(job)["state"] for job in jobs}, faults), ({"done"}, []))
         self.assertEqual([len(box["starts"]) for box in self.fake.boxes.values()], [2] * len(tasks))
+
+    def test_late_worker_leaves_an_ended_task_alone(self):
+        self.open("a")
+        self.broker._lost("a", "test")
+        self.broker._work("a", self.broker._guard, self.broker._step)
+        self.assertEqual(self.broker.task("a")["state"], "infrastructure")
+
+    def test_store_failure_releases_the_task(self):
+        self.open("a")
+        mark = self.broker._mark
+
+        def fail(task):
+            raise sqlite3.OperationalError("disk I/O error")
+        self.broker._mark = fail
+        self.broker.submit("a", "1", ["0.1"])
+        self.broker.tick()
+        self.assertEqual(self.broker.busy, set())
+        self.broker._mark = mark
+        self.until(lambda: self.ended(1))
+
+    def test_nothing_is_admitted_beside_unpaused_closing_work(self):
+        self.open("a", "b")
+        job = self.broker.submit("b", "1", ["1"], cpus=2)
+        self.broker.tick()
+        self.stores[-1].set("tasks", "a", state="closing", lease="wait_heavy", applied=0, procs=1)
+        self.broker._schedule()
+        self.assertEqual(self.lease("b"), "wait_heavy")
+        self.until(lambda: self.ended(job))
 
     def test_closing_task_keeps_its_share_until_its_container_is_gone(self):
         self.open("a", "b")

@@ -55,7 +55,7 @@ class Broker:
                 if old["image"] != image or old["state"] not in OPEN:
                     raise Refused(409, "task id was already used")
                 return self.task(task)
-            rows = self.store.all("SELECT * FROM tasks WHERE state IN ('creating', 'open', 'closing')")
+            rows = self._rows("creating", "open", "closing")
             resident = memory["task_reserve_mib"]
             left = policy.room([self._lease(row) for row in rows], self.capacity)
             left -= sum(resident for row in rows if row["state"] == "creating")
@@ -163,13 +163,12 @@ class Broker:
 
     def status(self):
         with self.store.lock:
-            rows = self._rows()
-            leases = [self._lease(row) for row in rows]
+            leases = self._leases()
             jobs = dict(self.store.all("SELECT state, count(*) FROM jobs GROUP BY state"))
         count = {}
         for lease in leases:
             count[lease.state] = count.get(lease.state, 0) + 1
-        return dict(instance=self.instance, tasks=len(rows), leases=count, jobs=jobs, host=self.memory,
+        return dict(instance=self.instance, tasks=len(leases), leases=count, jobs=jobs, host=self.memory,
                     free_mib=policy.room(leases, self.capacity), admitting=not self._pressed())
 
     # Scheduling
@@ -199,7 +198,7 @@ class Broker:
         self._schedule()
         for task in list(self.leftover):
             self._send(task, self._discard)
-        for row in self.store.all("SELECT * FROM tasks WHERE state IN ('creating', 'open', 'closing') ORDER BY opened, id"):
+        for row in self._rows("creating", "open", "closing"):
             if row["state"] != "open" or row["lease"] != "idle" or self._jobs(row["id"], "queued"):
                 self._send(row["id"], self._guard, self._step)  # An idle task without jobs cannot change.
 
@@ -210,17 +209,17 @@ class Broker:
             self.run(self._work, task, work, *args)
 
     def _work(self, task, work, *args):
-        before = self._mark(task)
         try:
+            before = self._mark(task)
             work(task, *args)
+            if self._mark(task) != before:
+                self.wake.set()  # Only progress wakes the scheduler, so that idle polling keeps its pace.
         except Exception:
-            log.exception("%s: work on the container failed", task)
+            log.exception("%s: worker failed", task)
         finally:
             if self.relief == task:
                 self.relief = None
             self.busy.discard(task)
-            if self._mark(task) != before:
-                self.wake.set()  # Only progress wakes the scheduler, so that idle polling keeps its pace.
             with self.changed:
                 self.changed.notify_all()
 
@@ -228,10 +227,12 @@ class Broker:
         return tuple(self.store.one("SELECT state, lease FROM tasks WHERE id=?", task) or ())
 
     def _step(self, task):
-        if self._open(task)["state"] != "open":
-            return self._lifecycle(task)
-        self._observe(task)
-        self._apply(task)
+        state = self._open(task)["state"]  # An earlier worker may have ended the task since this round began.
+        if state in ("creating", "closing"):
+            self._lifecycle(task)
+        elif state == "open":
+            self._observe(task)
+            self._apply(task)
 
     def _lifecycle(self, task):
         row, now = self._open(task), self.clock()
@@ -375,7 +376,7 @@ class Broker:
     def _schedule(self):
         lanes, now = self.cfg["lanes"], self.clock()
         with self.store.lock:
-            rows = {row["id"]: row for row in self._rows()}
+            rows = {row["id"]: row for row in self._rows("open", "closing")}
             if self._pressed() or any(self._unpaused(row) for row in rows.values()):
                 return  # Work that has lost its lease may still grow until it is paused.
             leases = self._leases()
@@ -389,7 +390,7 @@ class Broker:
                 self.stuck = None  # Work moves again, even if it ends before the next look.
                 return
             victim = policy.preempt(leases, now, self.capacity, lanes["heavy_slots"], lanes["heavy_turn_seconds"])
-            if victim in rows and victim not in self.busy:
+            if victim and victim not in self.busy and rows[victim]["state"] == "open":
                 self._move(rows[victim], "wait_heavy")
 
     def _unpaused(self, row):
@@ -514,8 +515,9 @@ class Broker:
         marks = ",".join("?" * len(states))
         return self.store.all(f"SELECT * FROM jobs WHERE task=? AND state IN ({marks}) ORDER BY id", task, *states)
 
-    def _rows(self):
-        return self.store.all("SELECT * FROM tasks WHERE state='open' ORDER BY opened, id")
+    def _rows(self, *states):
+        marks = ",".join("?" * len(states))
+        return self.store.all(f"SELECT * FROM tasks WHERE state IN ({marks}) ORDER BY opened, id", *states)
 
     def _open(self, task):
         row = self.store.one("SELECT * FROM tasks WHERE id=?", task)
@@ -526,7 +528,7 @@ class Broker:
     def _leases(self):
         """Every lease that holds RAM. A closing task keeps its share until its container is gone, but waits for nothing."""
         leases = []
-        for row in self.store.all("SELECT * FROM tasks WHERE state IN ('open', 'closing')"):
+        for row in self._rows("open", "closing"):
             leases.append(self._lease(row))
             if row["state"] == "closing" and row["lease"] in policy.WAITING:
                 leases[-1].state = "idle"
