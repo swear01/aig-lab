@@ -136,7 +136,7 @@ def main():
             if graph is not None:
                 (out / "graphs" / f"{row['budget']}.aig").write_bytes(graph)
         report.update(status="complete", setup_cpu_seconds=record["setup_cpu_seconds"], starts=record["starts"],
-                      flows=record["flows"], checkpoints=[row for row, _ in points])
+                      memory_peak_mib=record["memory_peak_mib"], flows=record["flows"], checkpoints=[row for row, _ in points])
         if any("error" in row or row.get("equivalent") is False for row, _ in points):
             report["status"] = "verification_failed"
     except Exception as error:

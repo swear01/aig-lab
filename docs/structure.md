@@ -11,7 +11,7 @@
 | `configs/task.json` | Common E-series task statement. |
 | `configs/research/` | Astra model, task, inner and outer contracts, base plan, stream schedule and generator configuration. |
 | `harness/research*.py` | Study registration, snapshots, private partitions, post-freeze Python/RTL task generation, stream scheduling, audit and sealed comparison. See the [runbook](astra-run.md). |
-| `configs/baseline/`, `harness/baseline*.py` | Non-LLM baseline: a Yosys/ABC search under CPU budgets, from reference RTL or from the truth table. |
+| `configs/baseline/`, `harness/baseline*.py`, `data/baseline/` | Non-LLM baseline: a Yosys/ABC search under CPU budgets, from reference RTL or from the truth table, and its calibration cases. |
 | [`harness/`](../harness/README.md) | E0 development batch, model adapters, image packaging and offline audit. |
 | [`agentq/`](agentq.md) | Standalone execution service for many concurrent agents on one host: light and heavy lanes, RAM ledger, clocks and recovery. Not used by the harness. |
 | `configs/agentq/` | Its host configurations, synthetic load and small-model stress test. |
@@ -32,3 +32,4 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 一次執行會在每個 CPU 秒數檢查點存下當時最好的圖，短預算和長預算因此來自同一次搜尋。跨過檢查點才完成的工作不算進該檢查點，紀錄裡的 `cpu_seconds` 是存檔時刻。短預算是長搜尋的中途成績，可能低估專為短預算調過的搜尋。正式比較短預算時，要另用該預算的設定跑。
 - CPU 秒數取自整個容器，包含合成與建圖。每張圖都由主機的窮舉驗證器核對，深度上限依 `case.json`。圖超過驗證器的 AND 上限時記為 `unverified`，不算合格。
 - 流程、預算與單次上限都在 `configs/baseline/cpu.json`。目前是草稿，還沒用公開的 IWLS 最佳值校準，結果不能稱為最強的非 LLM 方法。
+- `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。

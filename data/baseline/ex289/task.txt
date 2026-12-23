@@ -1,0 +1,1 @@
+Four data-controlled butterfly stages, then an XOR of the wire indices.

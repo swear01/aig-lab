@@ -1,0 +1,1 @@
+Sixteen rounds of a cellular automaton on eight two-bit cells.
