@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from harness import function_aig as fa
 
@@ -35,6 +36,15 @@ FUNCTIONS = {
     "table": ([3], 6, "T = [3, 60, 7, 0, 33, 12, 9, 1]\ndef f(a): return T[a]"),
     "abs and negate": ([4], 6, "def f(a): return (abs(a - 6) + (-a)) & 63"),
     "narrow shift": ([2, 1], 8, "def f(a, k): return (8 >> (k + 1)) | ((a - 9) >> (k + 1) & 15) << 4"),
+    "wide product": ([5, 4], 9, "def f(a, b): return a * b"),
+    "wide signed product": ([5, 4], 9, "def f(a, b): return ((a - 16) * (b - 8)) & 511"),
+    "signed by unsigned": ([4, 5], 9, "def f(a, b): return ((a - 8) * b) & 511"),
+    "guarded division": ([4, 4], 5, "def f(a, b): return a // b if b else 31"),
+    "derived shift": ([5, 3], 8, "def f(a, k):\n n = -k % 8\n return (a << n | a >> (8 - n)) & 255"),
+    "shift by a quotient": ([4, 2], 8, "def f(a, k): return (a << 6 // k if k else a >> 3 - k) & 255"),
+    "wide derived shift": ([3, 9], 3, "def f(a, k): return a >> (k ^ 5)"),
+    "controlled swap": ([4, 1], 4, "def f(a, k):\n d = (a ^ a >> 1) & k\n return a ^ d * 3"),
+    "disjoint sum": ([3, 2], 8, "def f(a, k): return sum((a >> i & 1) << (i ^ k) for i in range(3))"),
     "operand of and, or": ([3, 3], 6, "def f(a, b): return (a or b) | (a and b + 1 and a ^ b) << 3 & 56"),
     "constant": ([2], 3, "def f(a): return 5"),
 }
@@ -82,12 +92,42 @@ class FunctionAigTest(unittest.TestCase):
                 first = fa.compile_case(case, truth, one, Path(directory) / "a")
                 self.assertEqual(first, fa.compile_case(case, truth, one, Path(directory) / "b"))
 
-    def test_folded_square_is_smaller(self):
-        source = "def f(a): return a * a"
-        shape = dict(inputs=16, outputs=32)
-        plain = fa.build(source, shape, BASE | {"square": "multiply"})
-        folded = fa.build(source, shape, BASE | {"square": "fold"})
-        self.assertLess(folded.ands * 3, plain.ands * 2)
+    def ands(self, source, fields, outputs, **style):
+        return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style).ands
+
+    def test_square_is_folded(self):
+        square = self.ands("def f(a): return a * a", [8], 16)
+        self.assertLess(square * 3, self.ands("def f(a, b): return a * b", [8, 8], 16) * 2)
+
+    def test_radix4_rows_save_gates(self):
+        for fields in ([8, 8], [10, 6]):
+            source, outputs = "def f(a, b): return a * b", sum(fields)
+            self.assertLess(self.ands(source, fields, outputs, multiplier="radix4"),
+                            self.ands(source, fields, outputs, multiplier="greedy"))
+
+    def test_guard_that_the_divider_already_meets_is_free(self):
+        self.assertEqual(self.ands("def f(a, b): return a // b if b else 63", [6, 6], 6),
+                         self.ands("def f(a, b): return a // b", [6, 6], 6))
+
+    def test_two_shifts_become_one_rotation(self):
+        for amount in ("k", "(-k % 8)"):
+            source = f"def f(a, k): return (a << {amount} | a >> 8 - {amount}) & 255"
+            self.assertLess(self.ands(source, [8, 3], 8), 80)  # three stages of eight multiplexers are 72
+
+    def test_wide_shift_amount_keeps_the_plain_shifter(self):
+        # A row for each of the 4096 values of k would take a minute to build.
+        with mock.patch.object(fa.Circuit, "lookup", side_effect=AssertionError("built rows")):
+            self.ands("def f(a, k): return (a << (k + 1)) & 255", [4, 12], 8)
+            with self.assertRaisesRegex(AssertionError, "built rows"):
+                self.ands("def f(a, k): return (a << (k + 1)) & 255", [4, 3], 8)
+
+    def test_too_many_inputs_are_refused_before_building(self):
+        with self.assertRaisesRegex(ValueError, "limit"):
+            fa.build("def f(a): return a", dict(inputs=fa.MAX_INPUTS + 1, outputs=1), BASE)
+
+    def test_masked_xor_becomes_a_swap(self):
+        source = "def f(a, b, k):\n d = (a ^ b) & k\n return (a ^ d) | (b ^ d) << 1"
+        self.assertEqual(self.ands(source, [1, 1, 1], 2), 6)
 
     def test_twenty_inputs(self):
         graph = fa.build("def f(a, b): return a + b", dict(inputs=20, outputs=11, fields=[10, 10]), BASE)
