@@ -8,6 +8,7 @@
   "slack": 0.02,
   "restart_probability": 0.1,
   "synthesis": "read_verilog ref.v; synth -top top; aigmap; write_aiger start.aig",
+  "templates": "configs/baseline/function.json",
   "flows": [
     "resyn2; compress2rs",
     "&get; &dch -f; &if -a -K 6; &mfs -e; &st; &put; compress2rs",

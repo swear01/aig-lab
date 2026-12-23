@@ -30,9 +30,9 @@ def load(path):
     if (not isinstance(batch, dict) or batch.keys() != FIELDS.keys()
             or any(type(batch[k]) is not t or not batch[k] for k, t in FIELDS.items())):
         raise ValueError(f"baseline batch requires nonempty {sorted(FIELDS)}")
-    if (any(type(c) is not str for c in batch["cases"]) or any(s not in ("rtl", "truth") for s in batch["starts"])
+    if (any(type(c) is not str for c in batch["cases"]) or any(s not in ("function", "rtl", "truth") for s in batch["starts"])
             or any(type(s) is not int for s in batch["seeds"])):
-        raise ValueError("cases must be names, starts rtl or truth, seeds integers")
+        raise ValueError("cases must be names, starts function, rtl or truth, seeds integers")
     for key in ("cases", "starts", "seeds"):
         if len(set(batch[key])) != len(batch[key]):
             raise ValueError(f"repeated {key}")
@@ -64,7 +64,7 @@ def summary(out, name):
     return dict(job=name, status=report["status"], error=report.get("error"), starts=report.get("starts"),
                 memory_peak_mib=report.get("memory_peak_mib"), wall_seconds=report["wall_seconds"],
                 checkpoints=[{k: row.get(k) for k in ("budget", "ands", "depth", "qualified")}
-                             for row in report.get("checkpoints", [])])
+                             | dict(front=[[g["ands"], g["depth"]] for g in row["front"]]) for row in report.get("checkpoints", [])])
 
 
 def main():

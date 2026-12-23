@@ -1,11 +1,14 @@
-"""Classical search inside the solver container. The host prepends CONFIG, VERILOG, SEED and MAX_ANDS.
+"""Classical search inside the solver container. The host prepends CONFIG, VERILOG, GRAPHS, SEED,
+MAX_ANDS and MAX_OUTPUT.
 
-Only Yosys and ABC change the circuit. Each worker keeps one graph, applies a random
-flow from the configuration and moves to the result unless it grows by more than the
-slack. The best graph is saved whenever the CPU time of the container crosses a checkpoint.
+Only Yosys and ABC change the circuit. All workers share the Pareto front of ANDs and
+depth. Each worker keeps one graph, applies a random flow from the configuration and moves
+to the result if it stays within the slack of its own graph or of the front at that depth.
+The front is saved whenever the CPU time of the container crosses a checkpoint.
 """
 
 import base64
+import hashlib
 import json
 import math
 import os
@@ -122,30 +125,68 @@ def bdd(n, m, values, path, high_first=True):
 
 
 class Search:
-    def __init__(self, config, starts, depth, seed, max_ands):
-        self.config, self.depth, self.seed, self.max_ands = config, depth, seed, max_ands
+    def __init__(self, config, starts, depth, seed, max_ands, max_output):
+        self.config, self.depth, self.seed = config, depth, seed
+        self.max_ands, self.max_output = max_ands, max_output
         self.lock = threading.Lock()
         self.began = time.monotonic()
         self.final = config["checkpoints_cpu_seconds"][-1]
         self.pending = list(config["checkpoints_cpu_seconds"])
-        self.saved = []
+        self.saved, self.graphs, self.output = [], {}, 0
         self.stats = [dict(flow=flow, runs=0, failed=0, improved=0) for flow in config["flows"]]
-        self.starts = [(path, self.score(path)) for path in starts]
-        self.best = min(self.starts, key=lambda g: g[1])
+        self.starts = [(path, *size(path)) for path in starts]
+        self.front, self.count = [], 0
+        for start in self.starts:
+            self.keep(*start)
 
-    def score(self, path):
-        ands, depth = size(path)
-        return max(0, depth - self.depth), ands, depth
+    def keep(self, path, ands, depth):
+        """Copy a graph into the front unless a known one is as small and as shallow."""
+        if any(a <= ands and d <= depth for _, a, d in self.front):
+            return False
+        if ands > self.max_ands and any(a <= self.max_ands for _, a, _ in self.front):
+            return False  # the host could not verify it
+        self.count += 1
+        copy = path.with_name(f"front-{self.count}.aig")
+        shutil.copy(path, copy)
+        beaten = [g for g in self.front if ands <= g[1] and depth <= g[2]]
+        self.front = sorted([g for g in self.front if g not in beaten] + [(copy, ands, depth)], key=lambda g: g[2])
+        for old in beaten:
+            old[0].unlink()
+        return True
+
+    def accepts(self, current, result):
+        """A result shallower than the whole front joins it, but a worker only follows it if it
+        is also about as small as its own graph. Restarts can still pick it up."""
+        ands, depth = result[1:]
+        limit = 1 + self.config["slack"]
+        rivals = [a for _, a, d in self.front if d <= depth]
+        return (depth <= current[2] and ands <= current[1] * limit) or bool(rivals) and ands <= min(rivals) * limit
 
     def snapshot(self, now, end=None):
-        """Save the best graph known before a finished job is applied. Caller holds the lock."""
+        """Save the front known before a finished job is applied. Caller holds the lock."""
         while self.pending and (now >= self.pending[0] or end):
-            path, (_, ands, depth) = self.best
-            # The host cannot verify a larger graph, so only its size is reported.
-            graph = None if ands > self.max_ands else base64.b64encode(zlib.compress(path.read_bytes(), 9)).decode()
+            rows = []
+            # Compressed graphs share one stdout, so each checkpoint may use its share plus what is left.
+            room = self.max_output * (len(self.saved) + 1) // len(self.config["checkpoints_cpu_seconds"])
+            # Graphs within the depth limit go first, smallest first.
+            for path, ands, depth in sorted(self.front, key=lambda g: (g[2] > self.depth, g[1])):
+                row = dict(ands=ands, depth=depth, graph=None)
+                if ands > self.max_ands:
+                    row["unverified"] = "over the verifier's AND limit"
+                else:
+                    data = path.read_bytes()
+                    name = hashlib.sha256(data).hexdigest()
+                    text = "" if name in self.graphs else base64.b64encode(zlib.compress(data, 9)).decode()
+                    if self.output + len(text) > room:
+                        row["unverified"] = "no room left in the output"
+                    else:
+                        self.output += len(text)
+                        self.graphs.setdefault(name, text)
+                        row["graph"] = name
+                rows.append(row)
             self.saved.append(dict(budget=self.pending.pop(0), cpu_seconds=round(now, 2),
                                    wall_seconds=round(time.monotonic() - self.began, 2), stopped=end,
-                                   ands=ands, depth=depth, graph=graph))
+                                   front=sorted(rows, key=lambda g: g["depth"])))
 
     def grant(self):
         """CPU and wall limits of the next job, or None at the end. A job that finishes after
@@ -169,7 +210,7 @@ class Search:
                                 f"read_aiger {current[0]}; {commands}; strash; write_aiger {target}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=wall, check=True)
                 # ABC stops at the first failed command and then writes no file, with status 0.
-                result = target, self.score(target)
+                result = target, *size(target)
             except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                 result = None
             with self.lock:
@@ -179,20 +220,17 @@ class Search:
                 stat["runs"] += 1
                 if result is None:
                     stat["failed"] += 1
-                elif result[1] < self.best[1] and now <= self.final:
+                elif now <= self.final and self.keep(*result):
                     stat["improved"] += 1
-                    # Rename a copy, so that no reader sees a partial file.
-                    shutil.copy(target, "/work/best.tmp")
-                    os.replace("/work/best.tmp", "/work/best.aig")
-                    self.best = Path("/work/best.aig"), result[1]
                 previous = current
                 if rng.random() < self.config["restart_probability"]:
                     copy = target.with_suffix(".restart.aig")
-                    shutil.copy(self.best[0], copy)
-                    current = copy, self.best[1]
-                elif result and result[1][:2] <= (current[1][0], current[1][1] * (1 + self.config["slack"])):
+                    chosen = rng.choice(self.front)
+                    shutil.copy(chosen[0], copy)
+                    current = copy, *chosen[1:]
+                elif result and self.accepts(current, result):
                     current = result
-            for old in {previous[0], target} - {current[0], *(path for path, _ in self.starts)}:
+            for old in {previous[0], target} - {current[0], *(start[0] for start in self.starts)}:
                 old.unlink(missing_ok=True)
 
     def run(self):
@@ -215,9 +253,13 @@ class Search:
         self.snapshot(cpu(), end="wall" if wall else "cpu")
 
 
-def main(config, verilog, seed, max_ands):
+def main(config, verilog, graphs, seed, max_ands, max_output):
     case = json.loads(Path("/task/case.json").read_bytes())
-    if verilog is None:
+    if graphs is not None:
+        starts = [Path(f"/work/start-{i}.aig") for i in range(len(graphs))]
+        for path, text in zip(starts, graphs):
+            path.write_bytes(zlib.decompress(base64.b64decode(text)))
+    elif verilog is None:
         values = table()
         starts = [Path("/work/start-high.aig"), Path("/work/start-low.aig")]
         for path, high in zip(starts, (True, False)):
@@ -227,13 +269,13 @@ def main(config, verilog, seed, max_ands):
         subprocess.run(["yosys", "-q", "-p", config["synthesis"]], stdout=subprocess.DEVNULL, check=True)
         starts = [Path("/work/start.aig")]
     setup = cpu()
-    search = Search(config, starts, case["depth"], seed, max_ands)
+    search = Search(config, starts, case["depth"], seed, max_ands, max_output)
     search.run()
     peak = Path("/sys/fs/cgroup/memory.peak")  # Absent before Linux 5.19.
     peak = int(peak.read_text()) >> 20 if peak.exists() else None
-    print(json.dumps(dict(setup_cpu_seconds=round(setup, 2), memory_peak_mib=peak, checkpoints=search.saved, flows=search.stats,
-                          starts=[dict(ands=s[1], depth=s[2]) for _, s in search.starts])))
+    print(json.dumps(dict(setup_cpu_seconds=round(setup, 2), memory_peak_mib=peak, checkpoints=search.saved, flows=search.stats, graphs=search.graphs,
+                          starts=[dict(ands=a, depth=d) for _, a, d in search.starts])))
 
 
 if __name__ == "__main__":
-    main(CONFIG, VERILOG, SEED, MAX_ANDS)
+    main(CONFIG, VERILOG, GRAPHS, SEED, MAX_ANDS, MAX_OUTPUT)

@@ -1,0 +1,8 @@
+{
+  "purpose": "Calibrate the function start on public IWLS 2026 functions (docs/protocol.md, development set; issue 88).",
+  "config": "configs/baseline/cpu.json",
+  "data": "data/baseline",
+  "cases": ["ex299", "ex274", "ex294", "ex259", "ex264", "ex269", "ex279", "ex289", "ex284"],
+  "starts": ["function"],
+  "seeds": [1]
+}
