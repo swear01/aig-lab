@@ -257,7 +257,7 @@ class Circuit:
             return self.make([0] * k + x.bits, x.low << k, x.high << k)
         k = amount.high
         if right:
-            low, high = min(x.low, x.low >> amount.low), max(x.high >> amount.low, x.high >> k)
+            low, high = min(x.low >> amount.low, x.low >> k), max(x.high >> amount.low, x.high >> k)
             return self.make(self.b.shift(x.bits, amount.bits, True, "sign" if x.low < 0 else "zero"), low, high)
         low, high = min(x.low << k, x.low), max(x.high << k, x.high)
         return self.make(self.b.shift(x.word(_width(low, high)), amount.bits), low, high)
@@ -403,25 +403,25 @@ def _helpers(circuit):
             return circuit.choose(condition, then(), other())
         return then() if condition else other()
 
-    def fold(stop, gate):
-        def run(*parts):
-            symbolic = []
-            for i, part in enumerate(parts):
-                value = part()
-                if isinstance(value, Int):
-                    symbolic.append(circuit.truth(value))
-                elif bool(value) == stop or (i == len(parts) - 1 and not symbolic):
-                    if bool(value) == stop and symbolic:
-                        return int(stop)
-                    return value
-            return circuit.bit(gate(symbolic))
+    def fold(stop):
+        def run(first, *rest):  # like Python, the result is one of the operands
+            value = first()
+            if not rest:
+                return value
+            if not isinstance(value, Int):
+                return value if bool(value) == stop else run(*rest)
+            other = run(*rest)
+            if isinstance(other, Int) and value.low >= 0 and other.low >= 0 and max(value.high, other.high) == 1:
+                return value | other if stop else value & other
+            return choose(value, lambda: value, lambda: other) if stop else choose(
+                value, lambda: other, lambda: value)
         return run
 
     def refuse(line):
         raise Unsupported(f"line {line}: an if that depends on the input may only assign local variables")
 
     return dict(
-        _if=choose, _and=fold(False, circuit.b.all_), _or=fold(True, circuit.b.any_),
+        _if=choose, _and=fold(False), _or=fold(True),
         _not=lambda v: circuit.bit(circuit.truth(v) ^ 1) if isinstance(v, Int) else not v,
         _get=circuit.lookup, _merge=merge, _refuse=refuse, _symbolic=lambda v: isinstance(v, Int),
         _read=lambda scope, names: {name: scope.get(name, unbound) for name in names},
@@ -440,11 +440,12 @@ def build(source, case, style):
     env = _helpers(circuit)
     exec(compile(ast.fix_missing_locations(Rewrite().visit(tree)), "function.py", "exec"), env)
     bits, args = circuit.b.words[0], []
-    for width in case.get("fields") or [case["inputs"]]:
+    fields = case.get("fields") or [case["inputs"]]
+    if sum(fields) != case["inputs"]:
+        raise ValueError(f"fields {fields} do not add up to {case['inputs']} inputs")
+    for width in fields:
         args.append(Int(circuit, bits[:width], 0, (1 << width) - 1))
         bits = bits[width:]
-    if bits:
-        raise ValueError("fields do not cover the inputs")
     result = env["f"](*args)
     circuit.b.output(circuit.lift(result).word(case["outputs"]))
     return circuit.b.aig()

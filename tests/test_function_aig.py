@@ -34,6 +34,8 @@ FUNCTIONS = {
                    " return y & 127"),
     "table": ([3], 6, "T = [3, 60, 7, 0, 33, 12, 9, 1]\ndef f(a): return T[a]"),
     "abs and negate": ([4], 6, "def f(a): return (abs(a - 6) + (-a)) & 63"),
+    "narrow shift": ([2, 1], 8, "def f(a, k): return (8 >> (k + 1)) | ((a - 9) >> (k + 1) & 15) << 4"),
+    "operand of and, or": ([3, 3], 6, "def f(a, b): return (a or b) | (a and b + 1 and a ^ b) << 3 & 56"),
     "constant": ([2], 3, "def f(a): return 5"),
 }
 CASES = ("ex259", "ex264", "ex269", "ex274", "ex279", "ex284", "ex289", "ex294", "ex299")
@@ -90,6 +92,11 @@ class FunctionAigTest(unittest.TestCase):
     def test_twenty_inputs(self):
         graph = fa.build("def f(a, b): return a + b", dict(inputs=20, outputs=11, fields=[10, 10]), BASE)
         self.assertEqual(len(graph.inputs), 20)
+
+    def test_fields_must_cover_the_inputs(self):
+        for fields in ([2, 2], [2, 4]):
+            with self.subTest(fields), self.assertRaisesRegex(ValueError, "fields"):
+                fa.build("def f(a, b): return a", dict(inputs=5, outputs=2, fields=fields), BASE)
 
     def test_wrong_truth_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
