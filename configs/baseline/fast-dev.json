@@ -1,0 +1,18 @@
+{
+  "purpose": "Model-free development only (#88); docs/proposal.md research question, docs/protocol.md development and verification, docs/environment.md resources. No billing or models.",
+  "config": "configs/baseline/fast.json",
+  "data": "data/baseline",
+  "cases": [
+    "ex259",
+    "ex269",
+    "ex274",
+    "ex264",
+    "ex279"
+  ],
+  "starts": [
+    "function"
+  ],
+  "seeds": [
+    1
+  ]
+}
