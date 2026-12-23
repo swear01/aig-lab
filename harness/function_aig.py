@@ -436,6 +436,10 @@ def build(source, case, style):
     tree.body = [n for n in tree.body
                  if not (isinstance(n, ast.ImportFrom) and n.module == "math" and
                          [(a.name, a.asname) for a in n.names] == [("isqrt", None)])]
+    for node in ast.walk(tree):  # generated names start with an underscore
+        name = getattr(node, "id", None) or getattr(node, "arg", None) or getattr(node, "name", None)
+        if isinstance(name, str) and name.startswith("_") and name != "_":
+            raise Unsupported(f"name {name}: names that start with an underscore are reserved")
     circuit = Circuit(case["inputs"], style)
     env = _helpers(circuit)
     exec(compile(ast.fix_missing_locations(Rewrite().visit(tree)), "function.py", "exec"), env)

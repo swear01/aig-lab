@@ -114,6 +114,7 @@ class FunctionAigTest(unittest.TestCase):
             "def f(a): return 0 < a < 3",
             "def f(a): return [1, 2][a]",
             "def f(a): return a / 2.0",
+            "def f(a):\n _old1 = 1\n if a:\n  _old1 = 2\n return _old1",
         ):
             with self.subTest(source), self.assertRaises((fa.Unsupported, TypeError)):
                 fa.build(source, dict(inputs=3, outputs=3), BASE)
