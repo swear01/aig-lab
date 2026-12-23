@@ -155,9 +155,9 @@ class Search:
         return True
 
     def accepts(self, current, result):
-        ands, depth = result[1:]
         """A result shallower than the whole front joins it, but a worker only follows it if it
         is also about as small as its own graph. Restarts can still pick it up."""
+        ands, depth = result[1:]
         limit = 1 + self.config["slack"]
         rivals = [a for _, a, d in self.front if d <= depth]
         return (depth <= current[2] and ands <= current[1] * limit) or bool(rivals) and ands <= min(rivals) * limit

@@ -89,9 +89,9 @@ def check(record, truth, case):
             if saved["graph"] is not None:  # otherwise the row says why it is unverified
                 verdict = verdicts[saved["graph"]]
                 if verdict.get("equivalent") and (verdict["ands"], verdict["depth"]) != (row["ands"], row["depth"]):
-                    verdict = dict(error="reported size differs from the verified graph")
+                    verdict = dict(verdict, error="reported size differs from the verified graph")
                 row.update(verdict, file=f"{saved['graph']}.aig")
-            row["qualified"] = bool(row.get("equivalent") and row["depth"] <= case["depth"])
+            row["qualified"] = bool(row.get("equivalent") and "error" not in row and row["depth"] <= case["depth"])
             rows.append(row)
         # The headline is the smallest qualified graph, or else the one closest to the depth limit.
         best = min(rows, key=lambda r: (not r["qualified"], max(0, r["depth"] - case["depth"]), r["ands"]))
