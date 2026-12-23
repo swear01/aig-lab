@@ -424,9 +424,11 @@ class Circuit:
                 return self.make(x.bits[k:] or [x.bits[-1] if x.low < 0 else 0], x.low >> k, x.high >> k)
             return self.make([0] * k + x.bits, x.low << k, x.high << k)
         k = amount.high
-        if amount.origin and amount.origin[0].low >= 0:
+        if amount.origin and 0 <= amount.origin[0].low and amount.origin[0].high < aigwords.MAX_OUTPUTS:
             # Select on the word that the amount was computed from. Then x << n and x >> (16 - n)
-            # select on the same bits and merge into one rotation.
+            # select on the same bits and merge into one rotation. This builds a row for every
+            # value of that word, so to bound the time a word with more
+            # values than there can be outputs is left out.
             base, function = amount.origin
             rows = [self.shift(x, self.lift(min(max(function(i), amount.low), k)), right)
                     for i in range(base.high + 1)]
@@ -627,6 +629,8 @@ def build(source, case, style):
     """Return the aigtools.Aig of function f in source."""
     if set(style) != set(STYLES) or any(style[k] not in STYLES[k] for k in style):
         raise ValueError(f"style needs one of the known choices for each of {', '.join(STYLES)}: {style}")
+    if case["inputs"] > MAX_INPUTS:  # every node keeps a table of 2^inputs bits
+        raise ValueError(f"{case['inputs']} inputs, the limit is {MAX_INPUTS}")
     tree = ast.parse(source)
     tree.body = [n for n in tree.body
                  if not (isinstance(n, ast.ImportFrom) and n.module == "math" and

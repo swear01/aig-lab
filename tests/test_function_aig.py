@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from harness import function_aig as fa
 
@@ -41,6 +42,7 @@ FUNCTIONS = {
     "guarded division": ([4, 4], 5, "def f(a, b): return a // b if b else 31"),
     "derived shift": ([5, 3], 8, "def f(a, k):\n n = -k % 8\n return (a << n | a >> (8 - n)) & 255"),
     "shift by a quotient": ([4, 2], 8, "def f(a, k): return (a << 6 // k if k else a >> 3 - k) & 255"),
+    "wide derived shift": ([3, 9], 3, "def f(a, k): return a >> (k ^ 5)"),
     "controlled swap": ([4, 1], 4, "def f(a, k):\n d = (a ^ a >> 1) & k\n return a ^ d * 3"),
     "disjoint sum": ([3, 2], 8, "def f(a, k): return sum((a >> i & 1) << (i ^ k) for i in range(3))"),
     "operand of and, or": ([3, 3], 6, "def f(a, b): return (a or b) | (a and b + 1 and a ^ b) << 3 & 56"),
@@ -111,6 +113,17 @@ class FunctionAigTest(unittest.TestCase):
         for amount in ("k", "(-k % 8)"):
             source = f"def f(a, k): return (a << {amount} | a >> 8 - {amount}) & 255"
             self.assertLess(self.ands(source, [8, 3], 8), 80)  # three stages of eight multiplexers are 72
+
+    def test_wide_shift_amount_keeps_the_plain_shifter(self):
+        # A row for each of the 4096 values of k would take a minute to build.
+        with mock.patch.object(fa.Circuit, "lookup", side_effect=AssertionError("built rows")):
+            self.ands("def f(a, k): return (a << (k + 1)) & 255", [4, 12], 8)
+            with self.assertRaisesRegex(AssertionError, "built rows"):
+                self.ands("def f(a, k): return (a << (k + 1)) & 255", [4, 3], 8)
+
+    def test_too_many_inputs_are_refused_before_building(self):
+        with self.assertRaisesRegex(ValueError, "limit"):
+            fa.build("def f(a): return a", dict(inputs=fa.MAX_INPUTS + 1, outputs=1), BASE)
 
     def test_masked_xor_becomes_a_swap(self):
         source = "def f(a, b, k):\n d = (a ^ b) & k\n return (a ^ d) | (b ^ d) << 1"
