@@ -4,6 +4,7 @@
     "python": "python:3.12-slim"
   },
   "container": {
+    "slice": null,
     "user": "65534:65534",
     "pids": 256,
     "cpuset": "16-19",

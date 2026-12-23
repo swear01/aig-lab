@@ -601,7 +601,7 @@ class ConfigTests(unittest.TestCase):
             return cfg
         bad = [change("lanes", "light_slots", 0), change("lanes", "light_slots", True), change("lanes", "extra", 1),
                change("container", "user", "0:0"), change("container", "user", "root"), change("container", "cpuset", ""),
-               change("container", "cpuset", "5-3"),
+               change("container", "cpuset", "5-3"), change("container", "slice", "../x"),
                change("container", "tmpfs_mib", {"/a/../b": 1}), change("container", "tmpfs_mib", {"/agentq": 1}),
                change("memory", "budget_mib", 200), change("memory", "task_reserve_mib", 300),
                change("memory", "kill_available_mib", 9000), change("memory", "stall_seconds", float("nan")),

@@ -172,6 +172,17 @@ class DockerTests(unittest.TestCase):
         self.assertEqual(docker.output("a", 1, 10), (b"\0" * 10, True))
         self.assertEqual(docker.poll("a", 2, None), ("absent", None))
 
+    def test_containers_join_the_configured_slice(self):
+        docker = Docker({**CFG, "container": {**CFG["container"], "slice": "agentqtest.slice"}}, "slice")
+        docker.check()
+        if docker.call("GET", "/info")["CgroupDriver"] != "systemd":
+            self.skipTest("slices need the systemd cgroup driver")
+        self.addCleanup(docker.remove, "a")
+        docker.create("a", "python", 64)
+        pid = docker.call("GET", f"/containers/{docker.name('a')}/json")["State"]["Pid"]
+        self.assertIn("/agentqtest.slice/", Path(f"/proc/{pid}/cgroup").read_text())
+        self.assertEqual(docker.sample("a")["procs"], 0)
+
     def test_leftover_container_is_replaced(self):
         docker = Docker(CFG, "again")
         self.addCleanup(docker.remove, "a")
