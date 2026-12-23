@@ -6,7 +6,7 @@
     "div9": {"inputs": 18, "outputs": 9, "depth": 64, "expression": "(x & 511) // ((x >> 9) & 511) if ((x >> 9) & 511) else 511"}
   },
   "seeds": [1, 2, 3],
-  "profiles": ["short", "mixed", "delete", "greedy", "walk"],
+  "profiles": ["short", "mixed", "delete", "greedy", "neutral", "walk"],
   "cpu": "configs/resources/e0-cpu.json",
   "short": "configs/baseline/fast.json",
   "long": "configs/baseline/cpu.json",
@@ -15,6 +15,7 @@
   "wall_seconds": 12,
   "jobs": 4,
   "abc_workers": 3,
+  "template_probability": 0.15,
   "restart": 0.25,
   "targets": 48,
   "divisors": 1024,

@@ -25,8 +25,9 @@ def keep(front, graph):
 
 def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     front = []
-    for path in starts:
-        keep(front, (path.read_bytes(), *size(path)))
+    templates = [(path.read_bytes(), *size(path)) for path in starts]
+    for graph in templates:
+        keep(front, graph)
     flows = json.loads(Path(cfg["short"]).read_bytes())["flows"]
     long = [f for f in json.loads(Path(cfg["long"]).read_bytes())["flows"] if f not in flows]
     lock = Lock()
@@ -43,7 +44,10 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         while time.monotonic() < end:
             if current is None or steps >= cfg["walk_steps"] or rng.random() < cfg["restart"]:
                 with lock:
-                    if rng.random() < cfg["headline_probability"]:
+                    if rng.random() < cfg["template_probability"]:
+                        current = rng.choice(templates)
+                        stats["template"] += 1
+                    elif rng.random() < cfg["headline_probability"]:
                         current = min(front, key=lambda g: (max(0, g[2] - depth), g[1]))
                     else:
                         current = rng.choice(front)
@@ -57,7 +61,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     continue
                 trial, op = move
             else:
-                slow = mode != "short" and rng.random() < cfg["long_probability"]
+                slow = rng.random() < cfg["long_probability"] and mode != "short"
                 flow = rng.choice(long if slow else flows).replace("{seed}", str(rng.getrandbits(30)))
                 src.write_bytes(current[0])
                 dst.unlink(missing_ok=True)
@@ -66,7 +70,10 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
                                    timeout=min(cfg["flow_seconds"], max(0, end - time.monotonic())))
                     trial = dst.read_bytes(), *size(dst)
-                except (subprocess.SubprocessError, FileNotFoundError):
+                except subprocess.TimeoutExpired:
+                    stats["timeout"] += 1
+                    continue
+                except (subprocess.CalledProcessError, FileNotFoundError):
                     stats["unfinished"] += 1
                     continue
                 op = "long" if slow else "short"
@@ -74,6 +81,9 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 if time.monotonic() >= end:
                     break
                 stats[op] += 1
+                if op in ("neutral", "grow") and trial[1] > anchor + cfg["growth"]:
+                    current = None
+                    continue
                 if keep(front, trial):
                     stats[op + "_front"] += 1
                     current = trial

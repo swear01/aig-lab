@@ -9,6 +9,7 @@ import platform
 import subprocess
 import time
 
+from bench import resources as limits
 from bench.verify import verify
 from harness.baseline import git
 from harness.baseline_batch import table
@@ -41,12 +42,7 @@ def job(cfg, out, image, resources, cpuset, item):
     target = folder / f"{mode}-{seed}"
     target.mkdir()
     cmd = ["docker", "run", "--rm", "--network=none", "--read-only",
-           "--user", f"{os.getuid()}:{os.getgid()}", "--cpuset-cpus", cpuset,
-           "--cpus", str(resources["cpus"]), "--pids-limit", str(resources["pids"]),
-           "--memory", f'{resources["memory_mib"]}m', "--memory-swap", f'{resources["memory_mib"]}m',
-           "--shm-size", f'{resources["shm_mib"]}m']
-    for key, mib in resources["tmpfs_mib"].items():
-        cmd.extend(["--tmpfs", f"/{key}:size={mib}m,mode=1777"])
+           "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
     cmd.extend(["-v", f"{ROOT}:/repo:ro", "-v", f"{folder}/starts:/starts:ro",
                 "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
                 "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m", "harness.relay_guest",
@@ -78,7 +74,15 @@ def main():
     if out.is_relative_to(ROOT):
         parser.error("output must be outside repository")
     cfg = json.loads(args.config.read_bytes())
-    resources = json.loads(Path(cfg["cpu"]).read_bytes())
+    resources, _ = limits.load(cfg["cpu"])
+    if resources["gpus"]:
+        parser.error("CPU profile required")
+    if not 0 < cfg["abc_workers"] < cfg["jobs"] or cfg["jobs"] != resources["cpus"]:
+        parser.error("reserve workers for ABC and exact search within the CPU profile")
+    if any(cfg[k] <= 0 for k in ("wall_seconds", "flow_seconds", "targets", "divisors", "walk_steps")):
+        parser.error("positive budgets and window sizes required")
+    if set(cfg["profiles"]) - {"short", "mixed", "delete", "greedy", "neutral", "walk"}:
+        parser.error("unknown profile")
     slots.validate_slots(resources, args.cpusets)
     image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
     out.mkdir(mode=0o700)

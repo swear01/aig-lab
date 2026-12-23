@@ -99,9 +99,8 @@ class Window:
     def search(self, cfg, rng, mode, deadline, stats, pairs):
         order = self.order.copy()
         rng.shuffle(order)
-        if mode == "greedy":
-            # An AND-for-AND replacement cannot shrink a cone with shared fanins.
-            order.sort(key=lambda k: all(self.users[x >> 1] > 1 for x in self.gates[k]))
+        # Prefer fanins likely to become dangling after resynthesis.
+        order.sort(key=lambda k: all(self.users[x >> 1] > 1 for x in self.gates[k]))
         fallback = None
         for node in order[:cfg["targets"]]:
             if time.monotonic() >= deadline:
@@ -127,21 +126,23 @@ class Window:
                 rng.shuffle(factors)
                 # x & y, or outer & ~(x & y). In the latter case only assignments
                 # with outer=1 matter, and the inner conjunction has reversed phase.
-                for outer, inner in [(None, factors), *self.nested(pool, factors, yes, level, cfg)]:
+                for outer, inner in self.windows(pool, factors, yes, level, cfg):
                     if time.monotonic() >= deadline:
                         break
-                    for a, b in pairs(inner, stats):
+                    for a, b in pairs(inner, stats, deadline):
                         if outer is None and not phase and {a, b} == set(self.gates[node]):
                             continue
                         trial = self.replace(node, (a, b), outer, phase)
                         if trial[1] < len(self.order):
                             return trial, "shrink"
-                        if mode == "walk" and fallback is None:
+                        equal = trial[1] == len(self.order)
+                        if fallback is None and (mode == "walk" or (mode == "neutral" and equal)):
                             fallback = trial, "neutral" if trial[1] == len(self.order) else "grow"
                         break
         return fallback
 
-    def nested(self, pool, factors, yes, level, cfg):
+    def windows(self, pool, factors, yes, level, cfg):
+        yield None, factors
         if level < 2:
             return
         shallow = [k for k in pool if self.level[k] + 2 <= level]
@@ -149,8 +150,10 @@ class Window:
             yield outer, list(self.factors(shallow, residual, yes))
 
 
-def cpu_pairs(inner, stats):
+def cpu_pairs(inner, stats, deadline):
     for i, (a, left) in enumerate(inner):
+        if time.monotonic() >= deadline:
+            break
         for j in range(i):
             b, right = inner[j]
             stats["pairs"] += 1
