@@ -32,5 +32,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 一次執行會在每個 CPU 秒數檢查點存下當時的 Pareto front（AND 數與深度），短預算和長預算因此來自同一次搜尋。跨過檢查點才完成的工作不算進該檢查點，紀錄裡的 `cpu_seconds` 是存檔時刻。短預算是長搜尋的中途成績，可能低估專為短預算調過的搜尋。正式比較短預算時，要另用該預算的設定跑。
 - CPU 秒數取自整個容器，包含合成與建圖。每張圖都由主機的窮舉驗證器核對，深度上限依 `case.json`。圖超過驗證器的 AND 上限時記為 `unverified`，不算合格。
 - 流程、預算與單次上限都在 `configs/baseline/cpu.json`。目前是草稿，還沒用公開的 IWLS 最佳值校準，結果不能稱為最強的非 LLM 方法。
+- 短預算可另選 `configs/baseline/fast.json`（開發批次 `fast-dev.json`）。改用短流程、提高從前緣重啟的機率，讓搜尋多走幾步；偏重淺層，不取代原設定，深度寬鬆時可能反而較差。
+- 選用的 CPU 精修：`python3 -m harness.baseline_polish --case CASE_JSON --truth TRUTH --graph GRAPH --max-ands LIMIT --out NEW_DIR`。只給已通過深度限制的單張圖。逐一翻轉 AND，用所有輸入找出會影響任一輸出的樣式；只在這些樣式上比對相同或反相的訊號。替代訊號不能更深。每次成功後用主機驗收器重驗，從頭搜尋直到沒有可替換的節點。這只能刪節點，不能合成新邏輯。每輪時間最壞與節點數平方及輸入樣式數成正比，請先依容量限制 AND 數。輸出 `result.aiger` 和 `run.json`（每步結果、耗時）；時間另計，不能回填原 CPU 檢查點。
 - `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM、亂數或搜尋。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
