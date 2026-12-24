@@ -14,7 +14,7 @@ from harness.relay_native import Native
 
 CFG = dict(targets=16, divisors=64, joint_windows=16, joint_literals=6,
            outer_literals=4, seed_bits=30,
-           shared_window=dict(probability=1, windows=16, sides=5))
+           shared_window=dict(probability=1, windows=16, sides=5, gain_checks=1))
 
 
 @unittest.skipUnless(os.getenv("AIG_RELAY_LIBRARY"), "requires native build")
@@ -30,6 +30,7 @@ class SharedTest(unittest.TestCase):
         w = Window(graph)
         truth = "".join(f"{w.read(x):016b}\n" for x in w.outputs).encode()
         counts = Counter()
+        hits = 0
         for seed in range(20):
             move = self.native.step(graph, CFG, random.Random(seed), time.monotonic()+2, counts, True)
             if move and move[1] == "wide_shrink":
@@ -37,14 +38,15 @@ class SharedTest(unittest.TestCase):
                 self.assertTrue(verify(new, truth)["equivalent"])
                 self.assertEqual((area, depth), (3, 2))
                 self.assertTrue(counts["wide_3"])
-                return
-        self.fail("no shared factor found")
+                hits += 1
+        self.assertGreater(hits, 2)
 
     def test_random_shared_walks(self):
         counts = Counter()
         rng = random.Random(4)
         for slack in (0, 2):
-            cfg = dict(CFG, alternatives=dict(depth_slack=slack))
+            cfg = dict(CFG, alternatives=dict(depth_slack=slack),
+                       shared_window=dict(CFG["shared_window"], gain_checks=1+slack))
             for _ in range(200):
                 gates = {k: (rng.randrange(2, 2*k), rng.randrange(2, 2*k)) for k in range(7, 31)}
                 graph, _, depth = encode([1, 2, 3, 4, 5, 6], [60, 59, 56], gates)

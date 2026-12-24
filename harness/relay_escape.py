@@ -17,6 +17,7 @@ class Alternatives:
         return self.misses >= self.threshold
 
     def restart(self, default, rng, stats):
+        # Each restart is eligible until the next insertion, not just the first.
         if self.items and self.ready and rng.random() < self.probability:
             stats["resumed"] += 1
             # Keep the original allowance across restarts, not an ever-growing

@@ -149,6 +149,11 @@ def main():
         parser.error("--source and source_seed must be used together")
     if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
         parser.error("expected positive CPU seconds")
+    required = {"cpu", "short", "long", "cases", "seeds", "profiles", "restart", "headline_probability",
+                "template_probability", "long_probability", "targets", "divisors", "outer_literals", "growth",
+                "walk_steps", "abc_workers", "jobs", "seed_bits", "wall_seconds", "flow_seconds"}
+    if missing := required.difference(cfg):
+        parser.error(f"missing relay settings: {sorted(missing)}")
     resources, _ = limits.load(ROOT / cfg["cpu"])
     cfg["short_flows"] = settings(ROOT / cfg["short"])["flows"]
     cfg["extra_flows"] = [f for f in settings(ROOT / cfg["long"])["flows"] if f not in cfg["short_flows"]]
@@ -182,7 +187,7 @@ def main():
         wide = cfg["shared_window"]
         if ("native_flags" not in cfg or cfg["profiles"] != ["joint"] or not isinstance(wide, dict)
                 or type(wide.get("probability")) not in (float, int) or not 0 <= wide["probability"] <= 1
-                or any(type(wide.get(k)) is not int or wide[k] <= 0 for k in ("sides", "windows"))
+                or any(type(wide.get(k)) is not int or wide[k] <= 0 for k in ("sides", "windows", "gain_checks"))
                 or wide["windows"] > cfg["joint_windows"]):
             parser.error("invalid shared window settings")
     if "alternatives" in cfg:

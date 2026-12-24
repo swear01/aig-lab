@@ -12,7 +12,7 @@ class Native:
         words = C.POINTER(C.c_uint64)
         self.lib.structure_key.argtypes = graph
         self.lib.structure_key.restype = C.c_uint64
-        self.lib.search_v2.argtypes = graph + [C.POINTER(C.c_int), C.c_uint32, C.c_double,
+        self.lib.search_v3.argtypes = graph + [C.POINTER(C.c_int), C.c_uint32, C.c_double,
                                             words, C.POINTER(C.c_char), C.c_size_t]
         self.lib.probe.argtypes = graph + [C.c_int]*5 + [words, C.c_size_t]
 
@@ -23,10 +23,11 @@ class Native:
         wide = cfg.get("shared_window") if joint and explore else None
         if wide and rng.random() >= wide["probability"]:
             wide = None
-        limits = (C.c_int * 8)(cfg["targets"], cfg["divisors"], cfg["outer_literals"],
+        limits = (C.c_int * 9)(cfg["targets"], cfg["divisors"], cfg["outer_literals"],
                               cfg["joint_windows"] if joint else 0, cfg["joint_literals"] if joint else 0,
                               wide["windows"] if wide else 0, wide["sides"] if wide else 0,
-                              cfg["alternatives"]["depth_slack"] if wide and "alternatives" in cfg else 0)
+                              cfg["alternatives"]["depth_slack"] if wide and "alternatives" in cfg else 0,
+                              wide["gain_checks"] if wide else 0)
         result = (C.c_uint64 * 11)()
         # Each gate uses 2–6 bytes; 3x plus slack covers four extra gates.
         # AIGER allows 256 output lines
@@ -35,7 +36,7 @@ class Native:
         seconds = deadline - time.monotonic()
         if seconds <= 0:
             return None
-        size = self.lib.search_v2(graph, len(graph), limits, rng.getrandbits(cfg["seed_bits"]),
+        size = self.lib.search_v3(graph, len(graph), limits, rng.getrandbits(cfg["seed_bits"]),
                                seconds, result, output, len(output))
         if size < 0:
             raise RuntimeError("native search failed")

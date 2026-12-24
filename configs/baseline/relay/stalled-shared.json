@@ -47,7 +47,8 @@
   "shared_window": {
     "probability": 0.2,
     "windows": 4,
-    "sides": 3
+    "sides": 3,
+    "gain_checks": 1
   },
   "alternatives": {
     "capacity": 48,

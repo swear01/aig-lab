@@ -14,7 +14,7 @@
 namespace {
 using Word = uint64_t;
 using Bits = std::vector<Word>;
-struct Limits { int targets, divisors, outer, windows, repairs, wide, sides, slack; };
+struct Limits { int targets, divisors, outer, windows, repairs, wide, sides, slack, checks; };
 struct Result {
     Move move;
     uint64_t targets = 0, pairs = 0, windows = 0, wide = 0, constraints = 0;
@@ -389,9 +389,11 @@ private:
             if (i != words || !any(ones) || !any(zeros)) continue;
             auto try_pairs = [&](const Ids& lits, const Bits& off, int extension) {
                 bool improved = false;
+                int checks = 0;
                 pairs(lits,off,[&](int x, int y) {
                     if (x < 2 || y < 2 || x/2 == y/2) return false;
-                    // As in singles, bound gain tests to the first legal pair per factor set.
+                    // gain copies the full reference vector. Keep the first fallback,
+                    // but try later legal pairs up to the configured cost per factor set.
                     int pivot = 2*(count+int(extension >= 0));
                     Move move{u,a.expr(pivot),-1,v,b.expr(pivot),{x,y},extension};
                     int saved = gain(move);
@@ -401,7 +403,7 @@ private:
                     } else if (!result.move.u) {
                         result.move = move;
                     }
-                    return true;
+                    return improved || ++checks >= limits.checks;
                 });
                 return improved;
             };
@@ -471,11 +473,11 @@ public:
 
 // Python owns both buffers. The output capacity accounts for four new gates,
 // renumbering all deltas to three bytes and longer decimal PO literals.
-extern "C" int search_v2(const char* data, size_t size, const int* args, uint32_t seed,
+extern "C" int search_v3(const char* data, size_t size, const int* args, uint32_t seed,
                       double seconds, uint64_t* stats, char* output, size_t capacity) {
     try {
         Circuit c(data,size);
-        Limits limits{args[0],args[1],args[2],args[3],args[4],args[5],args[6],args[7]};
+        Limits limits{args[0],args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8]};
         Result result;
         Scan(c.inputs,c.gates.size(),c.gates.data(),c.roots.data(),c.roots.size(),
              limits,seed,seconds,result).run();

@@ -140,6 +140,6 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 ### 停滯前緣：雙根共享子運算（選配）
 
 - `configs/baseline/relay/stalled-control.json` 和 `stalled-shared.json` 用同一份已完成的 `--source` 從最後前緣續跑；`transfer-control.json` 和 `transfer-shared.json` 不傳 `--source`，從自訂函數起跑。兩組各自用 `front_score` 建立兩版本聯集並配對。這些設定取自 `screen-native.json` 的前五個種子。另有 `pool-shared.json`，用共用池資源設定從頭跑九題。既有篩選設定不開啟此操作。
-- `shared_window` 只用於原生 joint 搜尋。選兩個無祖先關係的根，嘗試讓兩個新輸出共用一個訊號 P。每個輸出可以直接取 P，也可以再和另一個訊號取 AND，允許各處反相。分別令 P 為 0 和 1，利用單根及雙根翻轉的完整觀察性，找出哪些輸入強制 P 為 1 或 0；兩者衝突就跳過。以一或兩個 AND 合成 P，合計提出 2–4 個新 AND。合併相同的乘積後才評估最終大小。這是抽樣式搜尋，不是完整視窗枚舉。
+- `shared_window` 只用於原生 joint 搜尋。選兩個無祖先關係的根，嘗試讓兩個新輸出共用一個訊號 P。每個輸出可以直接取 P，也可以再和另一個訊號取 AND，允許各處反相。分別令 P 為 0 和 1，利用單根及雙根翻轉的完整觀察性，找出哪些輸入強制 P 為 1 或 0；兩者衝突就跳過。以一或兩個 AND 合成 P，合計提出 2–4 個新 AND。合併相同的乘積後才評估最終大小。每組因子最多對 `gain_checks` 個合法配對估算面積；本輪設定為 1，以限制每次複製整份引用計數的成本，可能跳過較好的配對。這是抽樣式搜尋，不是完整視窗枚舉。
 - `alternatives` 是精修 worker 的有界候選庫，依結構指紋去重。連續 `stagnation` 步沒有加入前緣後，才試共享視窗並以 `resume_probability` 抽回先前的替代結構。未啟用候選庫時，共享改寫不得加深。每次抽回沿用原起點的面積與深度限制，不能反覆累計 `growth` 或 `depth_slack`。不支配既有圖的替代狀態不會直接取代前緣。最終仍由主機驗證，超過題目深度不計分。
 - `wide_tests` 是嘗試的根對數，`wide_2/3/4` 是原生核心回傳時、結構合併前的新增 AND 數分類，`wide_shrink_front` 才是其中縮小並直接進入前緣的次數。原生 ABI 有變動，測試時要用本版批次建出的共享庫。
