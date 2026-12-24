@@ -50,7 +50,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="directory for the results")
     parser.add_argument("--seconds", type=float, required=True,
                         help="CPU seconds of the container to use in total; other work running meanwhile counts too")
-    parser.add_argument("--jobs", type=int, required=True, help="parallel workers; ask the shell tool for as many cpus")
+    parser.add_argument("--jobs", type=int, required=True,
+                        help="parallel workers; set the cpus parameter of the shell tool, not of this program, to the same number")
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--start", type=Path, nargs="+", default=[], metavar="AIG",
                         help="correct binary AIGER circuits of yours to improve, in addition to the compiled ones")
