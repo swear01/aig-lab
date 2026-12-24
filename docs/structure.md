@@ -65,6 +65,22 @@ python3.12 -m harness.relay_batch --config configs/baseline/relay/host-check.jso
 - slot 數乘以記憶體上限，加上要保留給主機的記憶體，不可超過實體記憶體。映像檔若放在 tmpfs 也要計入。
 - `host-check.json` 是新主機的短測試，不是比較用的批次。
 
+### 多個搜尋共用一組核心
+
+`--pool` 取代 `--cpusets`：同時跑固定數量的搜尋，每個都可用池內任何核心，由核心排程器分配。輸出格式不變，`front_score` 可直接讀。
+
+```sh
+python3 -m harness.relay_batch --config configs/baseline/relay/pool-check.json \
+  --pool configs/pools/smt24-shared.json --image IMAGE --out NEW_DIR
+```
+
+- 池設定檔列出可用與禁用的 CPU、同時工作數、容器記憶體上限總和，以及必須留給主機的記憶體。欄位見[檔頭](../harness/pool.py)，全部必填。故障隔離或保留給別人的核心寫進 `forbidden`；池碰到它們、含離線 CPU 或只含半個實體核都會報錯。
+- 不同 worktree 的批次可以同時送進同一個池，只要池設定內容完全相同。工作名額是全機共用的，合計不會超過 `jobs`。每批一次只排一個工作等名額，所以各批大致輪流取得名額。設定不同但核心重疊的池，以及綁核心的批次，會被拒絕。
+- 額度以 `cpu_seconds` 計，使用池時必填。`wall_seconds` 只是安全上限，要留足餘裕：先碰到牆鐘會讓該批失敗。ABC 的 `flow_seconds` 仍是牆鐘，核心越擠，單次流程能用的 CPU 越少。
+- 比較新舊版本：加上 `--versions old=CHECKOUT new=CHECKOUT`。同題同種子的各版本相鄰啟動，並輪流先跑。兩邊共用目前程式建立的起始圖和同一份設定，只有容器內的程式不同。各版本寫到 `NEW_DIR/<label>/`，可直接交給 `front_score`。
+- 每個 `run.json` 有 `cpu`、`wall` 和平均核心數 `mean_cores`。`throughput.json` 有每小時完成數與池的 CPU 使用率；多批共用時只算自己這批。
+- 專用與共用、不同同時工作數的成績不要混在同一組比較。
+
 ### 從長跑前緣接力
 
 在 repo 根目錄執行，`SOURCE` 是先前完成的 `baseline_batch` 函數起點批次，`OUT` 要是 repo 外的新目錄。下列各設定請分開執行、分開存檔。
