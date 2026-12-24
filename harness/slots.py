@@ -35,6 +35,14 @@ def _cores(cpuset, size=None):
     return cores
 
 
+def cores(cpuset):
+    return _cores(cpuset)
+
+
+def online():
+    return _cores((CPU_ROOT / "online").read_text().strip())
+
+
 def validate_slots(profile, cpusets):
     if not isinstance(cpusets, list) or not cpusets:
         raise ValueError("expected a nonempty list of CPU slots")
@@ -121,13 +129,12 @@ def check_topology(profile, cpusets, cpu_layout=None):
             _check_l2(cpu, cores)
 
 
-def check_whole_cores(profile, cpusets):
-    """Each slot must own every SMT thread of its cores. validate_slots checks overlaps."""
-    for cpuset in cpusets:
-        cores = _cores(cpuset, math.ceil(profile["cpus"]))
-        for cpu in sorted(cores):
-            if not _siblings(cpu) <= cores:
-                raise ValueError(f"slot {cpuset} holds only part of the core of CPU {cpu}")
+def check_whole_cores(cpuset):
+    """A slot or pool must own every SMT thread of its cores."""
+    owned = _cores(cpuset)
+    for cpu in sorted(owned):
+        if not _siblings(cpu) <= owned:
+            raise ValueError(f"{cpuset} holds only part of the core of CPU {cpu}")
 
 
 def gpu_status(*, timeout=None):
@@ -202,17 +209,97 @@ def reserve(profile, cpuset, cpu_layout=None):
         check_topology(profile, [cpuset], cpu_layout)
         if cpuset == cpu_layout["p_cpus"]:
             cores.update(_cores(cpu_layout["p_siblings"]))
-    LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with ExitStack() as stack:
-        for cpu in sorted(cores):
-            key = f"cpu-{cpu}"
-            fd = os.open(LOCK_ROOT / f"{key}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            stack.callback(os.close, fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise RuntimeError(f"{key} is reserved") from error
+    with lock_cpus(cores):
         yield
+
+
+def _open_lock(name):
+    LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.open(LOCK_ROOT / name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+
+
+@contextmanager
+def _registry():
+    """Only one process at a time may take CPU locks, so a pool can turn its exclusive locks into shared ones."""
+    fd = _open_lock("registry.lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def lock_cpus(cores):
+    """Hold one host lock per logical CPU."""
+    with ExitStack() as stack:
+        with _registry():
+            for cpu in sorted(cores):
+                key = f"cpu-{cpu}"
+                fd = _open_lock(f"{key}.lock")
+                stack.callback(os.close, fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError(f"{key} is reserved") from error
+        yield
+
+
+@contextmanager
+def share_cpus(cores, owner, admit):
+    """Hold the same locks together with other batches of one owner.
+
+    The first batch writes the owner into the lock files and must pass admit() before others can join.
+    Dedicated slots and other owners are refused."""
+    with ExitStack() as stack:
+        with _registry():
+            first = True
+            for cpu in sorted(cores):
+                fd = _open_lock(f"cpu-{cpu}.lock")
+                stack.callback(os.close, fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    os.ftruncate(fd, 0)
+                    os.pwrite(fd, owner.encode(), 0)
+                except BlockingIOError:
+                    first = False
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError(f"cpu-{cpu} is reserved") from error
+                if os.pread(fd, 4096, 0).decode() != owner:
+                    raise RuntimeError(f"cpu-{cpu} belongs to another pool")
+            if first:
+                try:
+                    admit()
+                except BaseException:
+                    stack.close()  # Before the registry opens, so nobody joins a refused pool.
+                    raise
+        yield
+
+
+def take_place(owner, count, stop):
+    """Wait for one of `count` places shared by every batch of an owner. Closing the result frees it.
+
+    Returns None once the event `stop` is set."""
+    fds, taken = [], None
+    try:
+        for i in range(count):
+            fds.append(_open_lock(f"place-{owner}-{i}.lock"))
+        while not stop.is_set():
+            for fd in fds:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    taken = fd
+                    return fd
+                except BlockingIOError:
+                    pass
+            stop.wait(0.1)
+        return None
+    finally:
+        for fd in fds:
+            if fd != taken:
+                os.close(fd)
 
 
 MEMORY_EVENTS = ("oom", "oom_kill", "max")
@@ -235,11 +322,12 @@ print(json.dumps(values))
 """
 
 
-def validate_cgroup(values, profile, cpuset):
+def validate_cgroup(values, profile, cpuset, *, shared=False):
+    """A shared cpuset may hold more CPUs than the profile's quota."""
     quota, period = map(int, values["cpu.max"].split())
     if period <= 0 or Fraction(quota, period) != Fraction(str(profile["cpus"])):
         raise ValueError(f"unexpected cpu.max {values['cpu.max']}")
-    size = math.ceil(profile["cpus"])
+    size = None if shared else math.ceil(profile["cpus"])
     if _cores(values["cpuset.cpus.effective"], size) != _cores(cpuset, size):
         raise ValueError(f"unexpected cpuset.cpus.effective {values['cpuset.cpus.effective']}")
     affinity = values.get("affinity")

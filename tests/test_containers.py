@@ -128,10 +128,10 @@ class ContainerTest(unittest.TestCase):
 
     def test_whole_cores(self):
         with patch.object(slots, "_siblings", side_effect=lambda cpu: {cpu % 24, cpu % 24 + 24}):
-            slots.check_whole_cores(PROFILE, [CPUSET, "6-7,30-31"])
+            slots.check_whole_cores(CPUSET)
             for cpuset in ("4-7", "4-5,29-30"):
                 with self.subTest(cpuset), self.assertRaises(ValueError):
-                    slots.check_whole_cores(PROFILE, [cpuset])
+                    slots.check_whole_cores(cpuset)
 
     def test_job_command(self):
         """The named client and version reach the container; the rest matches the Docker command."""

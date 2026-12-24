@@ -19,17 +19,17 @@ ROUTES = [
     ("POST", r"/tasks/([^/]+)/finish", set(), set(), lambda b, a, task: b.finish(task)),
     ("GET", r"/jobs/(\d+)", set(), {"wait"}, lambda b, a, job: b.wait(int(job), _seconds(a.get("wait", 0)))),
     ("POST", r"/jobs/(\d+)/cancel", set(), set(), lambda b, a, job: b.cancel(int(job))),
-    ("GET", r"/status", set(), set(), lambda b, a: b.status()),
+    ("GET", r"/status", set(), {"window"}, lambda b, a: b.status(_seconds(a.get("window", 0), "window"))),
 ]
 
 
-def _seconds(value):
+def _seconds(value, name="wait"):
     try:
         value = None if isinstance(value, bool) else float(value)
     except (TypeError, ValueError):
         value = None
     if value is None or not 0 <= value < float("inf"):
-        raise Refused(400, "wait must be a non-negative number of seconds")
+        raise Refused(400, f"{name} must be a non-negative number of seconds")
     return value
 
 

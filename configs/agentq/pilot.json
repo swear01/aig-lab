@@ -23,6 +23,8 @@
     "light_mem_fraction": 0.7,
     "light_weight": 1024,
     "heavy_slots": 1,
+    "heavy_slots_max": 3,
+    "heavy_cpu_busy": 0.85,
     "heavy_cpus": 2,
     "heavy_cpus_max": 4,
     "heavy_mem_mib": 2048,

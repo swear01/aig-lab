@@ -5,6 +5,7 @@ The light lane's growth is reserved in full, so a light job never waits for RAM 
 """
 
 from dataclasses import dataclass
+import math
 
 RUNNING = ("light", "heavy")
 WAITING = ("wait_light", "wait_heavy")
@@ -29,6 +30,30 @@ def charge(lease):
 
 def room(leases, capacity):
     return capacity - sum(map(charge, leases))
+
+
+def queue(waits, now):
+    """Queue time in seconds: the higher p95 of the two lanes, and the longest wait still open.
+
+    waits: (lane, start, end) with end None while waiting. Lanes are apart because the many short light waits would hide
+    the heavy ones.
+    """
+    lanes = {}
+    for lane, start, end in waits:
+        lanes.setdefault(lane, []).append(max(0, (now if end is None else end) - start))
+    return dict(p95=max((percentile(times, 0.95) for times in lanes.values()), default=0),
+                oldest=max((max(0, now - start) for _, start, end in waits if end is None), default=0))
+
+
+def percentile(values, share):
+    """The nearest rank, so one long wait among a few is not averaged away."""
+    values = sorted(values)
+    return values[max(0, math.ceil(share * len(values)) - 1)]
+
+
+def heavy_slots(running, least, most, spare):
+    """Slots open now. Heavy jobs often use fewer CPUs than they may, so idle CPUs admit one more job at a time."""
+    return max(least, min(most, running + 1)) if spare else least
 
 
 def admit(leases, now, capacity, light_slots, heavy_slots, starve):

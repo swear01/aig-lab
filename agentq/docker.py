@@ -316,6 +316,18 @@ def _work(init, pids):
     return count
 
 
+def cpu_time(cpuset):
+    """Busy and total CPU time of these CPUs since boot, in clock ticks. Two readings give the use between them."""
+    names, busy, total = {f"cpu{cpu}" for cpu in _cpus(cpuset)}, 0, 0
+    for line in Path("/proc/stat").read_text().splitlines():
+        name, *ticks = line.split()
+        if name in names:
+            ticks = list(map(int, ticks[:8]))  # Guest time is already part of user time.
+            total += sum(ticks)
+            busy += sum(ticks) - ticks[3] - ticks[4]
+    return dict(busy=busy, total=total)
+
+
 def host(path):
     """Available RAM in MiB, memory pressure if the kernel reports it, and free disk in MiB."""
     lines = Path("/proc/meminfo").read_text().splitlines()
