@@ -25,6 +25,13 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(differ, {"purpose", "authorization", "rules", "client", "model", "hold_seconds"})
 
 
+    def test_astra_solves_the_other_cases_with_the_same_settings(self):
+        rest = run.load(ROOT / "configs/agentq/freehand-astra-rest.json")
+        self.assertEqual({name for name in CFG if CFG[name] != rest[name]}, {"purpose", "authorization", "rules", "cases"})
+        self.assertEqual({name: text for name, text in CFG["rules"].items() if name != "choice"}, rest["rules"])
+        self.assertEqual(len(rest["cases"]), 7)
+
+
 class ChoiceTests(Folder):
     def batch(self, model, runs):
         folder = self.out / model

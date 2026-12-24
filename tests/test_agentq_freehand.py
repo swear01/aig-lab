@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import unittest
 import unittest.mock
 
 from agentq import agents
-from agentq.freehand import kit, run, tools
+from agentq.freehand import kit, run, tools, untried
 from harness import front_score
 from harness.baseline import settings
 from harness.baseline_batch import table
@@ -131,6 +132,38 @@ exec(compile(source, str(kit / "search.py"), "exec"), dict(__name__="__main__", 
     def test_a_leak_is_refused(self):
         with unittest.mock.patch.object(kit, "SOURCES", ("docs/protocol.md",)), self.assertRaises((ValueError, KeyError)):
             kit.files(**CFG["search"])
+
+
+class UntriedTests(Folder):
+    def test_cases_refused_at_once_are_not_tried_again(self):
+        names = {"a": [(2, 2), (2, 2)], "b": [(2, 2), (2, 3)], "c": [(2, 2)], "d": [(0, 5), (2, 2)]}
+        seeds = [1, 2, 3, 4]
+        run.dump(self.out / "batch.json", dict(config=dict(profiles=["freehand"], seeds=seeds, cases=dict.fromkeys(names, "x"))))
+        for name, runs in names.items():
+            for seed, (refusals, requests) in zip(seeds, runs):
+                folder = self.out / name / f"freehand-{seed}"
+                folder.mkdir(parents=True)
+                run.dump(folder / "run.json", dict(refused=bool(refusals), refusals=refusals, spent=dict(requests=requests)))
+        (self.out / "a/freehand-3").mkdir()
+        run.dump(self.out / "a/freehand-3/run.json", dict(kept=True, refused=True))
+        with unittest.mock.patch("sys.argv", ["untried", "--batch", str(self.out), "--after", "2"]), unittest.mock.patch("builtins.print"):
+            untried.main()
+        self.assertEqual([path.parent.parent.name for path in self.out.glob("*/freehand-4/run.json")], ["a"])
+        self.assertIn("kept", run.read(self.out / "a/freehand-3/run.json"))
+        self.assertTrue(run.settled(self.out / "a/freehand-4"))
+        self.assertEqual(run.refused(self.out), (dict.fromkeys("abcd", "x"), False))
+        record = run.read(self.out / "a/freehand-4/run.json")
+        shutil.rmtree(self.out / "a")
+        run.dump(self.out / "a.json", record)
+        folder = self.out / "a/freehand-4"
+        folder.mkdir(parents=True)
+        run.dump(folder / "run.json", record)
+        cfg = dict(cases={"a": "x"}, seeds=[4], profiles=["freehand"])
+        run.dump(self.out / "batch.json", dict(config=cfg))
+        self.assertEqual(front_score.load(self.out), {"a": {4: []}})
+        for name in "bcd":
+            shutil.rmtree(self.out / name)
+        self.assertEqual(run.totals(self.out, cfg)["complete"], 1)
 
 
 class ToolTests(Folder):
