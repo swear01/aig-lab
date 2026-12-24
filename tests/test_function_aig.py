@@ -172,7 +172,7 @@ class FunctionAigTest(unittest.TestCase):
 
     def test_digit_plans(self):
         for choice, count, plan in ((1, 3, [1, 1, 1]), (3, 8, [2, 3, 3]), ("1-2", 6, [1, 2, 2, 1]),
-                                    ("3-2-3", 8, [3, 2, 3]), ("3-5", 6, [3, 3]), (8, 5, [5])):
+                                    ("3-2-3", 8, [3, 2, 3]), ("3-5", 6, [3, 3]), ("3", 8, [3, 3, 2]), (8, 5, [5])):
             self.assertEqual(fa._plan(choice, count), plan)
 
     def test_fewest_signed_digits(self):
@@ -195,6 +195,12 @@ class FunctionAigTest(unittest.TestCase):
                 self.assertLess(fast.depth, dadda.depth)
                 self.assertLess(slow.ands, fast.ands)
                 self.assertLessEqual(slow.depth, fast.depth + 4)
+
+    def test_adding_the_constant_one_is_as_fast_with_the_cheap_adder(self):
+        for fast in (False, True):
+            circuit = fa.Circuit(2, {})
+            total, carry = circuit._cell(1, 2, 4, fast)  # literals of the two inputs
+            self.assertEqual((circuit.b.level(total), circuit.b.level(carry)), (2, 1))
 
     def test_multiples_of_a_late_root_come_from_one_sum(self):
         root = "from math import isqrt\ndef f(a): return isqrt(a)"

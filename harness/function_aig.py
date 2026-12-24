@@ -374,6 +374,7 @@ def _plan(choice, count):
         first, *rest = [(count - 1) % choice + 1, choice]
     else:
         first, *rest = map(int, choice.split("-"))
+        rest = rest or [first]
     plan = [min(first, count)]
     while sum(plan) < count:
         plan.append(min(rest[min(len(plan), len(rest)) - 1], count - sum(plan)))
@@ -503,10 +504,11 @@ class Circuit:
         return rows
 
     def _cell(self, x, y, z, fast):
-        """Sum and carry of two or three bits. x and y should be the earliest."""
+        """Sum and carry of two or three bits. x and y should be the earliest.
+        The fast carry costs nothing more when x is the constant 1."""
         b = self.b
         half, z = b.xor(x, y), z or 0
-        return b.xor(half, z), b.or_(b.and_(x, y), b.and_(b.or_(x, y) if fast else half, z))
+        return b.xor(half, z), b.or_(b.and_(x, y), b.and_(b.or_(x, y) if fast or x == 1 else half, z))
 
     def _timed_columns(self, columns, heights, slack):
         """Dadda's reduction, planned on levels alone before a gate is built. All full adders
