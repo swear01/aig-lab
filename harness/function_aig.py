@@ -1083,6 +1083,51 @@ def near(records, margin):
         o["ands"] for o in records if o["depth"] <= r["depth"])]
 
 
+def orbit_start(case, truth):
+    """Factor a rotation-equivariant table through the least rotation of each input."""
+    n = case["inputs"]
+    if n != case["outputs"]:
+        return None
+    rows = [r[::-1] for r in truth.splitlines()]
+    size = 1 << n
+
+    def rotate(x, k):
+        return (x >> k) | ((x << (n - k)) & (size - 1))
+
+    for step in range(1, n):
+        if n % step == 0 and all(rows[i][rotate(x, step)] == rows[(i + step) % n][x]
+                                 for x in range(size) for i in range(n)):
+            break
+    else:
+        return None
+
+    b = aigwords.Builder(n)
+    shifts = range(0, n, step)
+    inputs = b.words[0]
+    words = [inputs[k:] + inputs[:k] for k in shifts]
+    # Ties need no priority logic. Equal rotations also give equal rotated outputs.
+    enables = [b.all_(b.less(v, w, arch="tree") ^ 1 for v in words if v != w) for w in words]
+    bits = [b.any_(b.and_(e, w[i]) for e, w in zip(enables, words)) for i in range(n)]
+    care = bytes(all(x <= rotate(x, k) for k in shifts) for x in range(size))
+
+    def shannon(row, start, width):
+        if width == 1:
+            return row[start] - ord("0") if care[start] else None
+        half = width // 2
+        lo = shannon(row, start, half)
+        hi = shannon(row, start + half, half)
+        if hi is None or lo is None:
+            return lo if hi is None else hi
+        # Share complementary subfunctions across outputs.
+        inv = lo & 1
+        return b.mux(bits[half.bit_length() - 1], hi ^ inv, lo ^ inv) ^ inv
+
+    result = [shannon(row, 0, size) for row in rows]
+    for i in range(n):
+        b.output(b.any_(b.and_(e, result[(i - k) % n]) for e, k in zip(enables, shifts)))
+    return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
+
+
 def compile_case(case_dir, truth, config, out):
     """Write each distinct graph once. Return the records with the Pareto front first, in an
     order that gives the first few search workers starts far apart."""
@@ -1090,26 +1135,34 @@ def compile_case(case_dir, truth, config, out):
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
     graphs, built = {}, {}
-    for style in map(Style, styles(config)):
-        # Choices that a build never looked up cannot change it.
-        if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
-            continue
-        graph = build(source, case, style)
-        built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
+    def candidates():
+        for style in map(Style, styles(config)):
+            # Choices that a build never looked up cannot change it.
+            if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
+                continue
+            graph = build(source, case, style)
+            built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
+            yield graph, style.used
+        if graphs and min(g["depth"] for g in graphs.values()) > case["depth"]:
+            graph = orbit_start(case, truth)
+            if graph is not None:
+                yield graph, {"truth": "orbit"}
+
+    for graph, style in candidates():
         temporary = out / "new.aig"
         graph.write(temporary)
         data = temporary.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if digest in graphs:
             temporary.unlink()
-            graphs[digest]["styles"].append(style.used)
+            graphs[digest]["styles"].append(style)
             continue
         report = verify(data, truth, dimensions=(case["inputs"], case["outputs"]))
         if not report["equivalent"]:
             raise ValueError(f"style {style} differs from the truth table: {report['counterexample']}")
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
-        graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style.used])
+        graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
     records = near(list(graphs.values()), config["margin"])
     for record in graphs.values():
         if record not in records:
