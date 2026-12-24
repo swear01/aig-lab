@@ -1127,6 +1127,7 @@ def orbit_start(case, truth):
         if len(groups) == 1:
             return next(iter(groups))
         selectors = bits[index:width.bit_length() - 1]
+        # Use the complemented sum when a constant-one branch can drop out.
         inv = int(1 in groups)
         terms = []
         for value, codes in groups.items():
@@ -1137,7 +1138,11 @@ def orbit_start(case, truth):
             terms.append(b.and_(enable, value ^ inv))
         return b.any_(terms) ^ inv
 
-    result = [grouped(row, 0, size) for row in rows]
+    result = []
+    for row in rows:
+        result.append(grouped(row, 0, size))
+        if len(b._gates) > aigwords.MAX_ANDS:
+            return None
     for i in range(n):
         b.output(b.any_(b.and_(e, result[(i - k) % n]) for e, k in zip(enables, shifts)))
     return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
@@ -1159,9 +1164,9 @@ def compile_case(case_dir, truth, config, out):
             graph = build(source, case, style)
             built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
             yield graph, style.used
-        if graphs and min(g["depth"] for g in graphs.values()) > case["depth"]:
+        if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
             graph = orbit_start(case, truth)
-            if graph is not None:
+            if graph is not None and graph.depth <= case["depth"]:
                 yield graph, {"truth": "orbit"}
 
     for graph, style in candidates():
