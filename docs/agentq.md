@@ -281,6 +281,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 ```bash
 common="--config configs/agentq/freehand.json --broker-config configs/agentq/freehand-host.json --host HOST.json --socket SOCK --client-home DIR"
 python3 -m agentq.freehand.isolation $common --out CHECK --prefix check --seeds 101 --first 1
+python3 -m agentq.freehand.isolation ${common/freehand.json/freehand-check.json} --out CHECK2 --prefix check2 --seeds 1 --first 1
 python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101
 python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101 102 103
 ```

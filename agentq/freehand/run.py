@@ -35,8 +35,8 @@ MODE = "freehand"
 # Settings that could bill an API key or send requests past the subscription. Only the names are ever looked at.
 PAID = re.compile(r"ANTHROPIC_(?!MODEL$|DEFAULT_|SMALL_)|CLAUDE_CODE_(USE_|SKIP_\w*AUTH|API_|OAUTH_|PROXY_|EXTRA_BODY)|\w*(HTTPS?|ALL)_PROXY$", re.I)
 FIELDS = {"purpose": str, "authorization": dict, "billing": str, "rules": dict, "client": str, "model": str, "effort": str,
-          "auto_compact_tokens": int, "system_prompt": str, "prompt": str, "image": str, "scale": dict,
-          "stagger_seconds": (int, float), "task_seconds": int, "hold_seconds": int, "watch_seconds": (int, float),
+          "auto_compact_tokens": int, "system_prompt": str, "prompt": str, "isolation_prompt": str, "image": str,
+          "scale": dict, "stagger_seconds": (int, float), "task_seconds": int, "hold_seconds": int, "watch_seconds": (int, float),
           "max_retries": int, "tools": dict, "budget": dict, "search": dict, "profiles": list, "seeds": list, "cases": dict}
 TEXTS = {"shell": str, "wait": str, "submit": str, "compute": str, "wrap_up": str, "closed": str, "grace_calls": int}
 BUDGET = {"cpu_seconds": int, "output_tokens": int, "requests": int, "solve_seconds": int,
