@@ -48,8 +48,8 @@ class Window:
     def read(self, x):
         return self.tables[x >> 1] ^ (self.mask if x & 1 else 0)
 
-    def care(self, node):
-        changed = {node: self.tables[node] ^ self.mask}
+    def care(self, *nodes):
+        changed = {node: self.tables[node] ^ self.mask for node in nodes}
 
         def read(x):
             return changed.get(x >> 1, self.tables[x >> 1]) ^ (self.mask if x & 1 else 0)
