@@ -126,6 +126,8 @@ class Watched(agents.Run):
         """Follow the container's clock and CPU time. A model request also changes the budget, through event()."""
         killed = None
         while not self.ending.wait(self.fleet.cfg["watch_seconds"]):
+            if self.proc is None:
+                continue  # The client has not started yet.
             try:
                 state = self.fleet.client.call("GET", f"/tasks/{self.task}")
                 self.used = {name: state[name] - self.base[name] for name in self.base}
