@@ -18,7 +18,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import containers, pool as pools, slots
+from harness import containers, pool as pools, relay_shallow, slots
 
 
 def import_front(source, starts, truth, case):
@@ -65,20 +65,19 @@ def prepare(cfg, out, source):
         yield name, spec
 
 
-def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False):
+def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False,
+                 source="relay_native.cpp", headers=("relay_aiger.h",), binary="relay_native.so"):
     """Build on this host inside the pinned solver image; retain the exact input and ELF."""
-    source = out / "relay_native.cpp"
-    source.write_bytes((root / "harness/relay_native.cpp").read_bytes())
-    header = out / "relay_aiger.h"
-    header.write_bytes((root / "harness/relay_aiger.h").read_bytes())
-    command = ["g++", *flags, "/build/relay_native.cpp", "-o", "/build/relay_native.so"]
+    for name in (source, *headers):
+        (out / name).write_bytes((root / "harness" / name).read_bytes())
+    command = ["g++", *flags, f"/build/{source}", "-o", f"/build/{binary}"]
     with nullcontext() if shared else slots.reserve(resources, cpuset):
         subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
                         "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
                         "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
-    return dict(command=command, header_sha256=hashlib.sha256(header.read_bytes()).hexdigest(),
-                source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-                binary_sha256=hashlib.sha256((out / "relay_native.so").read_bytes()).hexdigest())
+    parts = [("source", source), ("binary", binary), *(("header", name) for name in headers)]
+    return dict(command=command, **{f"{part}_sha256": hashlib.sha256((out / name).read_bytes()).hexdigest()
+                                    for part, name in parts})
 
 
 def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, root=ROOT, shared=False):
@@ -92,11 +91,14 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
            "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
     if "native_flags" in cfg:
         cmd.extend(["-v", f"{out}/relay_native.so:/relay_native.so:ro"])
+    if "shallow" in cfg:
+        cmd.extend(["-v", f"{out}/relay_shallow:{relay_shallow.ENGINE}:ro"])
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{root}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",
                 "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
-                "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m", "harness.relay_guest",
+                "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m",
+                "harness.relay_shallow" if "shallow" in cfg else "harness.relay_guest",
                 "/config.json", mode, str(seed), str(case["depth"])])
     gate.wait()
     start = time.monotonic()
@@ -204,6 +206,11 @@ def main():
             parser.error("native_flags must be compiler flags")
     if "abc_session_flows" in cfg and (type(cfg["abc_session_flows"]) is not int or cfg["abc_session_flows"] <= 0):
         parser.error("positive ABC session length required")
+    if "shallow" in cfg:
+        try:
+            relay_shallow.check(cfg)
+        except (KeyError, TypeError, ValueError) as error:
+            parser.error(f"invalid shallow settings: {error}")
     if not 0 <= args.start_gap < float("inf"):
         parser.error("expected a finite nonnegative start gap")
     pool = None
@@ -236,23 +243,34 @@ def main():
     batches = {out / label: root for label, root in versions.items()} or {out: ROOT}
     gate = containers.StartGate(args.start_gap)
 
+    engines = {}
+    if "native_flags" in cfg:
+        engines["native"] = cfg["native_flags"], {}
+    if "shallow" in cfg:
+        engines["shallow"] = cfg["shallow"]["flags"], dict(source="relay_shallow.cpp", headers=(),
+                                                           binary="relay_shallow")
+
     def build(entry):
         folder, root = entry
-        gate.wait()
-        return build_native(folder, image, resources, pool["cpus"] if pool else args.cpusets[0],
-                            cfg["native_flags"], args.container, root=root, shared=bool(pool))
+        done = {}
+        for name, (flags, options) in engines.items():
+            gate.wait()
+            done[name] = build_native(folder, image, resources, pool["cpus"] if pool else args.cpusets[0],
+                                      flags, args.container, root=root, shared=bool(pool), **options)
+        return done
 
     with pools.share(pool) if pool else nullcontext():
         out.mkdir(mode=0o700, parents=True)
         for folder in batches:
             folder.mkdir(exist_ok=True)
-        builds = [None] * len(batches)
-        if "native_flags" in cfg:
+        builds = [{}] * len(batches)
+        if engines:
             builds = pools.run(pool, build, batches.items()) if pool else [build((out, ROOT))]
-        for (folder, root), native in zip(batches.items(), builds):
+        for (folder, root), built in zip(batches.items(), builds):
             dump(folder / "config.json", cfg)
             dump(folder / "batch.json", dict(
-                config=cfg, native=native, image=image, resources=resources, cpusets=args.cpusets, pool=pool,
+                config=cfg, native=built.get("native"), shallow=built.get("shallow"),
+                image=image, resources=resources, cpusets=args.cpusets, pool=pool,
                 container=args.container, cgroup=args.cgroup, whole_cores=args.whole_cores, start_gap=args.start_gap,
                 commit=git("rev-parse", "HEAD", root=root), dirty=bool(git("status", "--porcelain", root=root)),
                 runner_commit=git("rev-parse", "HEAD"), host=platform.node(),

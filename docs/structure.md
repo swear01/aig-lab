@@ -137,6 +137,15 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 - `abc_workers` 決定 ABC 的核心數，其餘做重合成。指定 `abc_session_flows` 時，每個 ABC worker 在有限次數內重用一個 ABC 行程。若直接沿用剛產出的網路，省去下一次讀入；切換起點則重讀。逾時、出錯或到達次數上限會重新啟動。沒有這兩項加速設定的舊設定檔維持原有執行方式。
 - 主機仍以 `bench/verify.py` 核對所有輸出。可在同一映像內指定 `AIG_RELAY_LIBRARY` 為編出的共享庫路徑，再跑 `python3 -B -m unittest discover -s tests -p 'test_relay*.py'`，對照隨機小圖的可觀察性、深度及配對判斷。每 CPU 秒吞吐量以 `run.json` 各 worker 的 `targets`、`short + long` 分別加總再除以 `cpu`；`windows` 是額外雙根視窗，不計入單根 target。
 
+### 淺深度重合成
+
+`configs/baseline/relay/screen-shallow.json` 和 `screen-native.json` 用相同題單、種子與額度，差別是多了 `shallow` 區塊；`screen-shallow-confirm.json` 換成重驗種子。有這個區塊時，容器改跑 `relay_shallow`，依 `schedule` 輪流執行接力與 `relay_shallow.cpp`。每階段在容器用掉該比例的 `cpu_seconds` 時結束，並把整條前緣交給下一階段。
+
+- 引擎每次選一個目標深度，從前緣電路開始縮短過長的路徑。改寫方式有四種：重排連續 AND、對晚到訊號做 Shannon 展開、把割集改寫成依到達時間平衡的積之和，以及用零到三個閘重合成。每次採用「每修好一個關鍵閘所增面積」最小的改寫。
+- 深度達標後回收面積：非關鍵閘可用掉時間餘裕，也接受等大的改寫。各目標深度分到的時間正比於深度的 `-depth_bias` 次方。
+- 所有改寫都看完整真值表，只需在輸出可觀察的輸入上相符。引擎寫檔前核對全部輸出，主機再用 `bench/verify.py` 驗證。
+- 引擎和原生接力一樣，每批只編譯一次，雜湊記在 `batch.json` 的 `shallow`。`run.json` 的 `stages` 記錄每階段結束時的 CPU 秒與前緣。
+
 ### 停滯前緣：雙根共享子運算（選配）
 
 - `configs/baseline/relay/stalled-control.json` 和 `stalled-shared.json` 用同一份已完成的 `--source` 從最後前緣續跑；`transfer-control.json` 和 `transfer-shared.json` 不傳 `--source`，從自訂函數起跑。兩組各自用 `front_score` 建立兩版本聯集並配對。這些設定取自 `screen-native.json` 的前五個種子。另有 `pool-shared.json`，用共用池資源設定從頭跑九題。既有篩選設定不開啟此操作。
