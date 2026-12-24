@@ -1,7 +1,7 @@
 ## AIG Lab Rules
 
 - Dispatch hold (2026-12-22): E3 is closed. Keep drain markers, preserve incomplete runs and never backfill them. Do not start or resume any model experiment until the user explicitly authorizes launch. Preparation, audit and model-free tests may continue. Dispatch and utilization rules below apply only within an authorized active batch.
-- One exception (user, 2026-12-24): the Freehand pilot in `configs/agentq/freehand.json`, Claude Opus 5.6 on its 15 development cases, 3 runs each, 45 runs, subscription only, run by `agentq` and not by the shared queue. It pauses for the user if more than 30% of the first 15 runs stop on output tokens. Every other model experiment stays on hold.
+- One exception (user, 2026-12-25): the Freehand pilot in `configs/agentq/freehand.json`, Claude Opus 5.6 only, on its 15 development cases, 5 runs each, 75 runs, run by `agentq` and not by the shared queue. Subscription only, up to 100% of it, never paid overage or an API. The user's words: 「嗯，我覺得可以跑更多組吧，反正我現在訂閱額度還很夠，你想跑就盡量跑這樣子，跟他講，跑到一百趴都沒有關係，現在你就當作是無限的就好。」 Every other model experiment stays on hold.
 
 - The research plan is authoritative: `docs/proposal.md` → `docs/protocol.md` → `docs/environment.md`. Before building or running any experiment, read the sections that govern it and cite them in the batch record. If code and plan disagree, stop and fix one of them; never silently pick the code.
 - No experiment parameter lives in code. Resources (CPU, memory, pids, tmpfs, GPU), image, models, effort, time limits, turns, case lists and depth targets come from files under `configs/` or explicit CLI arguments recorded in `run.json`. Code may only hold verifier format bounds. Do not add defaults for these.
