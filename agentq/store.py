@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS jobs(
 CREATE TABLE IF NOT EXISTS waits(
   task TEXT NOT NULL, lane TEXT NOT NULL, start REAL NOT NULL, end REAL, outcome TEXT);
 CREATE INDEX IF NOT EXISTS open_waits ON waits(task) WHERE end IS NULL;
+CREATE INDEX IF NOT EXISTS ended_waits ON waits(end);
 """
 VERSION = "1"
 
