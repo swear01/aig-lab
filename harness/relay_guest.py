@@ -12,6 +12,7 @@ import time
 
 from harness.baseline_guest import cpu, size
 from harness.slots import PROBE
+from harness import relay_joint
 from harness.relay_logic import Window, cpu_pairs
 
 
@@ -24,6 +25,14 @@ def keep(front, graph):
     return True
 
 
+def spread(front, depth, spent):
+    """Least time served first, including a separate bucket for each shallow point."""
+    eligible = [g for g in front if g[2] <= depth]
+    if not eligible:
+        return min(front, key=lambda g: g[2])
+    return min(eligible, key=lambda g: (spent[g[2]], g[2]))
+
+
 def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     front = []
     templates = [(path.read_bytes(), *size(path)) for path in starts]
@@ -32,6 +41,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     flows = cfg["short_flows"]
     long = cfg["extra_flows"]
     lock = Lock()
+    spent = {False: Counter(), True: Counter()}
     start = time.monotonic()
     end = start + cfg["wall_seconds"]
 
@@ -46,6 +56,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         stats = Counter()
         exact = index >= cfg["abc_workers"] and mode not in ("short", "mixed")
         current = None
+        balanced = mode in ("spread", "joint")
+        bucket = None
         steps = 0
         src, dst = Path(f"/work/{index}.aig"), Path(f"/work/{index}-out.aig")
         while remaining_time() > 0:
@@ -54,16 +66,27 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     if rng.random() < cfg["template_probability"]:
                         current = rng.choice(templates)
                         stats["template"] += 1
+                    elif balanced:
+                        current = spread(front, depth, spent[exact])
                     elif rng.random() < cfg["headline_probability"]:
                         current = min(front, key=lambda g: (max(0, g[2] - depth), g[1]))
                     else:
                         current = rng.choice(front)
                 anchor = current[1]
+                bucket = current[2]
                 steps = 0
             steps += 1
+            began = time.monotonic()
             if exact:
                 deadline = time.monotonic() + remaining_time()
-                move = Window(current[0]).search(cfg, rng, mode, deadline, stats, pairs)
+                window = Window(current[0])
+                move = None
+                if mode == "joint" and rng.random() < cfg["joint_probability"]:
+                    move = relay_joint.search(window, cfg, rng, deadline, stats)
+                if move is None:
+                    move = window.search(cfg, rng, "walk" if balanced else mode, deadline, stats, pairs)
+                with lock:
+                    spent[exact][bucket] += time.monotonic() - began
                 if not move:
                     current = None
                     continue
@@ -87,6 +110,9 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 except (subprocess.CalledProcessError, FileNotFoundError):
                     stats["unfinished"] += 1
                     continue
+                finally:
+                    with lock:
+                        spent[exact][bucket] += time.monotonic() - began
                 op = "long" if slow else "short"
             with lock:
                 if remaining_time() <= 0:
@@ -99,6 +125,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     stats[op + "_front"] += 1
                     current = trial
                     anchor = trial[1]
+                    bucket = trial[2]
                 elif trial[1] <= anchor + cfg["growth"] and trial[2] <= max(current[2], depth):
                     current = trial
                 else:
@@ -107,7 +134,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
 
     with ThreadPoolExecutor(cfg["jobs"]) as pool:
         counts = list(pool.map(worker, range(cfg["jobs"])))
-    report = dict(counts=counts, cpu=cpu(), wall=time.monotonic() - start)
+    report = dict(counts=counts, cpu=cpu(), wall=time.monotonic() - start,
+                  abc_depth_seconds=spent[False], exact_depth_seconds=spent[True])
     report["cgroup"] = json.loads(subprocess.check_output([sys.executable, "-I", "-B", "-S", "-c", PROBE]))
     return front, report
 

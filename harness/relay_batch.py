@@ -132,8 +132,12 @@ def main():
         parser.error("reserve workers for ABC and exact search within the CPU profile")
     if any(cfg[k] <= 0 for k in ("wall_seconds", "flow_seconds", "targets", "divisors", "walk_steps")):
         parser.error("positive budgets and window sizes required")
-    if set(cfg["profiles"]) - {"short", "mixed", "delete", "greedy", "neutral", "walk"}:
+    if set(cfg["profiles"]) - {"short", "mixed", "delete", "greedy", "neutral", "walk", "spread", "joint"}:
         parser.error("unknown profile")
+    if "joint" in cfg["profiles"]:
+        if not 0 <= cfg["joint_probability"] <= 1 or any(
+                type(cfg[k]) is not int or cfg[k] <= 0 for k in ("joint_windows", "joint_literals")):
+            parser.error("invalid joint window settings")
     slots.validate_slots(resources, args.cpusets)
     image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
     out.mkdir(mode=0o700, parents=True)
