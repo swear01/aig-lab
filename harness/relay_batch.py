@@ -50,9 +50,10 @@ def prepare(cfg, out, source):
     for name in cfg["cases"]:
         folder = out / name
         folder.mkdir()
-        case = ROOT / "data/baseline" / name
-        if not case.exists():
-            case = ROOT / "data/relay" / name
+        case = next((path for group in ("baseline", "relay", "templates")
+                     if (path := ROOT / "data" / group / name).exists()), None)
+        if case is None:
+            raise ValueError(f"unknown case {name}")
         truth = table(case)
         (folder / "truth").write_bytes(truth)
         spec = read(case / "case.json")
