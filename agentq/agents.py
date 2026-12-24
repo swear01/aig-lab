@@ -33,21 +33,24 @@ def load(path):
     cfg = json.loads(path.read_text())
     if not isinstance(cfg, dict) or cfg.keys() != FIELDS:
         raise ValueError(f"agent configuration needs exactly {sorted(FIELDS)}")
-    if not _typed(cfg["tools"], TEXTS):
+    if not typed(cfg["tools"], TEXTS):
         raise ValueError(f"tools needs exactly {sorted(TEXTS)}")
-    scale = cfg["scale"]
-    if not _typed(scale, SCALE) or not all(0 < value < float("inf") for value in scale.values()) or scale["start"] > scale["max"] or \
-            scale["queue_low_seconds"] > scale["queue_high_seconds"] or scale["cpu_busy"] > 1:
-        raise ValueError(f"scale needs exactly {sorted(SCALE)}, all positive and in a sensible order")
+    check_scale(cfg["scale"])
     if not isinstance(cfg["tasks"], list) or not cfg["tasks"] or \
-            not all(_typed(task, dict(name=str, prompt=str, answer=str)) for task in cfg["tasks"]):
+            not all(typed(task, dict(name=str, prompt=str, answer=str)) for task in cfg["tasks"]):
         raise ValueError("tasks must be a list of objects with name, prompt and answer as strings")
     if "fable" in cfg["model"].lower():
         raise ValueError("disallowed model")
     return cfg
 
 
-def _typed(value, fields):
+def check_scale(scale):
+    if not typed(scale, SCALE) or not all(0 < value < float("inf") for value in scale.values()) or scale["start"] > scale["max"] or \
+            scale["queue_low_seconds"] > scale["queue_high_seconds"] or scale["cpu_busy"] > 1:
+        raise ValueError(f"scale needs exactly {sorted(SCALE)}, all positive and in a sensible order")
+
+
+def typed(value, fields):
     return isinstance(value, dict) and value.keys() == fields.keys() and \
         all(type(value[name]) in (kind if isinstance(kind, tuple) else (kind,)) for name, kind in fields.items())
 
@@ -69,14 +72,14 @@ def resize(target, scale, load):
     return min(scale["max"], target + max(1, round(target * scale["grow_settled" if load["settled"] else "grow"])))
 
 
-def command(cfg, socket, task):
-    env = dict(AGENTQ_SOCKET=str(socket), AGENTQ_TASK=task, AGENTQ_TOOLS=json.dumps(cfg["tools"]),
-               AGENTQ_CALLS=str(cfg["tool_calls"]), AGENTQ_HOLD=str(cfg["hold_seconds"]), PYTHONPATH=str(ROOT))
-    mcp = {"mcpServers": {"lab": dict(type="stdio", command=sys.executable, args=["-m", "agentq.mcp"], env=env)}}
+def command(cfg, module, tools, **env):
+    """The client may use only these tools of one MCP server, which runs this module."""
+    mcp = {"mcpServers": {"lab": dict(type="stdio", command=sys.executable, args=["-m", module],
+                                      env=env | dict(PYTHONPATH=str(ROOT)))}}
     return [cfg["client"], "-p", "--restricted", "--permission-mode", "dontAsk", "--model", cfg["model"],
             "--effort", cfg["effort"], "--setting-sources", "project", "--strict-mcp-config",
             "--mcp-config", json.dumps(mcp), "--disable-slash-commands", "--no-session-persistence", "--tools", "",
-            "--allowedTools", "mcp__lab__shell,mcp__lab__wait", "--system-prompt", cfg["system_prompt"],
+            "--allowedTools", ",".join(tools), "--system-prompt", cfg["system_prompt"],
             "--output-format", "stream-json", "--verbose"]
 
 
@@ -98,7 +101,7 @@ class Run:
     def __init__(self, fleet):
         self.fleet, self.usage, self.requests, self.text = fleet, {}, set(), ""
         self.error, self.retries, self.peak, self.compactions = None, 0, 0, 0
-        self.ended = False
+        self.ended, self.proc = False, None
         self.cached, self.cache = 0, dict.fromkeys(CACHE, 0)
 
     def event(self, obj):
@@ -106,8 +109,13 @@ class Run:
         if kind == "system" and obj.get("subtype") == "init":
             if obj.get("apiKeySource") != "none":
                 self.fleet.halt("client is not using the subscription", kill=True)
-            if obj.get("model") != cfg["model"] or set(obj.get("tools", [])) != {"mcp__lab__shell", "mcp__lab__wait"}:
-                self.fleet.halt(f"unexpected model or tools: {obj.get('model')} {obj.get('tools')}", kill=True)
+            found = {name: obj.get(name) for name in ("model", "tools", "mcp_servers", "skills", "slash_commands",
+                                                      "plugins", "additional_directories")}
+            foreign = [plugin for plugin in found["plugins"] or [] if plugin.get("path") != "builtin"]
+            if found["model"] != cfg["model"] or sorted(found["tools"] or []) != sorted(self.fleet.tools) or \
+                    [server.get("name") for server in found["mcp_servers"] or []] != ["lab"] or \
+                    found["skills"] or found["slash_commands"] or foreign or found["additional_directories"]:
+                self.fleet.halt(f"unexpected model or tools: {found}", kill=True)
         elif kind == "system" and obj.get("subtype") == "api_retry":
             self.retries += 1
             if obj.get("error_status") == 429 or re.search("rate.?limit", str(obj.get("error")), re.I):
@@ -139,6 +147,8 @@ class Run:
                 if re.search(r"\b429\b|(rate|usage|session|weekly)[ _]?limit", self.text, re.I):
                     self.fleet.halt("provider limit ended an agent")  # Retries were not enough.
 
+    def close(self):
+        """The client has ended."""
 
     def _cache(self, usage):
         """A request normally reads all that earlier ones cached. Reading much less means that the cache expired."""
@@ -155,6 +165,8 @@ class Run:
 
 
 class Fleet:
+    tools = "mcp__lab__shell", "mcp__lab__wait"
+
     def __init__(self, cfg, socket, out, prefix, total, fixed=None, home=None):
         self.cfg, self.socket, self.out, self.prefix, self.total = cfg, socket, out, prefix, total
         self.client = Client(socket, patience=60)
@@ -187,12 +199,41 @@ class Fleet:
     def limited(self):
         return time.monotonic() - self.throttled < self.cfg["scale"]["throttle_seconds"]
 
+    # A subclass replaces these to run other tasks.
+
+    def pick(self, index):
+        """The id and description of a task."""
+        return f"{self.prefix}-{index}", self.cfg["tasks"][index % len(self.cfg["tasks"])]
+
+    def prepare(self, task, spec):
+        """Fill the new container."""
+
+    def command(self, task, spec):
+        return command(self.cfg, "agentq.mcp", self.tools, AGENTQ_SOCKET=str(self.socket), AGENTQ_TASK=task,
+                       AGENTQ_TOOLS=json.dumps(self.cfg["tools"]), AGENTQ_CALLS=str(self.cfg["tool_calls"]),
+                       AGENTQ_HOLD=str(self.cfg["hold_seconds"]))
+
+    def environment(self, task):
+        return environment(self.cfg, self.home)
+
+    def follow(self, task, spec):
+        return Run(self)
+
+    def outcome(self, spec, run, code, late):
+        if late or code or run.error:
+            return "timeout" if late else "client error"
+        found = re.findall(r"ANSWER:[\s`*]*([^\s`*]+)", run.text)
+        return "correct" if found and found[-1].replace(",", "").rstrip(".") == spec["answer"] else "wrong"
+
     def worker(self, index):
-        task, spec = f"{self.prefix}-{index}", self.cfg["tasks"][index % len(self.cfg["tasks"])]
+        task, spec = f"{self.prefix}-{index}", None
         try:
+            task, spec = self.pick(index)
             row = self.solve(task, spec)
         except Exception as error:  # Keep the row; losing it would hide a failure from the summary.
-            row = dict(task=task, name=spec["name"], outcome="infrastructure", error=f"runner: {error!r}")
+            row = dict(task=task, name=spec and spec["name"], outcome="infrastructure", error=f"runner: {error!r}")
+            if not spec:
+                self.halt(f"task {index} cannot be described: {error!r}")  # Nor can the others, most likely.
         with self.lock:
             self.rows.append(row)
             with open(self.out / "runs.jsonl", "a") as file:
@@ -210,16 +251,14 @@ class Fleet:
                 if error.status != 503 or self.stop.wait(2):
                     return dict(task=task, name=spec["name"], outcome="not opened", error=str(error))
         try:
+            self.prepare(task, spec)
             played = self.play(task, spec)
         finally:  # An open task would keep its container and its share of RAM.
             end = self.client.call("POST", f"/tasks/{task}/finish")
         if not played:
             return dict(task=task, name=spec["name"], outcome="not opened", error=self.reason)
         run, code, wall, late = played
-        found = re.findall(r"ANSWER:[\s`*]*([^\s`*]+)", run.text)
-        right = bool(found) and found[-1].replace(",", "").rstrip(".") == spec["answer"]
-        outcome = ("infrastructure" if end["state"] == "infrastructure" else "timeout" if late else
-                   "client error" if code or run.error else "correct" if right else "wrong")
+        outcome = "infrastructure" if end["state"] == "infrastructure" else self.outcome(spec, run, code, late)
         return dict(task=task, name=spec["name"], outcome=outcome, error=run.error, closed=end["reason"], exit=code, wall=wall,
                     requests=len(run.requests), retries=run.retries, context_peak=run.peak, compactions=run.compactions,
                     usage=run.usage, cache=run.cache, broker=end)
@@ -227,13 +266,21 @@ class Fleet:
     def play(self, task, spec):
         """Run one client to its end, or return None if the run was stopped first."""
         self.client.call("POST", f"/tasks/{task}/usage", active=True)
-        run, start, late = Run(self), time.monotonic(), threading.Event()
+        run = self.follow(task, spec)
+        try:
+            return self.attend(run, task, spec)
+        finally:
+            run.close()
+
+    def attend(self, run, task, spec):
+        start, late = time.monotonic(), threading.Event()
         with open(self.out / f"{task}.jsonl", "w") as log, open(self.out / f"{task}.err", "w") as err:
             with self.lock:  # halt takes the same lock, so it sees every client and none starts after it.
                 proc = None if self.stop.is_set() else subprocess.Popen(
-                    command(self.cfg, self.socket, task), cwd=self.out, env=environment(self.cfg, self.home),
+                    self.command(task, spec), cwd=self.out, env=self.environment(task),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
                 self.procs |= {proc} - {None}
+                run.proc = proc
             if not proc:
                 return None
             timer = threading.Timer(self.cfg["task_seconds"], lambda: (late.set(), proc.kill()))
@@ -245,7 +292,8 @@ class Fleet:
                 except BrokenPipeError:
                     pass  # The exit code tells why the client ended.
                 for line in proc.stdout:
-                    log.write(line)
+                    if '"content_block_delta"' not in line:  # The whole message follows.
+                        log.write(line)
                     try:
                         run.event(json.loads(line))
                     except json.JSONDecodeError:
@@ -267,7 +315,7 @@ class Fleet:
         try:
             return proc.wait(10)
         except subprocess.TimeoutExpired:
-            proc.terminate()  # Lets it release its locks; play() kills it if this is not enough.
+            proc.terminate()  # Lets it release its locks; attend() kills it if this is not enough.
         try:
             proc.wait(5)
         except subprocess.TimeoutExpired:

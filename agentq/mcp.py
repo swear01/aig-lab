@@ -12,21 +12,23 @@ import uuid
 from .client import Client, Rejected
 
 LIVE = ("queued", "starting", "running")
+TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list}
 
 
-def shell(client, task, args, hold):
+def shell(client, task, args, hold, over=lambda: False):
     options = {name: args[name] for name in ("cpus", "mem", "background") if name in args}
     key = uuid.uuid4().hex  # Repeating the request with this key after a broker restart returns the same job.
     out = client.call("POST", f"/tasks/{task}/jobs", key=key, argv=["sh", "-c", args["command"]], **options)
-    return report(out) if args.get("background") else wait(client, out["id"], hold)
+    return report(out) if args.get("background") else wait(client, out["id"], hold, over)
 
 
-def wait(client, job, hold):
+def wait(client, job, hold, over=lambda: False):
+    """Hold until the job ends, the time is up, or `over` says that the agent must hear something else first."""
     end = time.monotonic() + hold
     while True:
         left = max(0, end - time.monotonic())
         out = client.call("GET", f"/jobs/{job}?wait={min(left, client.timeout / 2)}")
-        if out["state"] not in LIVE or left <= 0:
+        if out["state"] not in LIVE or left <= 0 or over():
             return report(out)
 
 
@@ -36,6 +38,13 @@ def report(out):
                f"Call wait with job {out['id']} to get its result."
     head = f"exit code {out['exit']}" if out["state"] == "done" else f"{out['state']}: {out['reason']}"
     return head + "\n" + (out["output"] or "") + ("\n[output truncated]" if out["truncated"] else "")
+
+
+def _fits(args, schema):
+    kinds = schema["properties"]
+    return isinstance(args, dict) and set(schema["required"]) <= set(args) <= set(kinds) and all(
+        isinstance(value, TYPES[kinds[name]["type"]]) and (kinds[name]["type"] == "boolean" or not isinstance(value, bool))
+        for name, value in args.items())
 
 
 class UnknownMethod(Exception):
@@ -57,22 +66,32 @@ class Session:
         self.used += 1
         if self.used > self.calls + self.text["grace_calls"]:
             return self.text["closed"]
+        out = self.held(name, args)
+        return out + ("\n" + self.text["wrap_up"] if self.used == self.calls else "")
+
+    def held(self, name, args):
+        """Use a tool. Meanwhile the task does not count as asking the model."""
         self.client.call("POST", f"/tasks/{self.task}/usage", active=False)
         try:
-            if name == "shell":
-                out = shell(self.client, self.task, args, self.hold)
-            else:
-                if self.client.call("GET", f"/jobs/{args['job']}")["task"] != self.task:
-                    return "no such job"
-                out = wait(self.client, args["job"], self.hold)
+            return self.act(name, args)
         except Rejected as error:
-            out = f"refused: {error}"
+            return f"refused: {error}"
         finally:
             try:
                 self.client.call("POST", f"/tasks/{self.task}/usage", active=True)
             except (OSError, Rejected) as error:
                 print(f"agentq: {error!r}", file=sys.stderr)  # The result matters more than the clock.
-        return out + ("\n" + self.text["wrap_up"] if self.used == self.calls else "")
+
+    def act(self, name, args):
+        if name == "shell":
+            return shell(self.client, self.task, args, self.hold, self.over)
+        if self.client.call("GET", f"/jobs/{args['job']}")["task"] != self.task:
+            return "no such job"
+        return wait(self.client, args["job"], self.hold, self.over)
+
+    def over(self):
+        """Whether a held call must return early."""
+        return False
 
     def handle(self, method, params):
         if method == "initialize":
@@ -85,9 +104,7 @@ class Session:
         if method == "tools/call":
             fields = {tool["name"]: tool["inputSchema"] for tool in self.tools()}
             name, args = params.get("name"), params.get("arguments") or {}
-            if name not in fields or not isinstance(args, dict) or not set(fields[name]["required"]) <= set(args) <= set(fields[name]["properties"]) \
-                    or name == "shell" and not isinstance(args["command"], str) \
-                    or name == "wait" and type(args["job"]) is not int:
+            if name not in fields or not _fits(args, fields[name]):
                 return dict(isError=True, content=[dict(type="text", text="unknown tool or arguments")])
             return dict(content=[dict(type="text", text=self.call(name, args))])
         raise UnknownMethod(method)
@@ -95,8 +112,11 @@ class Session:
 
 def main():
     env = os.environ
-    session = Session(Client(env["AGENTQ_SOCKET"], patience=60), env["AGENTQ_TASK"], json.loads(env["AGENTQ_TOOLS"]),
-                      int(env["AGENTQ_CALLS"]), float(env["AGENTQ_HOLD"]))
+    serve(Session(Client(env["AGENTQ_SOCKET"], patience=60), env["AGENTQ_TASK"], json.loads(env["AGENTQ_TOOLS"]),
+                  int(env["AGENTQ_CALLS"]), float(env["AGENTQ_HOLD"])))
+
+
+def serve(session):
     for line in sys.stdin:
         try:
             msg = json.loads(line)

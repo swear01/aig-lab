@@ -73,7 +73,9 @@ def load(folder):
             if relay:
                 run = read(folder / case / f"{mode}-{seed}/run.json")
                 front = run["front"]
-                valid = run["mode"] == mode and front and all(g["equivalent"] for g in front)
+                # A model may finish without a circuit, which scores the cap; a search always has one.
+                valid = (run["mode"] == mode and (front or run.get("outcome") == "complete")
+                         and all(g["equivalent"] for g in front))
             else:
                 run = read(folder / f"{case}-{mode}-{seed}/baseline.json")
                 point = run["checkpoints"][-1] if run["status"] == "complete" else {"front": []}

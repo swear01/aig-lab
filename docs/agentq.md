@@ -274,6 +274,19 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 - 另一次 500 題途中強制終止 Broker 六次，題目全部完成且答對。
 - 160 個 agent 時，先變慢的是 client 端的 4 核，不是執行主機。
 
+### 強模型試跑（Freehand）
+
+[`agentq/freehand/`](../agentq/freehand/run.py) 沿用同一個 runner 與伸縮規則，讓 Opus 5.6 逐題直接解題。邊界與額度見[實驗環境](environment.md#直接解題試跑)。先驗隔離，再分兩段執行；同一目錄重跑會略過已完成的部分：
+
+```bash
+common="--config configs/agentq/freehand.json --broker-config configs/agentq/freehand-host.json --host HOST.json --socket SOCK --client-home DIR"
+python3 -m agentq.freehand.isolation $common --out CHECK --prefix check --seeds 101 --first 1
+python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101
+python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101 102 103
+```
+
+第 8 節的額度已在這裡實作，只有兩點不同：助手不開放；CPU 到額時直接終止執行中的工作，而不是降為撿剩。
+
 ## 15. 執行 adapter
 
 各主機共用同一套需求、介面、規則和映像，只有 adapter 不同。主機名稱、權限安排和憑證位置不寫在這個公開 repo。
