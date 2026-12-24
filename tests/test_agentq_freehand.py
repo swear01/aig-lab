@@ -272,7 +272,11 @@ class RunTests(Folder):
         text = (Path(env["HOME"]) / ".claude.json").read_text()
         self.assertNotIn("me@private.org", text)
         self.assertEqual(json.loads(text)["oauthAccount"]["id"], 1)
-        self.assertEqual(env["CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO"], "1")
+        self.assertEqual((env["CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO"], env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]), ("1", "1"))
+        self.assertTrue(self.fleet.hidden("t"))
+        (Path(env["HOME"]) / ".claude.json").write_text((home / ".claude.json").read_text())  # The client fetched it again.
+        self.assertFalse(self.fleet.hidden("t"))
+        self.assertFalse(self.fleet.hidden("unknown"))
 
     def test_configuration_is_strict(self):
         path = self.out / "bad.json"

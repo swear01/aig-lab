@@ -69,7 +69,7 @@ class Isolation(run.Freehand):
             host_file=self.words[task] not in events, instructions=not any(line in events for line in written),
             compared_lines=len(own) > 0,
             billing=self.followed[task].checked and bool(self.limits) and not self.reason,  # Only a subscription reports limits.
-            address=bool(account.get("emailAddress")) and account["emailAddress"] not in events)
+            address=row["address_hidden"] and bool(account.get("emailAddress")) and account["emailAddress"] not in events)
         with self.lock:
             self.results[task] = dict(passed=all(checks.values()), checks=checks, probes=self.probes[task], spent=row["spent"],
                                       client=found, refusals=row["refusals"],
