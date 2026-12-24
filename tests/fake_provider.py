@@ -4,6 +4,7 @@ The client reaches it as its HTTPS proxy, so it believes that it talks to the pr
 here, with a certificate made for the test, and the login is made up.
 """
 
+import base64
 import http.server
 import json
 from pathlib import Path
@@ -12,7 +13,6 @@ import subprocess
 import threading
 import time
 
-HOST = "api.anthropic.com"
 
 
 def refuse(category):
@@ -46,16 +46,44 @@ def stream(model, number, answer):
     return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
 
 
+def codex_stream(number, answer):
+    """The same answers in the form of the Responses API."""
+    name = f"resp_{number}"
+    if answer["stop"] == "refusal":
+        events = [dict(type="response.failed", response=dict(id=name, error=dict(code=answer["details"]["category"], message="Flagged by the test.")))]
+    else:
+        block, tokens = answer["content"], answer["tokens"]
+        item = dict(type="message", role="assistant", id=f"item_{number}", content=[dict(type="output_text", text=block["text"])]) \
+            if block["type"] == "text" else dict(type="function_call", id=f"item_{number}", call_id=f"call_{number}",
+                                                 name=block["name"].rpartition("__")[2], arguments=json.dumps(block["input"]))
+        events = [dict(type="response.output_item.done", output_index=0, item=item),
+                  dict(type="response.completed", response=dict(id=name, usage=dict(
+                      input_tokens=tokens, input_tokens_details=dict(cached_tokens=0), output_tokens=5,
+                      output_tokens_details=dict(reasoning_tokens=2), total_tokens=tokens + 5)))]
+    events.insert(0, dict(type="response.created", response=dict(id=name)))
+    return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
+
+
+def plain(body, encoding):
+    if encoding == "zstd":
+        from compression import zstd
+        return zstd.decompress(body)
+    return body
+
+
 class Provider:
     """`answer(body, number)` decides what each model request gets. `requests` holds the headers and bodies."""
 
-    def __init__(self, folder, answer):
-        self.folder, self.answer, self.requests, self.others = Path(folder), answer, [], []
+    def __init__(self, folder, answer, pages={}):
+        self.folder, self.answer, self.requests, self.others, self.pages = Path(folder), answer, [], [], pages
         lock, provider = threading.Lock(), self
-        key, cert = self.folder / "key.pem", self.folder / "cert.pem"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", f"/CN={HOST}",
-                        "-addext", f"subjectAltName=DNS:{HOST},DNS:*.anthropic.com,DNS:*.claude.com,DNS:claude.ai",
-                        "-keyout", key, "-out", cert], check=True, capture_output=True)
+        ca, key, cert = self.folder / "ca.pem", self.folder / "key.pem", self.folder / "cert.pem"
+        new = ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"]
+        names = "DNS:api.anthropic.com,DNS:*.anthropic.com,DNS:*.claude.com,DNS:claude.ai,DNS:chatgpt.com,DNS:*.openai.com"
+        for command in ([*new, "-subj", "/CN=test", "-keyout", self.folder / "ca.key", "-out", ca],
+                        [*new, "-subj", "/CN=provider", "-CA", ca, "-CAkey", self.folder / "ca.key", "-keyout", key, "-out", cert,
+                         "-addext", "basicConstraints=critical,CA:FALSE", "-addext", f"subjectAltName={names}"]):
+            subprocess.run(command, check=True, capture_output=True)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
 
@@ -80,26 +108,31 @@ class Provider:
                 super().finish()
                 self.connection.close()
 
-            def reply(self, status, kind, data):
+            def reply(self, status, kind, data, headers={}):
                 self.send_response(status)
                 self.send_header("content-type", kind)
                 self.send_header("content-length", str(len(data)))
+                for name, value in headers.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(data)
 
             def do_GET(self):
                 body = self.rfile.read(int(self.headers.get("content-length") or 0))
-                if not self.path.startswith("/v1/messages") or "count_tokens" in self.path:
+                codex = self.command == "POST" and self.path.endswith("/codex/responses")
+                if not codex and (not self.path.startswith("/v1/messages") or "count_tokens" in self.path):
                     provider.others.append((self.command, self.headers.get("host"), self.path))
-                    return self.reply(404, "application/json", b"{}")
-                body = json.loads(body)
+                    page = provider.pages.get(self.path.partition("?")[0])
+                    return self.reply(200 if page else 404, "application/json", json.dumps(page or {}).encode())
+                body = json.loads(plain(body, self.headers.get("content-encoding")))
                 with lock:
                     provider.requests.append(dict(headers=dict(self.headers), body=body))
                     number = len(provider.requests)
-                answer = provider.answer(body, number)
+                    answer = provider.answer(body, number)
                 if "error" in answer:
                     return self.reply(answer["status"], "application/json", json.dumps(dict(type="error", error=answer["error"])).encode())
-                self.reply(200, "text/event-stream", stream(body["model"], number, answer))
+                self.reply(200, "text/event-stream", codex_stream(number, answer) if codex else stream(body["model"], number, answer),
+                           {"openai-model": answer.get("served", body["model"])} if codex else {})
 
             do_POST = do_PUT = do_HEAD = do_GET
 
@@ -108,7 +141,7 @@ class Provider:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         # Whatever the machine sets, no request may get past this proxy.
         proxies = dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"), f"http://127.0.0.1:{self.server.server_port}") | dict(NO_PROXY="")
-        self.env = proxies | {name.lower(): value for name, value in proxies.items()} | dict(NODE_EXTRA_CA_CERTS=str(cert))
+        self.env = proxies | {name.lower(): value for name, value in proxies.items()} | dict.fromkeys(("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE"), str(ca))
 
     def models(self):
         return [request["body"]["model"] for request in self.requests]
@@ -127,3 +160,28 @@ def login(home):
     (home / ".claude.json").write_text(json.dumps(dict(hasCompletedOnboarding=True, oauthAccount=dict(
         emailAddress="user@example.com", accountUuid="00000000-0000-4000-8000-000000000001",
         organizationUuid="00000000-0000-4000-8000-000000000002"))))
+
+
+def codex_login(home, email="user@example.com"):
+    """A made-up ChatGPT login."""
+    def part(value):
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+    claims = {"email": email, "exp": int(time.time()) + 86400,
+              "https://api.openai.com/auth": dict(chatgpt_plan_type="pro", chatgpt_account_id="acc", chatgpt_user_id="u")}
+    token = f"{part(dict(alg='none'))}.{part(claims)}.{part('')}"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex/auth.json").write_text(json.dumps(dict(
+        auth_mode="chatgpt", OPENAI_API_KEY=None, last_refresh=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        tokens=dict(id_token=token, access_token=token, refresh_token="test", account_id="acc"))))
+
+
+def codex_pages(used=12, credits=False):
+    """What the client asks about its account."""
+    account = dict(id="acc", account_id="acc", account_user_id="u", name="x", structure="personal", is_deactivated=False,
+                   is_fedramp_compliant_workspace=False, workspace_backend_origin="NO_CONSTRAINT",
+                   account_routing_override="NO_CONSTRAINT", plan_type="pro")
+    window = dict(used_percent=used, limit_window_seconds=18000, reset_after_seconds=100, reset_at=int(time.time()) + 100)
+    return {"/backend-api/wham/accounts/check": dict(accounts=[account], default_account_id="acc", account_ordering=["acc"]),
+            "/backend-api/wham/usage": dict(plan_type="pro", credits=dict(has_credits=credits, unlimited=False, balance=None),
+                                            rate_limit=dict(allowed=used < 100, limit_reached=used >= 100, primary_window=window,
+                                                            secondary_window=None))}

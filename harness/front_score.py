@@ -3,7 +3,9 @@
     python3 -m harness.front_score best --config configs/baseline/score.json \
         --out BEST.json --runs DIR [DIR ...] [--archive PATH/virtual_best_solver.tar.gz]
     python3 -m harness.front_score score --config configs/baseline/score.json \
-        --best BEST.json --runs OLD=DIR NEW=DIR [...] --out REPORT.json
+        --best BEST.json --runs OLD=DIR NEW=DIR[+DIR...] [...] --out REPORT.json
+
+A method may join batches: each case of a later one replaces that whole case of the earlier ones.
 
 f(d) is the smallest AND count at depth <= d. Depths run from the shallowest to the deepest
 point of the virtual best front B, each weighted 1/d; depth 0 is skipped. The ratio r(d) = min(f(d)/B(d), cap),
@@ -178,8 +180,18 @@ def main():
     record = read(args.best)
     if record["config"] != cfg:
         parser.error("the virtual best was built with other settings")
-    report = evaluate({label: load(Path(path)) for label, path in pairs}, record["best"], cfg)
-    report.update(config=cfg, runs=dict(pairs), best_sha256=hashlib.sha256(args.best.read_bytes()).hexdigest())
+    batches, replaced = {}, {}
+    for label, paths in pairs:
+        batches[label] = {}
+        for path in paths.split("+"):
+            runs = load(Path(path))
+            if batches[label]:
+                if not runs.keys() <= batches[label].keys():
+                    parser.error(f"{path} has cases that it cannot replace")
+                replaced.setdefault(label, {}).update(dict.fromkeys(runs, path))
+            batches[label].update(runs)
+    report = evaluate(batches, record["best"], cfg)
+    report.update(config=cfg, runs=dict(pairs), replaced=replaced, best_sha256=hashlib.sha256(args.best.read_bytes()).hexdigest())
     dump(out, report)
     print(json.dumps({label: round(m["mean"], 4) for label, m in report["methods"].items()}))
     for label, d in report["differences"].items():

@@ -1,0 +1,143 @@
+"""The Freehand runner with the real Codex client and tests/fake_provider.py. No model is called. Skipped without the client."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+import unittest.mock
+
+from agentq.freehand import isolation, run
+from harness import front_score
+from tests import fake_provider as fake
+from tests.test_agentq_freehand import Broker, CFG as OPUS, Folder
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = run.load(ROOT / "configs/agentq/freehand-astra.json")
+MODEL, CALL = CFG["model"], fake.use("shell")
+
+
+class ConfigTests(unittest.TestCase):
+    def test_astra_works_under_the_same_conditions(self):
+        differ = {name for name in CFG if CFG[name] != OPUS[name]}
+        self.assertEqual(differ, {"purpose", "authorization", "rules", "client", "model", "hold_seconds"})
+
+
+class ChoiceTests(Folder):
+    def batch(self, model, runs):
+        folder = self.out / model
+        cases = sorted({name for name, _ in runs})
+        for (name, seed), (refused, front) in runs.items():
+            (folder / name / f"freehand-{seed}").mkdir(parents=True)
+            (folder / name / f"freehand-{seed}/run.json").write_text(json.dumps(dict(
+                seed=seed, mode="freehand", outcome="complete", refused=refused, front=[dict(depth=d, ands=a, equivalent=True) for d, a in front])))
+        (folder / "batch.json").write_text(json.dumps(dict(config=dict(
+            profiles=["freehand"], seeds=[1, 2], cases={name: f"data/{name}" for name in cases}))))
+        return folder
+
+    def test_a_case_with_any_refusal_is_chosen_once_the_batch_ended(self):
+        runs = {("a", 1): (False, []), ("a", 2): (True, [(3, 9)]), ("b", 1): (False, []), ("b", 2): (False, [])}
+        folder = self.batch("opus", runs)
+        self.assertEqual(run.refused(folder), dict(a="data/a"))
+        for name in ("a", "b"):  # Also a case without a refusal so far may still get one.
+            path = folder / name / "freehand-1/run.json"
+            text = path.read_text()
+            path.unlink()
+            with self.assertRaises(ValueError):
+                run.refused(folder)
+            path.write_text(text)
+
+    def test_the_hosts_probe_only_accepts_local_names(self):
+        path = self.out / "hosts"
+        script = isolation.PROBES["hosts"].replace("/etc/hosts", str(path))
+        for text, blocked in (("127.0.0.1 localhost\n::1 localhost ip6-localhost\n# 10.0.0.1 x\n\n127.0.1.1 box\n", True),
+                              ("127.0.0.1 localhost\n10.0.0.1 server\n", False)):
+            path.write_text(text)
+            self.assertEqual(subprocess.run(["sh", "-c", script], capture_output=True).returncode != 0, blocked)
+
+    def test_a_chosen_case_is_replaced_as_a_whole(self):
+        opus = self.batch("opus", {(name, seed): (False, [(3, 20)]) for name in "ab" for seed in (1, 2)})
+        astra = self.batch("astra", {("a", seed): (False, [(3, 10)]) for seed in (1, 2)})
+        config, best, out = (self.out / name for name in ("config.json", "best.json", "report.json"))
+        config.write_text((ROOT / "configs/baseline/score.json").read_text())
+        for args in (["best", "--runs", str(opus), str(astra), "--out", str(best)],
+                     ["score", "--best", str(best), "--runs", f"opus={opus}", f"both={opus}+{astra}", "--out", str(out)]):
+            with unittest.mock.patch("sys.argv", ["front_score", *args[:1], "--config", str(config), *args[1:]]), unittest.mock.patch("builtins.print"):
+                front_score.main()
+        report = json.loads(out.read_text())
+        self.assertEqual(report["replaced"], dict(both=dict(a=str(astra))))
+        self.assertEqual([round(report["methods"][name]["mean"], 6) for name in ("opus", "both")], [0.5, 0])
+
+
+@unittest.skipUnless(shutil.which("codex") and shutil.which("openssl"), "needs the client and openssl")
+class ClientTests(unittest.TestCase):
+    def solve(self, answer, reason=None, **pages):
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(temp.cleanup)
+        out = Path(temp.name)
+        fake.codex_login(out / "login")
+        (out / "login/.codex/AGENTS.md").write_text("The user's own instructions are private.\n")
+        (out / "login/.local").symlink_to(Path.home() / ".local")
+        provider = fake.Provider(out, answer, fake.codex_pages(**pages))
+        self.addCleanup(provider.close)
+        fleet = run.Freehand(CFG | dict(max_retries=1), out / "socket", out, "p", [("t01", "mix12", 101)], out / "login", 65536)
+        fleet.client = Broker()
+        environment = fleet.environment
+        with unittest.mock.patch.dict(os.environ, OPENAI_API_KEY="secret", CODEX_API_KEY="secret", OPENAI_BASE_URL="http://x"):
+            env = environment("t")
+        self.assertNotIn("secret", str(env))
+
+        def direct(watched):  # It would rightly stop a client that has a proxy.
+            watched.checked = True
+        task, spec = fleet.pick(0)
+        self.prompt = spec["prompt"]
+        spec["attempt"].mkdir(parents=True)
+        (spec["attempt"] / "truth").write_text("")
+        with unittest.mock.patch.object(fleet, "environment", lambda task: env | provider.env), \
+                unittest.mock.patch.object(run.Watched, "direct", direct):
+            watched, code, _, late = fleet.play(task, spec)
+        self.fleet, self.log = fleet, (out / f"{task}.jsonl").read_text()
+        self.assertRegex(str(fleet.reason), reason or "^None$", self.log)
+        return fleet.outcome(spec, watched, code, late), watched, provider
+
+    def test_work_with_tools_is_recorded(self):
+        outcome, watched, provider = self.solve(lambda body, number: CALL if number < 3 else fake.say())
+        self.assertEqual((outcome, watched.text, watched.audit()), ("complete", "Done.", []))
+        self.assertEqual((watched.spent()["requests"], watched.spent()["output_tokens"]), (3, 15))
+        self.assertEqual(provider.models(), [MODEL] * 3)
+        first = provider.requests[0]["body"]
+        self.assertEqual(first["reasoning"]["effort"], CFG["effort"])
+        offered, *said = [item for item in first["input"] if item["type"] in ("additional_tools", "message")]
+        self.assertEqual([tool["name"] for space in offered["tools"] for tool in space["tools"]], ["shell", "wait", "submit"])
+        self.assertEqual([part["text"] for item in said for part in item["content"]], [CFG["system_prompt"], self.prompt])
+        text = json.dumps([request["body"] for request in provider.requests])
+        self.assertIn("unknown tool or arguments", text)  # The answer of the tool server.
+        for private in ("user@example.com", "own instructions", str(Path.home()), os.uname().nodename):
+            self.assertNotIn(private, text)
+        self.fleet.followed["t"] = watched
+        self.assertTrue(self.fleet.hidden("t"))
+
+    def test_a_refusal_ends_the_run_with_its_result(self):
+        for category in ("cyber_policy", "bio_policy", "misalignment_policy_violation"):
+            for first in (1, 3):
+                with self.subTest(category, first=first):
+                    outcome, watched, provider = self.solve(lambda body, number: CALL if number < first else fake.refuse(category))
+                    self.assertEqual((outcome, watched.refused, watched.refusals, watched.audit()), ("complete", True, 1, []), self.log)
+                    self.assertEqual(set(provider.models()), {MODEL})
+
+    def test_a_change_of_model_makes_the_run_invalid(self):
+        outcome, watched, provider = self.solve(lambda body, number: CALL | dict(served="gpt-6.2-sol"))
+        self.assertEqual((outcome, watched.audit()), ("invalid", ["other models: ['gpt-6.2-sol']"]), self.log)
+        self.assertLessEqual(len(provider.requests), 2)
+
+    def test_a_full_subscription_opens_no_run_and_uses_no_credits(self):
+        for credits, reason in ((False, "limit reached"), (True, "paid overage")):
+            with self.subTest(credits=credits):
+                outcome, _, provider = self.solve(lambda body, number: fake.say(), reason, used=100, credits=credits)
+                self.assertEqual((outcome, provider.requests), ("infrastructure", []))
+
+
+if __name__ == "__main__":
+    unittest.main()

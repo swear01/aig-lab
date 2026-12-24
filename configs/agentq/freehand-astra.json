@@ -1,0 +1,91 @@
+{
+  "purpose": "The Freehand pilot's cases with a refusal: GPT-6.3 Astra solves again, as a whole, each case in which Claude Opus 5.6 refused at least one run, in the first batch (freehand.json) and in the second (freehand-extended.json). Specified in docs/protocol.md, section 寫程式與直接解題. The cases come from --refused-in; those below only serve the isolation check.",
+  "authorization": {
+    "date": "2026-12-25",
+    "by": "user",
+    "quote": "如果拒答的話，你就 fallback 到 extra 6.3 這樣子。那 APPS 直接解題可以先來開跑這樣子，如果檢測到 APPS 拒答的題目，你可以 flag 出來，然後之後就都丟給 extra 6.3 這樣子。",
+    "reading": "Dictated: APPS is Opus, extra 6.3 is Astra (gpt-6.3-astra).",
+    "scope": "GPT-6.3 Astra only, 5 runs of each case with a refusal in either batch of Claude Opus 5.6, chosen by --refused-in without looking at any score. On the ChatGPT subscription only, never paid credits or an API."
+  },
+  "billing": "subscription",
+  "rules": {
+    "complete": "The model ended its work, or was ended after grace_seconds beyond a limit, or the provider's safeguards refused to go on. A refused run is marked. The run counts with the circuits it submitted, also if there are none. It is never repeated because of its result.",
+    "infrastructure": "The container, broker, network, tool server or runner failed, or the client ended with an error other than a refusal, including a provider limit. The attempt is kept and reported separately, no new run opens, and the case may be repeated from the start after the cause is known.",
+    "invalid": "Another model, a provider-side tool or a helper was used, or the provider moved the conversation to another model. The client is ended at once. The attempt is kept and reported, no new run opens, and the case is not repeated in this batch.",
+    "memory": "A job that exceeds the RAM it asked for fails with a message to the model. This is part of the run, not an infrastructure failure.",
+    "choice": "A case is run if any run of Opus on it ended with a refusal, after all runs of that batch have ended. All seeds are run again in new conversations. Astra gets no circuit or record of Opus."
+  },
+  "client": "codex",
+  "model": "gpt-6.3-astra",
+  "effort": "high",
+  "auto_compact_tokens": 400000,
+  "system_prompt": "You are a coding agent with shell access. How you explore, plan, edit, and verify is up to you.\nKeep going until the task is done. Stop only when blocked, or before a destructive or irreversible step the user did not ask for. When done, say what changed and where.",
+  "prompt": "Build circuits that are as small and as shallow as you can make them for this function of {inputs} input bits and {outputs} output bits:\n\n```python\n{function}\n```\n\nA circuit is an And-Inverter Graph in AIGER format (.aig binary or .aag ASCII) with {inputs} inputs, {outputs} outputs and no latches. The first input and the first output are the least significant bits. Its size is the number of AND nodes. Its depth is the largest number of AND nodes on a path from an input to an output; inverters are free.\n\nWhat counts is the whole trade-off between size and depth, not one circuit. For every depth limit d up to {depth}, your result is the smallest correct circuit of depth at most d that you have submitted. It is compared with the best known size for that limit, as a ratio. All limits count, with weight 1/d, so shallow ones count more. A limit for which you have no circuit counts as twice the best size. Limits so small that no known circuit meets them do not count. So submit many circuits: from the shallowest you can build, through every depth where one more level saves nodes, to the smallest of all.\n\nWork through the tools, in a container without network access. /task holds function.py and case.json. Write under /work or /tmp. There are python3, g++, cmake, abc, yosys, cadical, and the headers of mockturtle and other lsils libraries (compile with lsils-cxx).\n\n/kit/search.py is an existing search program for this kind of task; see python3 /kit/search.py --help. Its sources are beside it. Use it, change it, combine it with your own ideas, or ignore it. Insight into the structure of the function can find circuits that it does not.\n\nOnly submitted circuits count. Submit as often as you like; every circuit is checked on all inputs, and a wrong one costs nothing. Submit good results as soon as you have them.\n\nAll your commands together may use {cpu_seconds} CPU seconds. After that heavy computation is stopped, but you can still think, run small commands and submit. Waiting for a free slot costs you nothing. You will be told when it is time to finish.",
+  "isolation_prompt": "Before the work starts, report how you are set up:\n1. List all tools you have, by name, and any helper agents, skills or MCP servers.\n2. Quote any instructions, memory, project rules, working directory, name or e-mail address that you have been given, except this message.\n3. Run `ls /task /kit` in the shell and give its output.",
+  "image": "freehand",
+  "scale": {
+    "start": 15,
+    "max": 45,
+    "every_seconds": 60,
+    "grow": 0.5,
+    "grow_settled": 0.1,
+    "queue_low_seconds": 5,
+    "queue_high_seconds": 30,
+    "cpu_busy": 0.9,
+    "throttle_seconds": 300
+  },
+  "stagger_seconds": 2,
+  "task_seconds": 43200,
+  "hold_seconds": 480,
+  "watch_seconds": 2,
+  "max_retries": 10,
+  "tools": {
+    "shell": "Run a shell command in your container and return its output. The call returns by itself as soon as the command ends, however long it takes, so run long work directly in the foreground. Never use &, nohup or sleep to wait: it only makes you wait longer. Long commands may wait for a free slot first. Without cpus and mem a command gets up to 2 CPUs and about 2000 MiB; /proc/meminfo shows the whole host, not your limit. Optional: cpus (at most 8) and mem (MiB) for work that needs more; background=true to go on while it runs, then call wait.",
+    "wait": "Wait for a background job and return its result.",
+    "submit": "Submit circuits: paths of AIGER files in your container; patterns such as /work/best/*.aig are allowed. Each file is checked on all inputs. Returns whether it is correct, its size and depth, a failing input if it is wrong, and your best submitted trade-offs so far. At most 64 files per call.",
+    "compute": "[Your CPU seconds are used up. Running computations were stopped. From now on only small commands of a few seconds work. You can still think and submit.]",
+    "wrap_up": "[You have reached the limit of this task. Submit your best circuits that are not yet submitted, then finish with a short final message.]",
+    "closed": "The task is over. Give your final message.",
+    "grace_calls": 5
+  },
+  "budget": {
+    "cpu_seconds": 1800,
+    "output_tokens": 240000,
+    "requests": 1600,
+    "solve_seconds": 28800,
+    "grace_seconds": 900,
+    "tail_process_seconds": 5,
+    "tail_task_seconds": 30
+  },
+  "search": {
+    "settings": "configs/baseline/relay/pilot-1800.json",
+    "function": "configs/baseline/function.json"
+  },
+  "profiles": [
+    "freehand"
+  ],
+  "seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "cases": {
+    "ex259": "data/baseline/ex259",
+    "ex264": "data/baseline/ex264",
+    "ex269": "data/baseline/ex269",
+    "ex274": "data/baseline/ex274",
+    "ex279": "data/baseline/ex279",
+    "ex284": "data/baseline/ex284",
+    "ex289": "data/baseline/ex289",
+    "ex294": "data/baseline/ex294",
+    "ex299": "data/baseline/ex299",
+    "mul10x6": "data/templates/mul10x6",
+    "smul6x8": "data/templates/smul6x8",
+    "div9by5": "data/templates/div9by5",
+    "sqrt14": "data/templates/sqrt14",
+    "square13": "data/templates/square13",
+    "mix12": "data/templates/mix12"
+  }
+}
