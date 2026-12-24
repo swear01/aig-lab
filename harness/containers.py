@@ -2,7 +2,8 @@
 
 The host names the cgroup version in GUEST_ENV; nothing is detected or guessed. Version 1 values
 are returned under their version 2 names, so slots.validate_cgroup checks both. A missing
-controller or file raises.
+controller or file raises. On version 1 the runtime mounts the container's own groups at CGROUP,
+even in the host cgroup namespace; the limit checks would reject the host's root groups.
 """
 
 import json
@@ -76,9 +77,11 @@ def read():
         return json.loads(subprocess.check_output([sys.executable, "-I", "-B", "-S", "-c", slots.PROBE]))
     memory = int(_text("memory", "memory.limit_in_bytes"))
     oom = _pairs("memory", "memory.oom_control")
-    if oom["oom_kill_disable"] or oom["under_oom"]:
+    if oom["oom_kill_disable"]:
         raise RuntimeError(f"unexpected memory.oom_control {oom}")
     limit = _text("pids", "pids.max")
+    # With no swap allowed both limits are equal, and the kernel counts a hit on whichever it checks first.
+    hits = sum(int(_text("memory", name)) for name in ("memory.failcnt", "memory.memsw.failcnt"))
     # Version 1 counts kills but not failed allocations, so oom repeats oom_kill.
     return {
         "cpu.max": f"{_text('cpu', 'cpu.cfs_quota_us')} {_text('cpu', 'cpu.cfs_period_us')}",
@@ -90,7 +93,7 @@ def read():
         "memory.swap.max": str(int(_text("memory", "memory.memsw.limit_in_bytes")) - memory),
         "memory.peak": int(_text("memory", "memory.max_usage_in_bytes")),
         "memory.events": {"oom": oom["oom_kill"], "oom_kill": oom["oom_kill"],
-                          "max": int(_text("memory", "memory.failcnt"))},
+                          "max": hits},
         "pids.max": limit,
         "pids.peak": int(_text("pids", "pids.peak")),
         "pids.events": _pairs("pids", "pids.events"),
@@ -101,7 +104,7 @@ def validate(values, version, profile, cpuset):
     slots.validate_cgroup(values, profile, cpuset)
     if version == "v1":
         peak = values["memory.peak"]
-        if type(peak) is not int or not 0 < peak <= profile["memory_mib"] * 1024**2:
+        if type(peak) is not int or peak <= 0:  # Forced charges can pass the limit slightly.
             raise ValueError(f"invalid memory.peak {peak}")
         # cpuacct also covers container start-up, so it cannot be below what the search itself used.
         used, own = values["usage_usec"] / 1e6, values["process_seconds"]

@@ -122,7 +122,7 @@ def check_topology(profile, cpusets, cpu_layout=None):
 
 
 def check_whole_cores(profile, cpusets):
-    """On hosts with SMT, no core may be shared between slots or with other work."""
+    """Each slot must own every SMT thread of its cores. validate_slots checks overlaps."""
     for cpuset in cpusets:
         cores = _cores(cpuset, math.ceil(profile["cpus"]))
         for cpu in sorted(cores):

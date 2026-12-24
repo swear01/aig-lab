@@ -18,6 +18,7 @@ FILES = {
     "cpuset/cpuset.effective_cpus": CPUSET, "cpuacct/cpuacct.usage": "61500000999",
     "memory/memory.limit_in_bytes": str(MEMORY), "memory/memory.memsw.limit_in_bytes": str(MEMORY),
     "memory/memory.max_usage_in_bytes": "104857600", "memory/memory.failcnt": "0",
+    "memory/memory.memsw.failcnt": "0",
     "memory/memory.oom_control": "oom_kill_disable 0\nunder_oom 0\noom_kill 0",
     "pids/pids.max": str(PROFILE["pids"]), "pids/pids.peak": "17", "pids/pids.events": "max 0",
 }
@@ -78,8 +79,10 @@ class CgroupV1Test(unittest.TestCase):
                 self.write(name, FILES[name])
 
     def test_memory_events(self):
-        self.write("memory/memory.failcnt", "7")
-        self.write("memory/memory.oom_control", "oom_kill_disable 0\nunder_oom 0\noom_kill 2")
+        self.write("memory/memory.failcnt", "3")
+        self.write("memory/memory.memsw.failcnt", "4")
+        self.write("memory/memory.max_usage_in_bytes", str(MEMORY + 4096))
+        self.write("memory/memory.oom_control", "oom_kill_disable 0\nunder_oom 1\noom_kill 2")
         self.assertEqual(self.check()["memory.events"], {"oom": 2, "oom_kill": 2, "max": 7})
         self.write("memory/memory.oom_control", "oom_kill_disable 1\nunder_oom 0\noom_kill 0")
         with self.assertRaises(RuntimeError):
