@@ -1,7 +1,7 @@
-#!/bin/sh
+#!/bin/bash
 # Make a small CPU-only copy of the tool image: image.sh SOURCE TAG. No file is added; GPU tools, the project's own
 # notes and the unused Python tree are left out.
-set -eu
+set -euo pipefail
 name=slim-$$
 docker create --name "$name" "$1" true >/dev/null
 trap 'docker rm "$name" >/dev/null' EXIT

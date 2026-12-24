@@ -218,6 +218,22 @@ class RunTests(Folder):
         (self.out / "batch.json").write_text(json.dumps(dict(config=CFG | dict(seeds=[101], cases=dict(mix12="x")))))
         self.assertEqual(front_score.load(self.out), dict(mix12={101: [(3, 7)]}))
         self.assertIsNone(self.fleet.reason)
+        record = self.out / "mix12/freehand-101/run.json"
+        record.write_text(json.dumps(json.loads(record.read_text()) | dict(front=[])))
+        self.assertEqual(front_score.load(self.out), dict(mix12={101: []}))  # Counts as a complete run.
+
+    def test_a_wrong_stored_circuit_stops_the_batch(self):
+        task, spec = self.fleet.pick(0)
+
+        def play(fleet, task, spec):
+            spec["attempt"].mkdir(parents=True)
+            fleet.follow(task, spec).close()
+            return dict(task=task, name="mix12", outcome="complete", error=None, closed="finished")
+        with unittest.mock.patch.object(agents.Fleet, "solve", play), \
+                unittest.mock.patch.object(self.fleet, "front", side_effect=RuntimeError("a stored circuit is wrong")), \
+                self.assertRaises(RuntimeError):
+            self.fleet.solve(task, spec)
+        self.assertIn("a stored circuit is wrong", self.fleet.reason)
 
     def test_paid_access_stops_everything(self):
         for name, stops in (("PATH", False), ("ANTHROPIC_MODEL", False), ("ANTHROPIC_API_KEY", True), ("ANTHROPIC_BASE_URL", True),

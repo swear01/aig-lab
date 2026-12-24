@@ -238,12 +238,14 @@ class Freehand(agents.Fleet):
 
     def solve(self, task, spec):
         try:
-            row = super().solve(task, spec)
+            return self.record(task, spec, super().solve(task, spec))
         except Exception as error:
             self.halt(f"infrastructure failure of {task}: {error!r}")
             raise
         finally:
             shutil.rmtree(self.out / "homes" / task, ignore_errors=True)
+
+    def record(self, task, spec, row):
         if row["outcome"] == "not opened":
             return row
         run = self.followed[task]
