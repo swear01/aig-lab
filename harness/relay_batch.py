@@ -17,7 +17,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import containers, slots
+from harness import containers, relay_shallow, slots
 
 
 def import_front(source, starts, truth, case):
@@ -63,20 +63,19 @@ def prepare(cfg, out, source):
         yield name, spec
 
 
-def build_native(out, image, resources, cpuset, flags, container):
+def build_native(out, image, resources, cpuset, flags, container, source="relay_native.cpp",
+                 headers=("relay_aiger.h",), binary="relay_native.so"):
     """Build only inside the pinned solver image; retain the exact input and ELF."""
-    source = out / "relay_native.cpp"
-    source.write_bytes((ROOT / "harness/relay_native.cpp").read_bytes())
-    header = out / "relay_aiger.h"
-    header.write_bytes((ROOT / "harness/relay_aiger.h").read_bytes())
-    command = ["g++", *flags, "/build/relay_native.cpp", "-o", "/build/relay_native.so"]
+    for name in (source, *headers):
+        (out / name).write_bytes((ROOT / "harness" / name).read_bytes())
+    command = ["g++", *flags, f"/build/{source}", "-o", f"/build/{binary}"]
     with slots.reserve(resources, cpuset):
         subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
                         "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
                         "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
-    return dict(command=command, header_sha256=hashlib.sha256(header.read_bytes()).hexdigest(),
-                source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-                binary_sha256=hashlib.sha256((out / "relay_native.so").read_bytes()).hexdigest())
+    digest = {name: hashlib.sha256((out / name).read_bytes()).hexdigest() for name in (source, *headers, binary)}
+    return dict(command=command, **{f"{key}_sha256": digest[name] for key, name in
+                                    (("source", source), ("binary", binary), *(("header", h) for h in headers))})
 
 
 def job(cfg, out, image, resources, cpuset, item, container, version, gate):
@@ -89,11 +88,14 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate):
            "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
     if "native_flags" in cfg:
         cmd.extend(["-v", f"{out}/relay_native.so:/relay_native.so:ro"])
+    if "shallow" in cfg:
+        cmd.extend(["-v", f"{out}/relay_shallow:{relay_shallow.ENGINE}:ro"])
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{ROOT}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",
                 "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
-                "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m", "harness.relay_guest",
+                "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m",
+                "harness.relay_shallow" if "shallow" in cfg else "harness.relay_guest",
                 "/config.json", mode, str(seed), str(case["depth"])])
     gate.wait()
     start = time.monotonic()
@@ -176,6 +178,11 @@ def main():
             parser.error("native_flags must be compiler flags")
     if "abc_session_flows" in cfg and (type(cfg["abc_session_flows"]) is not int or cfg["abc_session_flows"] <= 0):
         parser.error("positive ABC session length required")
+    if "shallow" in cfg:
+        try:
+            relay_shallow.check(cfg)
+        except (KeyError, TypeError, ValueError) as error:
+            parser.error(f"invalid shallow settings: {error}")
     if not 0 <= args.start_gap < float("inf"):
         parser.error("expected a finite nonnegative start gap")
     slots.validate_slots(resources, args.cpusets)
@@ -189,7 +196,12 @@ def main():
     if "native_flags" in cfg:
         gate.wait()
         build = build_native(out, image, resources, args.cpusets[0], cfg["native_flags"], args.container)
-    dump(out / "batch.json", dict(config=cfg, native=build, image=image, resources=resources, cpusets=args.cpusets,
+    engine = None
+    if "shallow" in cfg:
+        gate.wait()
+        engine = build_native(out, image, resources, args.cpusets[0], cfg["shallow"]["flags"], args.container,
+                              source="relay_shallow.cpp", headers=(), binary="relay_shallow")
+    dump(out / "batch.json", dict(config=cfg, native=build, shallow=engine, image=image, resources=resources, cpusets=args.cpusets,
                                   container=args.container, cgroup=args.cgroup,
                                   whole_cores=args.whole_cores, start_gap=args.start_gap,
                                   commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
