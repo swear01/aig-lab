@@ -1,5 +1,7 @@
 """Run many Claude agents on a subscription against a broker, to test the infrastructure under real model load.
 
+The number of agents follows the load: it grows while the host keeps up and shrinks when heavy work piles up or the
+provider throttles. Running agents are never stopped for this; only the opening of tasks changes.
 Results never count as research data. Opening stops at the first usage limit, and paid overage ends the run at once.
 """
 
@@ -17,8 +19,9 @@ import time
 from .client import Client, Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
-FIELDS = {"purpose", "client", "model", "effort", "auto_compact_tokens", "system_prompt", "image", "agents",
+FIELDS = {"purpose", "client", "model", "effort", "auto_compact_tokens", "system_prompt", "image", "scale",
           "stagger_seconds", "task_seconds", "tool_calls", "hold_seconds", "max_retries", "tools", "tasks"}
+SCALE = {"start": int, "max": int, "every_seconds": int, "grow": float, "cpu_busy": float, "throttle_seconds": int}
 TEXTS = {"shell": str, "wait": str, "wrap_up": str, "closed": str, "grace_calls": int}
 
 
@@ -28,6 +31,10 @@ def load(path):
         raise ValueError(f"agent configuration needs exactly {sorted(FIELDS)}")
     if not _typed(cfg["tools"], TEXTS):
         raise ValueError(f"tools needs exactly {sorted(TEXTS)}")
+    scale = cfg["scale"]
+    if not _typed(scale, SCALE) or not 0 < scale["start"] <= scale["max"] or scale["every_seconds"] < 1 \
+            or scale["grow"] <= 0 or scale["throttle_seconds"] < 0:
+        raise ValueError(f"scale needs exactly {sorted(SCALE)}, positive and with start at most max")
     if not isinstance(cfg["tasks"], list) or not cfg["tasks"] or \
             not all(_typed(task, dict(name=str, prompt=str, answer=str)) for task in cfg["tasks"]):
         raise ValueError("tasks must be a list of objects with name, prompt and answer as strings")
@@ -39,6 +46,22 @@ def load(path):
 def _typed(value, fields):
     return isinstance(value, dict) and value.keys() == fields.keys() and \
         all(type(value[name]) is kind for name, kind in fields.items())
+
+
+def resize(target, scale, load):
+    """The number of agents for the next period.
+
+    load: agents (most seen running), waiting (mean heavy jobs queued per heavy slot), cpu (busy share), room (whether the
+    broker kept admitting work and had RAM left), throttled (the provider limited requests recently).
+    """
+    step = max(1, round(target * scale["grow"]))
+    if load["throttled"]:
+        return target
+    if load["waiting"] > 2:
+        return max(min(scale["start"], target), round(target / (1 + scale["grow"])))
+    if load["waiting"] > 1 or load["cpu"] >= scale["cpu_busy"] or not load["room"] or load["agents"] < target:
+        return target  # More agents would only queue, or the present number has not been tried yet.
+    return min(scale["max"], target + step)
 
 
 def command(cfg, socket, task):
@@ -79,7 +102,7 @@ class Run:
         elif kind == "system" and obj.get("subtype") == "api_retry":
             self.retries += 1
             if obj.get("error_status") == 429 or re.search("rate.?limit", str(obj.get("error")), re.I):
-                self.fleet.halt("provider rate limit")
+                self.fleet.throttle()  # An exhausted subscription is reported by its own event.
         elif kind == "system" and obj.get("subtype") == "compact_boundary":
             self.compactions += 1
         elif kind == "rate_limit_event":
@@ -100,6 +123,8 @@ class Run:
             self.text, self.usage = obj.get("result") or "", obj.get("usage") or {}
             if obj.get("is_error"):
                 self.error = f"{obj.get('subtype')}: {self.text[:200]}"
+                if re.search(r"429|(rate|usage|session|weekly).?limit", self.text, re.I):
+                    self.fleet.halt("provider limit ended an agent")  # Retries were not enough.
 
 
 class Fleet:
@@ -107,7 +132,9 @@ class Fleet:
         self.cfg, self.socket, self.out, self.prefix, self.total = cfg, socket, out, prefix, total
         self.client = Client(socket, patience=60)
         self.lock, self.stop = threading.RLock(), threading.Event()
-        self.next, self.reason, self.limits, self.procs, self.rows = 0, None, {}, set(), []
+        self.reason, self.limits, self.procs, self.rows = None, {}, set(), []
+        self.target, self.throttles = cfg["scale"]["start"], 0
+        self.throttled = self.halved = float("-inf")
 
     def halt(self, reason, kill=False):
         """Open no new task. Running ones finish, unless they could cost money."""
@@ -118,23 +145,24 @@ class Fleet:
                 for proc in self.procs:
                     proc.kill()
 
-    def worker(self, number):
-        self.stop.wait(number * self.cfg["stagger_seconds"])
-        while not self.stop.is_set():
-            with self.lock:
-                index = self.next
-                if index >= self.total or self.stop.is_set():
-                    return
-                self.next += 1
-            task, spec = f"{self.prefix}-{index}", self.cfg["tasks"][index % len(self.cfg["tasks"])]
-            try:
-                row = self.solve(task, spec)
-            except Exception as error:  # Keep the row; losing it would hide a failure from the summary.
-                row = dict(task=task, name=spec["name"], outcome="infrastructure", error=f"runner: {error!r}")
-            with self.lock:
-                self.rows.append(row)
-                with open(self.out / "runs.jsonl", "a") as file:
-                    file.write(json.dumps(row) + "\n")
+    def throttle(self):
+        """Halve the target once per burst; all agents hit the same limit at about the same time."""
+        with self.lock:
+            now = time.monotonic()
+            if now - self.halved >= self.cfg["scale"]["every_seconds"]:
+                self.target, self.throttles, self.halved = max(1, self.target // 2), self.throttles + 1, now
+            self.throttled = now
+
+    def worker(self, index):
+        task, spec = f"{self.prefix}-{index}", self.cfg["tasks"][index % len(self.cfg["tasks"])]
+        try:
+            row = self.solve(task, spec)
+        except Exception as error:  # Keep the row; losing it would hide a failure from the summary.
+            row = dict(task=task, name=spec["name"], outcome="infrastructure", error=f"runner: {error!r}")
+        with self.lock:
+            self.rows.append(row)
+            with open(self.out / "runs.jsonl", "a") as file:
+                file.write(json.dumps(row) + "\n")
 
     def solve(self, task, spec):
         end = time.monotonic() + self.cfg["task_seconds"]
@@ -198,22 +226,55 @@ class Fleet:
 
     def run(self):
         start = time.monotonic()
-        threads = [threading.Thread(target=self.worker, args=(n,)) for n in range(self.cfg["agents"])]
-        for thread in threads:
-            thread.start()
-        peak = dict(tasks=0, clients_mib=0)
-        while any(thread.is_alive() for thread in threads):
+        opener = threading.Thread(target=self.open)
+        opener.start()
+        peak, seen, period = dict(tasks=0, clients_mib=0), [], start
+        while opener.is_alive():
             try:
                 status = self.client.call("GET", "/status")
+                seen.append(status)
             except (OSError, Rejected) as error:
                 status = dict(error=str(error))
-            status |= dict(time=time.time(), clients_mib=self.client_memory())
+            if time.monotonic() - period >= self.cfg["scale"]["every_seconds"]:
+                self.adapt(seen)
+                seen, period = seen[-1:], time.monotonic()
+            status = status | dict(time=time.time(), clients_mib=self.client_memory(), target=self.target)
             peak["tasks"] = max(peak["tasks"], status.get("tasks", 0))
             peak["clients_mib"] = max(peak["clients_mib"], status["clients_mib"])
             with open(self.out / "status.jsonl", "a") as file:
                 file.write(json.dumps(status) + "\n")
             time.sleep(2)
         return self.summary(time.monotonic() - start, peak)
+
+    def open(self):
+        """Start one agent at a time while fewer than the target are running."""
+        threads, index = [], 0
+        while index < self.total and not self.stop.is_set():
+            threads = [thread for thread in threads if thread.is_alive()]
+            if len(threads) >= self.target:
+                self.stop.wait(0.1)
+                continue
+            threads.append(threading.Thread(target=self.worker, args=(index,)))
+            threads[-1].start()
+            index += 1
+            self.stop.wait(self.cfg["stagger_seconds"])
+        for thread in threads:
+            thread.join()
+
+    def adapt(self, seen):
+        """Set the target from the broker's reports of the last period."""
+        if len(seen) < 2:
+            return  # The broker did not answer, so nothing is known about the load.
+        first, last = seen[0]["cpu"], seen[-1]["cpu"]
+        load = dict(agents=max(status["tasks"] for status in seen),
+                    waiting=sum(s["leases"].get("wait_heavy", 0) / s["heavy_slots"] for s in seen) / len(seen),
+                    cpu=(last["busy"] - first["busy"]) / max(1, last["total"] - first["total"]),
+                    room=all(status["admitting"] and status["free_mib"] > 0 for status in seen))
+        with self.lock:
+            load["throttled"] = time.monotonic() - self.throttled < self.cfg["scale"]["throttle_seconds"]
+            target, self.target = self.target, resize(self.target, self.cfg["scale"], load)
+        with open(self.out / "scale.jsonl", "a") as file:
+            file.write(json.dumps(load | dict(time=time.time(), before=target, after=self.target)) + "\n")
 
     def client_memory(self):
         """Proportional RAM of the model clients, without their children."""
@@ -239,6 +300,7 @@ class Fleet:
         jobs = [row["broker"] for row in done]
         return dict(wall_seconds=wall, tasks=len(self.rows), tasks_per_hour=3600 * len(done) / wall,
                     outcomes={name: outcomes.count(name) for name in sorted(set(outcomes))}, halted=self.reason,
+                    target=self.target, throttles=self.throttles,
                     peak_tasks=peak["tasks"], peak_clients_mib=peak["clients_mib"], tokens=tokens, limits=self.limits,
                     max_context=max((row["context_peak"] for row in done), default=0),
                     retries=sum(row["retries"] for row in done),
@@ -254,13 +316,14 @@ def main():
     parser.add_argument("--socket", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--prefix", required=True, help="unique per run; becomes part of each task id")
-    parser.add_argument("--agents", type=int, help="override the configured concurrency")
+    parser.add_argument("--agents", type=int, help="fixed number of agents instead of the configured scaling")
     parser.add_argument("--total", required=True, type=int, help="number of tasks to open")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.prefix) or len(f"{args.prefix}-{args.total}") > 64:
         parser.error("--prefix must be short and use only letters, digits, dots, dashes and underscores")
     cfg = load(args.config)
-    cfg["agents"] = args.agents or cfg["agents"]
+    if args.agents:
+        cfg["scale"] |= dict(start=args.agents, max=args.agents)
     os.umask(0o077)
     args.out.mkdir(parents=True)
     (args.out / "config.json").write_text(json.dumps(cfg, indent=1) + "\n")

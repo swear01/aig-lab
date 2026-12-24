@@ -158,9 +158,13 @@ LLM 走訂閱。名目 API 價只作紀錄，不觸發任何動作。
 
 ## 9. 併發伸縮（M2）
 
-- 從 8 個 agent 起步，每 2 分鐘加 2 個，起始上限 40。每次開題間隔 5 秒。
-- 需同時符合：CPU 使用率低於 85%、重佇列長度不超過名額數、RAM 帳本有空間、5 分鐘內沒有模型限流。
-- 遇到限流時目標併發減半。只停止開題，不終止現有 agent。
+已在小模型壓測的 runner（`agentq/agents.py`）實作。數值取自設定檔的 `scale`，`--agents` 改為固定數量。
+
+- 從 `start` 個 agent 起步，每 `every_seconds` 檢查一次，依 `grow` 的比例增加，不超過 `max`。
+- 加人需同時符合：現有名額已用滿、CPU 使用率低於 `cpu_busy`、每個重名額平均不超過 1 個工作在排隊、RAM 帳本有空間、`throttle_seconds` 內沒有模型限流。
+- 每個重名額平均超過 2 個工作在排隊時，依同樣比例減少，不低於 `start`。
+- 遇到限流時目標併發減半，同一波只減一次。訂閱額度用盡，或重試後仍因限流失敗時，不再開題。
+- 減少只影響開題，不終止現有 agent。每次判斷的依據寫入 `scale.jsonl`。
 - 助手計入 LLM 併發，並共用母題錢包。
 
 ## 10. 復原與清理
@@ -189,7 +193,7 @@ HTTP over Unix socket，檔案權限 0600。能連上 socket 就能控制 Broker
 | `POST /jobs/{id}/cancel` | 取消 |
 | `POST /tasks/{id}/usage` `{active}` | 回報模型請求開始或結束。tokens 屬 M2 |
 | `POST /tasks/{id}/finish` | 結算並移除容器 |
-| `GET /status` | 車道、RAM 與是否放行 |
+| `GET /status` | 車道、重名額數、RAM、CPU 累積時間與是否放行 |
 
 `progress` 屬 M2。
 
@@ -240,7 +244,7 @@ python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-s
 
 1. **M1 執行核心**（已實作）：輕重車道、RAM 帳本、時鐘、復原、Docker／cgroup v2 adapter，以及合成負載工具。
 2. **M1b 專用主機**：podman／cgroup v1 adapter，補完第 13 節的大規模測試。
-3. **M2 彈性控制**：分級加碼、額度、快取期限、併發伸縮，使用假的 token 事件。
+3. **M2 彈性控制**：分級加碼、額度、快取期限，使用假的 token 事件。併發伸縮已實作。
    基礎設施壓測可先用小模型執行，見下節。
 4. **M3 真模型小測**：需使用者另行授權。先確認兩種 client 能承受長時間工具等待，再比較 CPU 額度與成績。
 
@@ -248,11 +252,11 @@ python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-s
 
 ### 小模型壓測
 
-[`agentq/agents.py`](../agentq/agents.py) 以個人訂閱執行多個 Haiku agent，解公開小題，只用來測基礎設施，結果不算研究資料。[設定](../configs/agentq/haiku.json)採極簡 system prompt，context 到 100K tokens 時壓縮。遇到限流或額度用盡就不再開題，偵測到付費超額或非訂閱計費時立即停止全部 client。
+[`agentq/agents.py`](../agentq/agents.py) 以個人訂閱執行多個 Haiku agent，解公開小題，只用來測基礎設施，結果不算研究資料。[設定](../configs/agentq/haiku.json)採極簡 system prompt，context 到 100K tokens 時壓縮。併發數依第 9 節伸縮。額度用盡就不再開題，偵測到付費超額或非訂閱計費時立即停止全部 client。
 
 ```bash
 python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/sock" \
-  --out "$STATE/run1" --prefix run1 --agents 20 --total 40
+  --out "$STATE/run1" --prefix run1 --total 40
 ```
 
 2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、72 題：途中強制終止 Broker 四次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。

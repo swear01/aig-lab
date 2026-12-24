@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import config, policy
-from .docker import BackendError, Gone, host
+from .docker import BackendError, Gone, cpu_time, host
 
 OPEN = ("creating", "open")
 LIVE = ("queued", "starting", "running")
@@ -169,6 +169,7 @@ class Broker:
         for lease in leases:
             count[lease.state] = count.get(lease.state, 0) + 1
         return dict(instance=self.instance, tasks=len(leases), leases=count, jobs=jobs, host=self.memory,
+                    cpu=cpu_time(self.cfg["container"]["cpuset"]), heavy_slots=self.cfg["lanes"]["heavy_slots"],
                     free_mib=policy.room(leases, self.capacity), admitting=not self._pressed())
 
     # Scheduling

@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 
@@ -13,6 +14,7 @@ from agentq.client import Client, Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = agents.load(ROOT / "configs/agentq/haiku.json")
+STATUS = dict(tasks=2, leases={}, heavy_slots=2, admitting=True, free_mib=100, cpu=dict(busy=100, total=1000))
 
 
 class Broker:
@@ -79,9 +81,59 @@ class FleetTests(unittest.TestCase):
 
     def test_unrelated_retries_do_not_stop_the_run(self):
         self.run_.event(dict(type="system", subtype="api_retry", error="failed to generate"))
+        self.assertEqual((self.fleet.target, self.fleet.throttles), (4, 0))
+        self.run_.event(dict(type="result", is_error=True, result="API Error: overloaded"))
         self.assertFalse(self.fleet.stop.is_set())
-        self.run_.event(dict(type="system", subtype="api_retry", error="rate_limit"))
+
+    def test_throttling_halves_once_per_burst_and_blocks_growth(self):
+        now = 100.0
+        with unittest.mock.patch("time.monotonic", lambda: now):
+            for now, target in ((100.0, 2), (101.0, 2), (120.0, 2), (131.0, 1), (170.0, 1)):
+                self.run_.event(dict(type="system", subtype="api_retry", error="rate_limit"))
+                self.assertEqual(self.fleet.target, target)
+            for now, target in ((469.0, 1), (471.0, 2)):
+                self.fleet.adapt([STATUS, STATUS])
+                self.assertEqual(self.fleet.target, target)
+        self.assertFalse(self.fleet.stop.is_set())
+        self.run_.event(dict(type="result", is_error=True, result="API Error: 429 rate_limit_error"))
         self.assertTrue(self.fleet.stop.is_set())
+
+    def test_target_follows_the_load(self):
+        scale = dict(CFG["scale"], start=8, max=40, grow=0.5, cpu_busy=0.95)
+        calm = dict(agents=20, waiting=0, cpu=0.5, room=True, throttled=False)
+        for change, target in ((dict(), 30), (dict(waiting=1.5), 20), (dict(waiting=3), 13), (dict(cpu=0.97), 20),
+                               (dict(room=False), 20), (dict(agents=15), 20), (dict(throttled=True, waiting=3), 20)):
+            with self.subTest(change):
+                self.assertEqual(agents.resize(20, scale, calm | change), target)
+        self.assertEqual(agents.resize(30, scale, calm | dict(agents=30)), 40)
+        self.assertEqual(agents.resize(9, scale, calm | dict(waiting=3)), 8)
+        self.assertEqual(agents.resize(2, scale, calm | dict(waiting=3)), 2)
+
+    def test_load_is_measured_over_the_period(self):
+        later = STATUS | dict(tasks=4, leases=dict(wait_heavy=6), cpu=dict(busy=130, total=1100))
+        self.fleet.adapt([STATUS])
+        self.assertEqual(self.fleet.target, 4)
+        self.fleet.adapt([STATUS, later])
+        row = json.loads((self.fleet.out / "scale.jsonl").read_text())
+        self.assertEqual((row["agents"], row["waiting"], row["cpu"], row["before"], row["after"]), (4, 1.5, 0.3, 4, 4))
+
+    def test_never_more_agents_than_the_target(self):
+        self.fleet.cfg = CFG | dict(stagger_seconds=0)
+        self.fleet.total, self.fleet.target = 12, 3
+        lock, now, most, done = threading.Lock(), [0], [0], []
+
+        def solve(task, spec):
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            time.sleep(0.02)
+            with lock:
+                now[0] -= 1
+                done.append(task)
+            return dict(task=task, outcome="correct")
+        self.fleet.solve = solve
+        self.fleet.open()
+        self.assertEqual((most[0], len(set(done))), (3, 12))
 
     def test_no_client_starts_after_a_stop(self):
         self.fleet.client = Broker()
@@ -105,7 +157,8 @@ class FleetTests(unittest.TestCase):
     def test_incomplete_configuration_is_refused(self):
         path = self.fleet.out / "bad.json"
         for change in (dict(model="Claude-FABLE-9"), dict(tasks=[]), dict(tasks=[dict(name="a", answer="1")]),
-                       dict(tools={**CFG["tools"], "grace_calls": "2"})):
+                       dict(tools={**CFG["tools"], "grace_calls": "2"}), dict(scale={**CFG["scale"], "start": 99}),
+                       dict(scale={**CFG["scale"], "start": 0})):
             path.write_text(json.dumps(CFG | change))
             with self.subTest(change), self.assertRaises(ValueError):
                 agents.load(path)
@@ -169,6 +222,7 @@ class FleetTests(unittest.TestCase):
         json.loads(line[line.index("--mcp-config") + 1])
 
     def test_shipped_configurations_load(self):
+        agents.load(ROOT / "configs/agentq/haiku-large.json")
         for name in ("smoke", "pilot", "dedicated"):
             config.load(ROOT / f"configs/agentq/{name}.json")
 
