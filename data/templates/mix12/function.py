@@ -4,5 +4,5 @@ def f(x: int) -> int:
     for step in range(9):
         turned = state >> 1 | (state & 1) << 11
         other = state >> 5 | (state & 31) << 7
-        state = state ^ (turned & other) ^ (x >> step % 3 & 0x249)
+        state = state ^ (turned & other) ^ (x >> (step % 3) & 0x249)
     return state

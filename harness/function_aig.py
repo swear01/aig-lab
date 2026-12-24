@@ -17,6 +17,7 @@ Loop bounds must not depend on the input. Anything else raises Unsupported.
 
 import argparse
 import ast
+from collections import deque
 import hashlib
 import importlib.util
 import itertools
@@ -143,7 +144,7 @@ class Builder(aigwords.Builder):
         def tree(terms):
             if len(terms) == 1:
                 return 2 * terms[0]
-            half = (len(terms) - 1) // block * block or 1 << (len(terms) - 1).bit_length() - 1
+            half = (len(terms) - 1) // block * block or 1 << ((len(terms) - 1).bit_length() - 1)
             return self.xor(tree(terms[:half]), tree(terms[half:]))
         return tree(sorted(rest)) ^ flip if rest else flip
 
@@ -283,7 +284,6 @@ class Builder(aigwords.Builder):
         if select == 0 or then == other:
             return other
         p, q = self._xors.get(select >> 1, (0, 0))  # a majority when select is p ^ q
-        q ^= select & 1
         for low, high, y in ((other, then, q), (then, other, q ^ 1)) if p else ():
             if low >> 1 in (p >> 1, y >> 1):
                 flip = low ^ (p if low >> 1 == p >> 1 else y)
@@ -864,13 +864,17 @@ def styles(config):
     """Every combination of the listed choices, in a fixed order."""
     if set(config) != set(STYLES):
         raise ValueError(f"config needs exactly these lists: {', '.join(STYLES)}")
+    for name, choices in config.items():  # a choice that no graph uses is never built
+        if any(choice not in STYLES[name] for choice in choices):
+            raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
     return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
 
 
 def spread(items):
     """The first item, the last one, the middle and so on, so that any few are far apart."""
-    order, gaps = [0, len(items) - 1], [(0, len(items) - 1)]
-    for low, high in gaps:
+    order, gaps = [0, len(items) - 1], deque([(0, len(items) - 1)])
+    while gaps:
+        low, high = gaps.popleft()
         if high - low > 1:
             order.append((low + high) // 2)
             gaps += [(low, order[-1]), (order[-1], high)]

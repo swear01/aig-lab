@@ -109,10 +109,10 @@ class FunctionAigTest(unittest.TestCase):
     def test_timed_adder_is_shallow_and_trades_depth_for_gates(self):
         for source, fields, outputs in (("def f(a, b): return a * b", [7, 7], 14),
                                         ("def f(a, b): return a + b", [8, 8], 9)):
-            build = lambda adder: self.graph(source, fields, outputs, adder=adder, multiplier="dadda")
-            fast, slow = build("timed0"), build("timed6")
-            for adder in ("brent_kung", "sklansky", "kogge_stone"):
-                self.assertLessEqual(fast.depth, build(adder).depth)
+            graphs = {adder: self.graph(source, fields, outputs, adder=adder, multiplier="dadda")
+                      for adder in fa.STYLES["adder"]}
+            fast, slow = graphs["timed0"], graphs["timed6"]
+            self.assertEqual(fast.depth, min(graph.depth for graph in graphs.values()))
             self.assertLess(slow.ands, fast.ands)
             self.assertLessEqual(slow.depth, fast.depth + 6)
 
@@ -149,6 +149,10 @@ class FunctionAigTest(unittest.TestCase):
             fa.compile_case(self.write(directory, [3, 3], 4, source), rows([3, 3], 4, source), every,
                             Path(directory) / "out")
             self.assertEqual(build.call_count, len(fa.STYLES["adder"]))
+
+    def test_unknown_choice_is_refused_even_when_unused(self):
+        with self.assertRaisesRegex(ValueError, "chain"):
+            fa.styles(CONFIG | {"chain": ["written", "blocks8"]})
 
     def test_first_starts_are_spread_over_the_front(self):
         self.assertEqual(fa.spread(list(range(9))), [0, 8, 4, 2, 6, 1, 3, 5, 7])
