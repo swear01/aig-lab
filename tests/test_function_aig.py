@@ -74,12 +74,16 @@ class FunctionAigTest(unittest.TestCase):
         return case
 
     def test_every_template_matches_python(self):
-        every = {name: list(choices) for name, choices in fa.STYLES.items()}
+        # Every pair of a choice and an adder, since the adder is part of most templates.
         for name, (fields, outputs, source) in FUNCTIONS.items():
-            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
-                case = self.write(directory, fields, outputs, source)
-                records = fa.compile_case(case, rows(fields, outputs, source), every, Path(directory) / "out")
-                self.assertTrue(records[0]["pareto"])
+            truth = rows(fields, outputs, source)
+            for knob, choices in fa.STYLES.items():
+                some = {key: [value] for key, value in BASE.items()}
+                some |= {"adder": list(fa.STYLES["adder"]), knob: list(choices)}
+                with self.subTest(name, knob=knob), tempfile.TemporaryDirectory() as directory:
+                    case = self.write(directory, fields, outputs, source)
+                    records = fa.compile_case(case, truth, some, Path(directory) / "out")
+                    self.assertTrue(records[0]["pareto"])
 
     def test_calibration_cases_compile_and_repeat(self):
         for name in CASES:
@@ -98,6 +102,61 @@ class FunctionAigTest(unittest.TestCase):
     def test_square_is_folded(self):
         square = self.ands("def f(a): return a * a", [8], 16)
         self.assertLess(square * 3, self.ands("def f(a, b): return a * b", [8, 8], 16) * 2)
+
+    def graph(self, source, fields, outputs, **style):
+        return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style)
+
+    def test_timed_adder_is_shallow_and_trades_depth_for_gates(self):
+        for source, fields, outputs in (("def f(a, b): return a * b", [7, 7], 14),
+                                        ("def f(a, b): return a + b", [8, 8], 9)):
+            graphs = {adder: self.graph(source, fields, outputs, adder=adder, multiplier="dadda")
+                      for adder in fa.STYLES["adder"]}
+            fast, slow = graphs["timed0"], graphs["timed6"]
+            self.assertEqual(fast.depth, min(graph.depth for graph in graphs.values()))
+            self.assertLess(slow.ands, fast.ands)
+            self.assertLessEqual(slow.depth, fast.depth + 6)
+
+    def test_more_digits_at_once_are_shallower(self):
+        root = "from math import isqrt\ndef f(a): return isqrt(a)"
+        depths = [self.graph(root, [12], 6, root_bits=n, adder="timed0").depth for n in (1, 2, 8)]
+        self.assertEqual(depths, sorted(depths, reverse=True))
+        divide = "def f(a, b): return a // b if b else 255"
+        depths = [self.graph(divide, [8, 4], 8, quotient_bits=n, adder="timed0").depth for n in (1, 2)]
+        self.assertLess(depths[1], depths[0])
+
+    def test_prefix_parity_is_regrouped(self):
+        source = ("def f(x):\n y = p = 0\n for i in range(12):\n  p ^= x >> i & 1\n  y |= p << i\n return y")
+        written, blocks = (self.graph(source, [12], 12, chain=c) for c in ("written", "blocks4"))
+        self.assertEqual((written.ands, written.depth), (33, 22))
+        self.assertLess(blocks.depth, 12)
+        self.assertLess(blocks.ands, 3 * written.ands)
+
+    def test_masked_difference_becomes_two_majorities(self):
+        source = "def f(a, b, c, d):\n flip = (a ^ b) & (a ^ c ^ d)\n return (a ^ flip) | (b ^ flip) << 1"
+        # c ^ d takes 3 gates, the first majority 4, and the second shares two of them.
+        self.assertEqual(self.ands(source, [1, 1, 1, 1], 2), 9)
+
+    def test_consecutive_swaps_become_one(self):
+        source = "def f(a, s, t): return a >> (s ^ t) & 1 | (a >> (s ^ t ^ 1) & 1) << 1"
+        swaps = ("def f(a, s, t):\n b = a >> s & 1 | (a >> (s ^ 1) & 1) << 1\n"
+                 " return b >> t & 1 | (b >> (t ^ 1) & 1) << 1")
+        self.assertEqual(self.ands(swaps, [2, 1, 1], 2), self.ands(source, [2, 1, 1], 2))
+
+    def test_choices_that_do_not_matter_are_built_once(self):
+        every = {name: list(choices) for name, choices in fa.STYLES.items()}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(fa, "build", wraps=fa.build) as build:
+            source = "def f(a, b): return a + b"
+            fa.compile_case(self.write(directory, [3, 3], 4, source), rows([3, 3], 4, source), every,
+                            Path(directory) / "out")
+            self.assertEqual(build.call_count, len(fa.STYLES["adder"]))
+
+    def test_unknown_choice_is_refused_even_when_unused(self):
+        with self.assertRaisesRegex(ValueError, "chain"):
+            fa.styles(CONFIG | {"chain": ["written", "blocks8"]})
+
+    def test_first_starts_are_spread_over_the_front(self):
+        self.assertEqual(fa.spread(list(range(9))), [0, 8, 4, 2, 6, 1, 3, 5, 7])
+        self.assertEqual([fa.spread(list(range(n))) for n in range(3)], [[], [0], [0, 1]])
 
     def test_radix4_rows_save_gates(self):
         for fields in ([8, 8], [10, 6]):
