@@ -18,8 +18,6 @@
     "&get; &if -a -K 4; &mfs; &st; &dc3; &put; compress2rs",
     "orchestrate; dc2",
     "dch; if -K 6 -C 16; mfs2; strash; dch; if -g; strash",
-    "if -g -K 6; strash; if -g -K 6; strash",
-    "&get; &deepsyn -T 20 -S {seed}; &put",
-    "&get; &transduction -T 1 -S 3 -I {seed} -V 0; &put"
+    "if -g -K 6; strash; if -g -K 6; strash"
   ]
 }

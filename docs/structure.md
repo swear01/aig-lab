@@ -147,6 +147,25 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 - 所有改寫都看完整真值表，只需在輸出可觀察的輸入上相符。引擎寫檔前核對全部輸出，主機再用 `bench/verify.py` 驗證。
 - 引擎和原生接力一樣，每批只編譯一次，雜湊記在 `batch.json` 的 `shallow`。`run.json` 的 `stages` 記錄每階段結束時的 CPU 秒與前緣。
 
+### ABC 流程組合
+
+接力搜尋從 `fast.json` 均勻抽流程；`cpu.json` 多出的流程只以 `long_probability` 抽到。清單由 `python3 -m harness.flow_profile` 量出的「每 CPU 秒前緣進步」選出，候選流程在 `configs/baseline/flow-profile.json`，用法見[檔頭](../harness/flow_profile.py)。
+
+- `compress2rs` 不保留深度，`resyn2rs` 才會。先用 `if`、`&dsdb`、`&sopb` 打散，再接 `resyn2rs`，能在同深度逃出局部最佳。
+- 前綴 `permute -S {seed}; strash`、結尾 `unpermute` 會改變節點順序，讓同一流程每次走不同路。中間不能用 `&` 命令，否則輸出順序會錯；真值表驗證會擋下這種圖，但時間已經花掉。
+- `if -x` 會在 ABC 行程留下 DSD 管理員，影響後面的流程，所以後面必須接 `dsd_free`。
+- `if -g -R`、`&sopb -R`、`&sopb -W` 限制深度最佳化的程度，用來補中間深度。
+- 2026-12-24 以共用池比較新舊清單，每次 600 CPU 秒，`front_score` 越低越好：
+
+| 題組 | 舊 | 新 | 配對差（95% 信賴區間） |
+|---|---:|---:|---:|
+| 篩選題，種子 101–105 | 0.079 | 0.038 | −0.041 [−0.047, −0.035] |
+| 篩選題，新種子 201–205 | 0.078 | 0.030 | −0.048 [−0.057, −0.038] |
+| `data/relay` 七題，種子 201–205 | 0.125 | 0.045 | −0.080 [−0.108, −0.053] |
+
+  virtual best 是各列參賽版本的聯集，所以不同列的分數不能互比。篩選題的 ex299 沒有計分。改善主要在中間深度；最小面積端點多半沒變，最小的 AND 數仍靠重合成。
+- 量測後不採用：依近期成效分配流程（同一清單下比均勻抽差 0.014 [0.003, 0.027]）、`&deepsyn`（在接力的單次上限內做不完）、`&transduction`、`&rrr`、`rewire`、`&eslim`。
+
 ### 停滯前緣：雙根共享子運算（選配）
 
 - `configs/baseline/relay/stalled-control.json` 和 `stalled-shared.json` 用同一份已完成的 `--source` 從最後前緣續跑；`transfer-control.json` 和 `transfer-shared.json` 不傳 `--source`，從自訂函數起跑。兩組各自用 `front_score` 建立兩版本聯集並配對。這些設定取自 `screen-native.json` 的前五個種子。另有 `pool-shared.json`，用共用池資源設定從頭跑九題。既有篩選設定不開啟此操作。
