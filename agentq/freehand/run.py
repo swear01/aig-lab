@@ -32,6 +32,7 @@ from .tools import front
 
 ROOT = kit.ROOT
 MODE = "freehand"
+ADDRESS = "user@example.com"  # What a client is told instead of the account's address.
 # Settings that could bill an API key or send requests past the subscription. Only the names are ever looked at.
 PAID = re.compile(r"ANTHROPIC_(?!MODEL$|DEFAULT_|SMALL_)|CLAUDE_CODE_(USE_|SKIP_\w*AUTH|API_|OAUTH_|PROXY_|EXTRA_BODY)|\w*(HTTPS?|ALL)_PROXY$", re.I)
 FIELDS = {"purpose": str, "authorization": dict, "billing": str, "rules": dict, "client": str, "model": str, "effort": str,
@@ -210,17 +211,26 @@ class Freehand(agents.Fleet):
 
     def environment(self, task):
         """Give each client its own copy of the home. The client tells the model the account's address, the working
-        directory, the platform and the date; the first becomes a placeholder and the others can be switched off."""
+        directory, the platform and the date; the first becomes a placeholder and the others can be switched off. Without the last switch
+        the client fetches the account at its start, and then the model sees the real address in some runs."""
         home = self.out / "homes" / task
         home.mkdir(parents=True)
         for path in self.home.iterdir():
             if path.name not in (".claude.json", "cache"):
                 (home / path.name).symlink_to(path.resolve())
         state = json.loads((self.home / ".claude.json").read_text())
-        state["oauthAccount"]["emailAddress"] = "user@example.com"
+        state["oauthAccount"]["emailAddress"] = ADDRESS
         (home / ".claude.json").write_text(json.dumps(state))
         return agents.environment(self.cfg, home) | dict(CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO="1",
-                                                         CLAUDE_CODE_DISABLE_CURRENT_DATE="1")
+                                                         CLAUDE_CODE_DISABLE_CURRENT_DATE="1",
+                                                         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+
+    def hidden(self, task):
+        """Whether the client still has the placeholder at its end. A model that knows the address may not say so."""
+        try:
+            return read(self.out / "homes" / task / ".claude.json")["oauthAccount"]["emailAddress"] == ADDRESS
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
 
     def follow(self, task, spec):
         self.followed[task] = run = Watched(self, task, spec["attempt"])
@@ -251,7 +261,7 @@ class Freehand(agents.Fleet):
             return row
         run = self.followed[task]
         row |= dict(seed=spec["seed"], mode=MODE, attempt=spec["attempt"].name, spent=run.spent(), limits=run.limits,
-                    stopped=run.stop, compute_spent=run.compute, cut=run.cut, audit=run.audit(), lost=run.lost,
+                    address_hidden=self.hidden(task), stopped=run.stop, compute_spent=run.compute, cut=run.cut, audit=run.audit(), lost=run.lost,
                     refusals=run.refusals, client=run.report, final_text=run.text)
         row["front"] = self.front(spec)
         dump(spec["attempt"] / "run.json", row)
