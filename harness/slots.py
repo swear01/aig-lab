@@ -121,6 +121,15 @@ def check_topology(profile, cpusets, cpu_layout=None):
             _check_l2(cpu, cores)
 
 
+def check_whole_cores(profile, cpusets):
+    """On hosts with SMT, no core may be shared between slots or with other work."""
+    for cpuset in cpusets:
+        cores = _cores(cpuset, math.ceil(profile["cpus"]))
+        for cpu in sorted(cores):
+            if not _siblings(cpu) <= cores:
+                raise ValueError(f"slot {cpuset} holds only part of the core of CPU {cpu}")
+
+
 def gpu_status(*, timeout=None):
     """Collect the private NVIDIA snapshots without changing device allocation."""
     queries = []

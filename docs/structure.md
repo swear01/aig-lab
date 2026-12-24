@@ -47,6 +47,24 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 對每個目標，在全部輸入樣式上翻轉訊號並重算扇出。只有影響任一輸出的樣式需要符合原值。要合成 `a & b`，先篩出覆蓋所有必須為 1 的樣式的正反相訊號，再配對檢查兩者不可同時涵蓋任何必須為 0 的樣式。`c & ~(a & b)` 則在 c 為 1 的樣式上反相求解。依新增層數限制因子深度，避免迴圈且不加深原圖。這不是全域窮舉：`targets`、`divisors`、`outer_literals` 限制每步候選數。
 - 前緣可以保留超深的取捨點，但主機逐圖完整驗證，僅深度合格者可計入該上限。`python3 -m harness.relay_summary NEW_DIR --depths 32 48 64` 輸出各深度的每個種子、範圍與中位數。缺任何種子就不報中位數。CPU、搜尋牆鐘和含容器啟停的時間各自加總，不含主機建圖及驗證；並行批次的總歷時不能直接用加總值代替。跨深度列不要重複加計。同種子仍受排程順序影響。
 
+### 在 Podman 或 cgroup v1 主機上跑接力
+
+預設是 Docker 加 cgroup v2。其他主機必須在命令列指明，程式不會自動偵測；選擇會記入 `batch.json`。主機端需要 Python 3.12 以上。
+
+```sh
+python3.12 -m harness.relay_batch --config configs/baseline/relay/host-check.json \
+  --container "podman --root STORE --runroot RUN" --cgroup v1 --whole-cores --start-gap 5 \
+  --image IMAGE --cpusets 4-5,28-29 6-7,30-31 --out NEW_DIR
+```
+
+- `--container` 是容器程式與它的全域參數。cgroup v1 的硬上限需要以 root 執行 Podman。
+- `--cgroup v1` 從各控制器讀 CPU 秒、cpuset、記憶體上限與峰值、記憶體不足事件及 pids，換成 v2 的欄位名稱，再用同一套檢查核對。缺檔案、缺欄位、沒有 swap 計量或上限不符都會報錯。v1 只記錄被終止的程序數，所以 `oom` 與 `oom_kill` 相同。另存搜尋程序自己的 CPU 秒 `process_seconds`；容器讀數不得低於它。
+- `--whole-cores` 要求每個 slot 包含所用實體核的全部執行緒。先看 `/sys/devices/system/cpu/cpu*/topology/thread_siblings_list`，不要把同一核的兩個執行緒分給不同 slot，也盡量不要讓 slot 跨 L3。兩個執行緒共用一核時，每 CPU 秒的工作量較少，不能和無 SMT 的核心直接比較 CPU 秒。
+- `--start-gap` 是兩次容器啟動的最短間隔秒數，供磁碟較慢的主機使用。
+- 用 `docker save` 和 `podman load` 搬映像檔後，ID 可能不同：使用 containerd 儲存的 Docker 顯示 manifest 雜湊，Podman 顯示 config 雜湊。以 manifest 內的 `config.digest` 核對 Podman 的 ID。
+- slot 數乘以記憶體上限，加上要保留給主機的記憶體，不可超過實體記憶體。映像檔若放在 tmpfs 也要計入。
+- `host-check.json` 是新主機的短測試，不是比較用的批次。
+
 ### 從長跑前緣接力
 
 在 repo 根目錄執行，`SOURCE` 是先前完成的 `baseline_batch` 函數起點批次，`OUT` 要是 repo 外的新目錄。下列各設定請分開執行、分開存檔。
