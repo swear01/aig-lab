@@ -18,10 +18,10 @@ from ..client import Client
 from ..mcp import Session, serve
 
 FILES, BYTES = 64, 8 << 20  # Bounds of one submission; the second is the verifier's own.
-# Prints the length and a slice of a packed {path: bytes}. The same files always give the same text.
+# Packs {path: bytes} and prints the length and the first slice of the text. MORE prints the rest from a file.
 READ = """
 import base64, glob, json, os, sys, zlib
-at, size, most, room, *names = sys.argv[1:]
+rest, size, most, room, *names = sys.argv[1:]
 found = {}
 for name in names:
     for path in sorted(glob.glob(name)) or [name]:
@@ -32,7 +32,19 @@ for name in names:
         if room < 0 or len(found) > int(most):
             sys.exit("too many or too large files; submit fewer at once")
 text = base64.b64encode(zlib.compress(json.dumps(found).encode(), 9)).decode()
-print(len(text), text[int(at):int(at) + int(size)])
+if len(text) > int(size):
+    with open(rest, "w") as file:
+        file.write(text[int(size):])
+print(len(text), text[:int(size)])
+"""
+MORE = """
+import os, sys
+rest, at, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(rest) as file:
+    file.seek(at)
+    print(file.read(size))
+if at + size >= os.path.getsize(rest):
+    os.remove(rest)
 """
 
 
@@ -89,20 +101,21 @@ class Tools(Session):
     def submit(self, paths):
         if not paths or not all(isinstance(path, str) and path and "\0" not in path for path in paths):
             return "paths must be a list of file names"
-        text, size = "", None
+        rest, text, size = f"/tmp/submission-{uuid.uuid4().hex}", "", None
         while size is None or len(text) < size:
-            out = self.client.run(self.task, uuid.uuid4().hex, ["python3", "-c", READ, str(len(text)), str(self.chunk),
-                                                              str(FILES), str(BYTES), *paths])
-            if out["state"] != "done" or out["exit"]:
+            program = [READ, rest, str(self.chunk), str(FILES), str(BYTES), *paths] if size is None else \
+                [MORE, rest, str(len(text) - self.chunk), str(self.chunk)]
+            out = self.client.run(self.task, uuid.uuid4().hex, ["python3", "-c", *program])
+            words = (out["output"] or "").split()  # Warnings, if any, come first.
+            if out["state"] != "done" or out["exit"] or len(words) < (2 if size is None else 1):
                 return "could not read the files: " + ((out["output"] or "").strip().split("\n")[-1] or str(out["reason"]))
-            total, part = out["output"].split()
-            if size not in (None, int(total)):
-                return "a file changed while it was read; submit again"
-            size, text = int(total), text + part
+            if size is None:
+                size = int(words[-2])
+            text += words[-1]
         try:
             found = json.loads(zlib.decompress(base64.b64decode(text)))
         except (ValueError, zlib.error):
-            return "a file changed while it was read; submit again"
+            return "the files did not arrive whole; submit again"
         lines = [f"{path}: {self.check(path, base64.b64decode(data))}" for path, data in found.items()]
         best = ", ".join(f"depth {depth}: {ands}" for depth, ands in front(self.points, self.case["depth"]))
         return "\n".join([*lines, f"Your submitted trade-offs (ANDs): {best or 'none yet'}"])

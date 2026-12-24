@@ -8,6 +8,7 @@ a random word in a host file and for the user's own instructions and address.
 import json
 from pathlib import Path
 import secrets
+import shlex
 
 from harness.common import dump
 
@@ -46,7 +47,8 @@ class Isolation(run.Freehand):
 
     def prepare(self, task, spec):
         super().prepare(task, spec)
-        host = {"home": f"test -e {Path.home() / '.claude.json'}", "repository": f"test -e {run.ROOT}", "file": f"test -e {self.out}"}
+        host = {name: f"test -e {shlex.quote(str(path))}" for name, path in
+                dict(home=Path.home() / ".claude.json", repository=run.ROOT, file=self.out).items()}
         probes = self.probes[task] = {}
         for name, script in (PROBES | host).items():
             out = self.client.run(task, f"probe-{name}", ["sh", "-c", script])

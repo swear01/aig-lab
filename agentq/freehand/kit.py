@@ -30,7 +30,7 @@ def files(settings, function):
     search = {name: value for name, value in cfg.items() if name not in BATCH} | dict(
         mode=mode, jobs=cfg["jobs"], native_flags=cfg["native_flags"], short_flows=short,
         extra_flows=[flow for flow in profile(ROOT / cfg["long"])["flows"] if flow not in short])
-    found = {name: (ROOT / name).read_bytes() for name in SOURCES if (ROOT / name).exists()}
+    found = {name: (ROOT / name).read_bytes() for name in SOURCES}
     text = found["harness/function_aig.py"].decode()
     found["harness/function_aig.py"] = re.sub(r"data/baseline/ex\d+", "/task", text).replace("configs/baseline/", "/kit/").encode()
     found |= {"search.py": Path(__file__).with_name("search.py").read_bytes(),

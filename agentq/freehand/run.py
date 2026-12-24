@@ -103,7 +103,11 @@ class Watched(agents.Run):
 
     def direct(self):
         """Look at the environment that the client really runs with, after any wrapper."""
-        names = [item.split(b"=", 1)[0].decode() for item in Path(f"/proc/{self.proc.pid}/environ").read_bytes().split(b"\0")]
+        try:
+            data = Path(f"/proc/{self.proc.pid}/environ").read_bytes()
+        except OSError:
+            data = b""
+        names = [item.split(b"=", 1)[0].decode(errors="replace") for item in data.split(b"\0")]
         self.checked = bool(names[0])
         if found := sorted(filter(PAID.match, names)):
             self.fleet.halt(f"the client could use paid access or another gateway: {found}", kill=True)
@@ -225,7 +229,7 @@ class Freehand(agents.Fleet):
         """The rules are written out in the configuration. A poor circuit, or none, is a complete run."""
         if run.lost:
             return "infrastructure"
-        if run.audit():
+        if run.audit() and (run.checked or not (code or run.error)):  # A client may fail before it can be checked.
             return "invalid"
         run.cut |= late
         if run.cut:

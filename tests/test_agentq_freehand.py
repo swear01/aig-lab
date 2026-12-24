@@ -191,6 +191,7 @@ class RunTests(Folder):
 
     def test_other_models_make_a_run_invalid(self):
         watched = self.follow()
+        self.assertEqual([self.fleet.outcome({}, watched, code, False) for code in (0, 1)], ["invalid", "infrastructure"])
         watched.checked = True
         watched.event(dict(type="result", result="done", usage={}, modelUsage={CFG["model"]: {}}))
         self.assertEqual(self.fleet.outcome({}, watched, 0, False), "complete")
