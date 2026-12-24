@@ -1110,19 +1110,34 @@ def orbit_start(case, truth):
     bits = [b.any_(b.and_(e, w[i]) for e, w in zip(enables, words)) for i in range(n)]
     care = bytes(all(x <= rotate(x, k) for k in shifts) for x in range(size))
 
-    def shannon(row, start, width):
+    def grouped(row, start, width):
+        # Skip empty subcubes and merge equivalent children before building each selector.
+        if not care.count(1, start, start + width):
+            return None
         if width == 1:
-            return row[start] - ord("0") if care[start] else None
-        half = width // 2
-        lo = shannon(row, start, half)
-        hi = shannon(row, start + half, half)
-        if hi is None or lo is None:
-            return lo if hi is None else hi
-        # Share complementary subfunctions across outputs.
-        inv = lo & 1
-        return b.mux(bits[half.bit_length() - 1], hi ^ inv, lo ^ inv) ^ inv
+            return row[start] - ord("0")
+        count = min(width, 4)
+        stride = width // count
+        index = stride.bit_length() - 1
+        groups = {}
+        for k in range(count):
+            child = grouped(row, start + k * stride, stride)
+            if child is not None:
+                groups.setdefault(child, []).append(k)
+        if len(groups) == 1:
+            return next(iter(groups))
+        selectors = bits[index:width.bit_length() - 1]
+        inv = int(1 in groups)
+        terms = []
+        for value, codes in groups.items():
+            if value == inv:
+                continue
+            enable = b.any_(b.all_(bit ^ 1 ^ (k >> j & 1) for j, bit in enumerate(selectors))
+                            for k in codes)
+            terms.append(b.and_(enable, value ^ inv))
+        return b.any_(terms) ^ inv
 
-    result = [shannon(row, 0, size) for row in rows]
+    result = [grouped(row, 0, size) for row in rows]
     for i in range(n):
         b.output(b.any_(b.and_(e, result[(i - k) % n]) for e, k in zip(enables, shifts)))
     return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
