@@ -79,6 +79,19 @@ class NativeTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("abc") and shutil.which("stdbuf"), "requires ABC and stdbuf")
 class SessionTest(unittest.TestCase):
+    def test_child_dies_between_commands(self):
+        session = Session(4)
+        self.addCleanup(session.close)
+        session.run("echo first", 5)
+        child = session.process
+        child.kill()
+        child.wait()
+        with self.assertRaises(subprocess.CalledProcessError):
+            session.run("echo second", 5)
+        self.assertTrue(child.stdout.closed)
+        self.assertTrue(child.stdin.closed)
+        session.run("echo restarted", 5)
+
     def test_reuse_and_recovery(self):
         session = Session(3)
         self.addCleanup(session.close)
