@@ -13,6 +13,7 @@ import time
 from harness.baseline_guest import size
 from harness.containers import cpu, read as read_cgroup
 from harness import relay_joint
+from harness.relay_abc import Session
 from harness.relay_logic import Window, cpu_pairs
 
 
@@ -42,6 +43,10 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     long = cfg["extra_flows"]
     lock = Lock()
     spent = {False: Counter(), True: Counter()}
+    native = None
+    if "native_flags" in cfg:
+        from harness.relay_native import Native
+        native = Native("/relay_native.so")
     start = time.monotonic()
     end = start + cfg["wall_seconds"]
 
@@ -52,11 +57,20 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         return remaining
 
     def worker(index):
+        session = Session(cfg["abc_session_flows"]) if "abc_session_flows" in cfg else None
+        try:
+            return work(index, session)
+        finally:
+            if session:
+                session.close()
+
+    def work(index, session):
         rng = random.Random(f"{seed}:{index}")
         stats = Counter()
         exact = index >= cfg["abc_workers"] and mode not in ("short", "mixed")
         current = None
         balanced = mode in ("spread", "joint")
+        cached = None
         bucket = None
         steps = 0
         src, dst = Path(f"/work/{index}.aig"), Path(f"/work/{index}-out.aig")
@@ -79,12 +93,14 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
             began = time.monotonic()
             if exact:
                 deadline = time.monotonic() + remaining_time()
-                window = Window(current[0])
-                move = None
-                if mode == "joint" and rng.random() < cfg["joint_probability"]:
-                    move = relay_joint.search(window, cfg, rng, deadline, stats)
-                if move is None:
-                    move = window.search(cfg, rng, "walk" if balanced else mode, deadline, stats, pairs)
+                joint = mode == "joint" and rng.random() < cfg["joint_probability"]
+                if native:
+                    move = native.step(current[0], cfg, rng, deadline, stats, joint)
+                else:
+                    window = Window(current[0])
+                    move = relay_joint.search(window, cfg, rng, deadline, stats) if joint else None
+                    if move is None:
+                        move = window.search(cfg, rng, "walk" if balanced else mode, deadline, stats, pairs)
                 with lock:
                     spent[exact][bucket] += time.monotonic() - began
                 if not move:
@@ -94,16 +110,28 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
             else:
                 slow = rng.random() < cfg["long_probability"] and mode != "short"
                 flow = rng.choice(long if slow else flows).replace("{seed}", str(rng.getrandbits(cfg["seed_bits"])))
-                src.write_bytes(current[0])
+                # A successful strash leaves that exact network in the ABC frame.
+                reuse = session and session.remaining and cached is current[0] and session.process
+                cached = None
+                if reuse:
+                    stats["reuse"] += 1
+                else:
+                    src.write_bytes(current[0])
                 dst.unlink(missing_ok=True)
                 remaining = remaining_time()
                 if remaining <= 0:
                     break
                 try:
-                    subprocess.run(["abc", "-c", f"read_aiger {src}; {flow}; strash; write_aiger {dst}"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-                                   timeout=min(cfg["flow_seconds"], remaining))
+                    load = "" if reuse else f"read_aiger {src}; "
+                    command = f"{load}{flow}; strash; write_aiger {dst}"
+                    timeout = min(cfg["flow_seconds"], remaining)
+                    if session:
+                        session.run(command, timeout)
+                    else:
+                        subprocess.run(["abc", "-c", command], stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, check=True, timeout=timeout)
                     trial = dst.read_bytes(), *size(dst)
+                    cached = trial[0]
                 except subprocess.TimeoutExpired:
                     stats["timeout"] += 1
                     continue

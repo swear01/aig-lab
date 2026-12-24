@@ -1,0 +1,8 @@
+{
+  "purpose": "Compare circuit templates on public IWLS 2026 functions with three seeds (docs/protocol.md, development set; issue 88).",
+  "config": "configs/baseline/templates.json",
+  "data": "data/baseline",
+  "cases": ["ex299", "ex279", "ex289", "ex284", "ex274", "ex264", "ex269", "ex259", "ex294"],
+  "starts": ["function"],
+  "seeds": [1, 2, 3]
+}

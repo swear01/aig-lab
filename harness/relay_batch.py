@@ -64,6 +64,22 @@ def prepare(cfg, out, source):
         yield name, spec
 
 
+def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False):
+    """Build on this host inside the pinned solver image; retain the exact input and ELF."""
+    source = out / "relay_native.cpp"
+    source.write_bytes((root / "harness/relay_native.cpp").read_bytes())
+    header = out / "relay_aiger.h"
+    header.write_bytes((root / "harness/relay_aiger.h").read_bytes())
+    command = ["g++", *flags, "/build/relay_native.cpp", "-o", "/build/relay_native.so"]
+    with nullcontext() if shared else slots.reserve(resources, cpuset):
+        subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
+                        "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
+                        "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
+    return dict(command=command, header_sha256=hashlib.sha256(header.read_bytes()).hexdigest(),
+                source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                binary_sha256=hashlib.sha256((out / "relay_native.so").read_bytes()).hexdigest())
+
+
 def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, root=ROOT, shared=False):
     """With shared=True the batch already holds the locks of every CPU in cpuset."""
     name, case, seed, mode = item
@@ -73,6 +89,8 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     cmd = [*container, "run", "--rm", "--network=none", "--read-only",
            "-e", f"{containers.GUEST_ENV}={version}",
            "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
+    if "native_flags" in cfg:
+        cmd.extend(["-v", f"{out}/relay_native.so:/relay_native.so:ro"])
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{root}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",
@@ -159,6 +177,13 @@ def main():
         if type(probability) not in (float, int) or not 0 <= probability <= 1 or any(
                 type(cfg.get(k)) is not int or cfg[k] <= 0 for k in ("joint_windows", "joint_literals")):
             parser.error("invalid joint window settings")
+    if "native_flags" in cfg:
+        if set(cfg["profiles"]) - {"joint", "spread", "walk"}:
+            parser.error("native backend supports joint, spread and walk only")
+        if not isinstance(cfg["native_flags"], list) or not all(type(x) is str for x in cfg["native_flags"]):
+            parser.error("native_flags must be compiler flags")
+    if "abc_session_flows" in cfg and (type(cfg["abc_session_flows"]) is not int or cfg["abc_session_flows"] <= 0):
+        parser.error("positive ABC session length required")
     if not 0 <= args.start_gap < float("inf"):
         parser.error("expected a finite nonnegative start gap")
     pool = None
@@ -189,20 +214,31 @@ def main():
             slots.check_whole_cores(cpuset)
     image = containers.image_id(args.container, args.image)
     batches = {out / label: root for label, root in versions.items()} or {out: ROOT}
+    gate = containers.StartGate(args.start_gap)
+
+    def build(entry):
+        folder, root = entry
+        gate.wait()
+        return build_native(folder, image, resources, pool["cpus"] if pool else args.cpusets[0],
+                            cfg["native_flags"], args.container, root=root, shared=bool(pool))
+
     with pools.share(pool) if pool else nullcontext():
         out.mkdir(mode=0o700, parents=True)
-        for folder, root in batches.items():
+        for folder in batches:
             folder.mkdir(exist_ok=True)
+        builds = [None] * len(batches)
+        if "native_flags" in cfg:
+            builds = pools.run(pool, build, batches.items()) if pool else [build((out, ROOT))]
+        for (folder, root), native in zip(batches.items(), builds):
             dump(folder / "config.json", cfg)
             dump(folder / "batch.json", dict(
-                config=cfg, image=image, resources=resources, cpusets=args.cpusets, pool=pool,
+                config=cfg, native=native, image=image, resources=resources, cpusets=args.cpusets, pool=pool,
                 container=args.container, cgroup=args.cgroup, whole_cores=args.whole_cores, start_gap=args.start_gap,
                 commit=git("rev-parse", "HEAD", root=root), dirty=bool(git("status", "--porcelain", root=root)),
                 runner_commit=git("rev-parse", "HEAD"), host=platform.node(),
                 source=str(args.source) if args.source else None))
             cases = list(prepare(cfg, folder, args.source))
         jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
-        gate = containers.StartGate(args.start_gap)
 
         def pooled(entry):
             (folder, root), item = entry

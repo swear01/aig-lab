@@ -161,6 +161,7 @@ class PoolTest(unittest.TestCase):
         argv = ["relay_batch", "--config", str(config), "--pool", str(POOL), "--image", "x", "--out",
                 str(self.root / "out"), "--versions", f"old={checkout}", f"new={ROOT}"]
         with patch.object(sys, "argv", argv), patch.object(relay_batch, "job", job), \
+                patch.object(relay_batch, "build_native", side_effect=lambda *a, root, shared: str(root)), \
                 patch.object(relay_batch, "prepare", return_value=[("ex279", {"depth": 9})]), \
                 patch.object(relay_batch, "git", side_effect=lambda *args, root=ROOT: str(root)), \
                 patch.object(pool, "check_host"), \
@@ -171,8 +172,9 @@ class PoolTest(unittest.TestCase):
                 relay_batch.main()  # A folder inside another repository.
         self.assertEqual(sorted(calls), sorted((label, root, self.pool["cpus"], seed, True) for seed in (1, 2)
                                                for label, root in (("old", checkout), ("new", ROOT))))
-        for label in ("old", "new"):
-            self.assertEqual(json.loads((self.root / "out" / label / "batch.json").read_bytes())["pool"], self.pool)
+        for label, root in (("old", checkout), ("new", ROOT)):
+            batch = json.loads((self.root / "out" / label / "batch.json").read_bytes())
+            self.assertEqual((batch["pool"], batch["native"]), (self.pool, str(root)))
         summary = json.loads((self.root / "out/throughput.json").read_bytes())
         self.assertEqual((summary["runs"], summary["cpu_seconds"], summary["cpus"]), (4, 240.0, 40))
 

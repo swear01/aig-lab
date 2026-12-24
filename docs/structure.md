@@ -35,7 +35,15 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 短預算可另選 `configs/baseline/fast.json`（開發批次 `fast-dev.json`）。改用短流程、提高從前緣重啟的機率，讓搜尋多走幾步；偏重淺層，不取代原設定，深度寬鬆時可能反而較差。
 - 選用的 CPU 精修：`python3 -m harness.baseline_polish --case CASE_JSON --truth TRUTH --graph GRAPH --max-ands LIMIT --out NEW_DIR`。只給已通過深度限制的單張圖。逐一翻轉 AND，用所有輸入找出會影響任一輸出的樣式；只在這些樣式上比對相同或反相的訊號。替代訊號不能更深。每次成功後用主機驗收器重驗，從頭搜尋直到沒有可替換的節點。這只能刪節點，不能合成新邏輯。每輪時間最壞與節點數平方及輸入樣式數成正比，請先依容量限制 AND 數。輸出 `result.aiger` 和 `run.json`（每步結果、耗時）；時間另計，不能回填原 CPU 檢查點。
 - `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM、亂數或搜尋。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。建圖時每個節點都帶著完整真值表，等於常數或既有節點的 gate 不會重建，因此多餘位寬與恆成立的條件會自動消失。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
-- 樣板都不看題目名稱，也不限位寬：乘法有基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda 三種；平方固定合併 xᵢxⱼ；除法固定用 restoring，開根號固定用 nonrestoring。邏輯運算會合併選擇訊號相同的多工器，兩個互補的移位因此變成一個旋轉。Booth 編碼、逐列 array、wallace、nonrestoring 除法與 restoring 開根號都量測過，在校準題上沒有貢獻，所以不列為選項。
+- 樣板都不看題目名稱，也不限位寬。`function.json` 的每個鍵是一種結構選擇，沒用到的選擇不會重複建圖：
+  - `adder`：漣波、固定前綴樹，以及 `timedN`。`timedN` 依各位元到達時間決定括號順序，最深可比最快做法多 N 層，用來省 gate。
+  - `multiplier`：基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda。`square` 決定是否先合併 xᵢ 與 xᵢxᵢ₋₁。乘上最多兩個 1 位元的常數只用移位和一次加法。
+  - `quotient_bits`、`root_bits`：除法與開根號一次決定幾個位元，所有倍數同時比較再選。1 是逐位元做法。位元越多越淺也越大；`root_bits` 不小於根的位寬時，直接和各個平方數比較。
+  - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用。`select`：查表與移位先看最低或最高位元。
+- 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
+- `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
+- 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推。
+- `configs/baseline/templates-calibration.json` 與 `templates-general.json` 用同一搜尋設定和三個種子比較樣板。後者的函數在 `data/templates`，不屬於校準題，用來檢查樣板是否通用。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
 
 ### ABC 與真值表重合成接力
@@ -109,3 +117,12 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 4. 篩選勝出的版本用 `screen-confirm.json` 的新種子重驗，避免從多個改法中挑到運氣好的。短跑勝出不代表長跑也勝出，採用前再長跑確認。
 
 信賴區間只反映種子的隨機性，不代表對其他題目的推論。virtual best 與報告可能含私有參考面積，只能放在 repo 外。
+
+### 原生 relay 加速
+
+以 `configs/baseline/relay/screen-native.json` 取代 `screen.json` 可跑相同題單、種子與額度的原生版。這是另一個搜尋版本，請勿混入同一輪。另有兩題五種子的 `speed-control.json`、`speed-native.json`，兩者都沿用長跑版的單次 ABC 上限。
+
+- 指定 `native_flags` 時，批次在第一組核心上，用相同映像內的 g++ 編譯一次。輸出目錄保存原始碼、標頭與共享庫，`batch.json` 記錄映像、命令和三個 SHA-256。編譯不計入每次搜尋額度，使用本機指令集的二進位檔不可跨機沿用。原生版支援 `walk`、`spread`、`joint`。
+- `relay_native.cpp` 透過 ctypes 在 GIL 外解碼、模擬、篩選因子、配對、估算可刪節點與重新編碼。AND 真值以 64 位元字分段，未滿一字時重複輸入樣式。只重算翻轉後受影響的扇出。每個工作執行緒獨立持有記憶體和亂數狀態；n 個輸入時，真值表及暫存每節點合計最多約 16 × ⌈2ⁿ / 64⌉ bytes，20 輸入的大圖可能先耗盡記憶體，請勿把驗收器的格式上限當作可用容量。前緣仍由 Python 共享。候選順序與 Python 不同；相同種子不保證走相同路徑。
+- `abc_workers` 決定 ABC 的核心數，其餘做重合成。指定 `abc_session_flows` 時，每個 ABC worker 在有限次數內重用一個 ABC 行程。若直接沿用剛產出的網路，省去下一次讀入；切換起點則重讀。逾時、出錯或到達次數上限會重新啟動。沒有這兩項加速設定的舊設定檔維持原有執行方式。
+- 主機仍以 `bench/verify.py` 核對所有輸出。可在同一映像內指定 `AIG_RELAY_LIBRARY` 為編出的共享庫路徑，再跑 `python3 -B -m unittest discover -s tests -p 'test_relay*.py'`，對照隨機小圖的可觀察性、深度及配對判斷。每 CPU 秒吞吐量以 `run.json` 各 worker 的 `targets`、`short + long` 分別加總再除以 `cpu`；`windows` 是額外雙根視窗，不計入單根 target。
