@@ -35,7 +35,15 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 短預算可另選 `configs/baseline/fast.json`（開發批次 `fast-dev.json`）。改用短流程、提高從前緣重啟的機率，讓搜尋多走幾步；偏重淺層，不取代原設定，深度寬鬆時可能反而較差。
 - 選用的 CPU 精修：`python3 -m harness.baseline_polish --case CASE_JSON --truth TRUTH --graph GRAPH --max-ands LIMIT --out NEW_DIR`。只給已通過深度限制的單張圖。逐一翻轉 AND，用所有輸入找出會影響任一輸出的樣式；只在這些樣式上比對相同或反相的訊號。替代訊號不能更深。每次成功後用主機驗收器重驗，從頭搜尋直到沒有可替換的節點。這只能刪節點，不能合成新邏輯。每輪時間最壞與節點數平方及輸入樣式數成正比，請先依容量限制 AND 數。輸出 `result.aiger` 和 `run.json`（每步結果、耗時）；時間另計，不能回填原 CPU 檢查點。
 - `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM、亂數或搜尋。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。建圖時每個節點都帶著完整真值表，等於常數或既有節點的 gate 不會重建，因此多餘位寬與恆成立的條件會自動消失。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
-- 樣板都不看題目名稱，也不限位寬：乘法有基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda 三種；平方固定合併 xᵢxⱼ；除法固定用 restoring，開根號固定用 nonrestoring。邏輯運算會合併選擇訊號相同的多工器，兩個互補的移位因此變成一個旋轉。Booth 編碼、逐列 array、wallace、nonrestoring 除法與 restoring 開根號都量測過，在校準題上沒有貢獻，所以不列為選項。
+- 樣板都不看題目名稱，也不限位寬。`function.json` 的每個鍵是一種結構選擇，沒用到的選擇不會重複建圖：
+  - `adder`：漣波、固定前綴樹，以及 `timedN`。`timedN` 依各位元到達時間決定括號順序，最深可比最快做法多 N 層，用來省 gate。
+  - `multiplier`：基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda。`square` 決定是否先合併 xᵢ 與 xᵢxᵢ₋₁。乘上最多兩個 1 位元的常數只用移位和一次加法。
+  - `quotient_bits`、`root_bits`：除法與開根號一次決定幾個位元，所有倍數同時比較再選。1 是逐位元做法。位元越多越淺也越大；`root_bits` 不小於根的位寬時，直接和各個平方數比較。
+  - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用。`select`：查表與移位先看最低或最高位元。
+- 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
+- `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
+- 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推。
+- `configs/baseline/templates-calibration.json` 與 `templates-general.json` 用同一搜尋設定和三個種子比較樣板。後者的函數在 `data/templates`，不屬於校準題，用來檢查樣板是否通用。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
 
 ### ABC 與真值表重合成接力
@@ -46,6 +54,24 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 其餘模式留下 `abc_workers` 個執行緒跑混合流程，其餘做精修。`delete` 只刪節點；`greedy` 可用一或兩個新 AND 但必須淨縮小；`neutral` 也可等大；`walk` 還可暫時增大。後兩者僅在本次視窗未找到縮小操作時採用備選改寫。
 - 對每個目標，在全部輸入樣式上翻轉訊號並重算扇出。只有影響任一輸出的樣式需要符合原值。要合成 `a & b`，先篩出覆蓋所有必須為 1 的樣式的正反相訊號，再配對檢查兩者不可同時涵蓋任何必須為 0 的樣式。`c & ~(a & b)` 則在 c 為 1 的樣式上反相求解。依新增層數限制因子深度，避免迴圈且不加深原圖。這不是全域窮舉：`targets`、`divisors`、`outer_literals` 限制每步候選數。
 - 前緣可以保留超深的取捨點，但主機逐圖完整驗證，僅深度合格者可計入該上限。`python3 -m harness.relay_summary NEW_DIR --depths 32 48 64` 輸出各深度的每個種子、範圍與中位數。缺任何種子就不報中位數。CPU、搜尋牆鐘和含容器啟停的時間各自加總，不含主機建圖及驗證；並行批次的總歷時不能直接用加總值代替。跨深度列不要重複加計。同種子仍受排程順序影響。
+
+### 在 Podman 或 cgroup v1 主機上跑接力
+
+預設是 Docker 加 cgroup v2。其他主機必須在命令列指明，程式不會自動偵測；選擇會記入 `batch.json`。主機端需要 Python 3.12 以上。
+
+```sh
+python3.12 -m harness.relay_batch --config configs/baseline/relay/host-check.json \
+  --container "podman --root STORE --runroot RUN" --cgroup v1 --whole-cores --start-gap 5 \
+  --image IMAGE --cpusets 4-5,28-29 6-7,30-31 --out NEW_DIR
+```
+
+- `--container` 是容器程式與它的全域參數。cgroup v1 的硬上限需要以 root 執行 Podman。
+- `--cgroup v1` 從各控制器讀 CPU 秒、cpuset、記憶體上限與峰值、記憶體不足事件及 pids，換成 v2 的欄位名稱，再用同一套檢查核對。缺檔案、缺欄位、沒有 swap 計量或上限不符都會報錯。v1 只記錄被終止的程序數，所以 `oom` 與 `oom_kill` 相同。另存搜尋程序自己的 CPU 秒 `process_seconds`；容器讀數不得低於它。
+- `--whole-cores` 要求每個 slot 包含所用實體核的全部執行緒。先看 `/sys/devices/system/cpu/cpu*/topology/thread_siblings_list`，不要把同一核的兩個執行緒分給不同 slot，也盡量不要讓 slot 跨 L3。兩個執行緒共用一核時，每 CPU 秒的工作量較少，不能和無 SMT 的核心直接比較 CPU 秒。
+- `--start-gap` 是兩次容器啟動的最短間隔秒數，供磁碟較慢的主機使用。
+- 用 `docker save` 和 `podman load` 搬映像檔後，ID 可能不同：使用 containerd 儲存的 Docker 顯示 manifest 雜湊，Podman 顯示 config 雜湊。以 manifest 內的 `config.digest` 核對 Podman 的 ID。
+- slot 數乘以記憶體上限，加上要保留給主機的記憶體，不可超過實體記憶體。映像檔若放在 tmpfs 也要計入。
+- `host-check.json` 是新主機的短測試，不是比較用的批次。
 
 ### 從長跑前緣接力
 

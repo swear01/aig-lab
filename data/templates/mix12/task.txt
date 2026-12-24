@@ -1,0 +1,1 @@
+Nine rounds of a nonlinear feedback on a cyclic 12-bit state, with the input as key.

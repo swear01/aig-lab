@@ -17,6 +17,7 @@ Loop bounds must not depend on the input. Anything else raises Unsupported.
 
 import argparse
 import ast
+from collections import deque
 import hashlib
 import importlib.util
 import itertools
@@ -53,10 +54,18 @@ def _load():
 
 aigwords = _load()
 
+# timedN is a prefix adder shaped by the arrival of its operands. It may end up to N levels
+# later than the fastest one and spends that time on fewer gates.
+TIMED = {f"timed{n}": n for n in (0, 2, 6, 12)}
 STYLES = {
-    "adder": aigwords.ADDERS,
+    "adder": (*aigwords.ADDERS, *TIMED),
     "multiplier": ("radix4", "greedy", "dadda"),
     "comparator": aigwords.COMPARATORS,
+    "square": ("pairs", "plain"),
+    "quotient_bits": (1, 2, 3),
+    "root_bits": (1, 2, 4, 8),
+    "chain": ("written", "blocks2", "blocks4"),
+    "select": ("low", "high"),
 }
 
 
@@ -82,6 +91,8 @@ class Builder(aigwords.Builder):
             self._tables.append(self._all // ((1 << (2 << i)) - 1) * ((1 << (1 << i)) - 1) << (1 << i))
         self._known = {table: 2 * var for var, table in enumerate(self._tables)}
         self._mux = {}
+        self._xors = {}
+        self._leaves = {}
 
     def table(self, lit):
         return self._tables[lit >> 1] ^ (self._all if lit & 1 else 0)
@@ -117,20 +128,63 @@ class Builder(aigwords.Builder):
             self._known[table ^ self._all if flip else table] = lit ^ flip
         return lit
 
+    def leaves(self, *literals):
+        """(variables, flip) so that the XOR of the literals is the XOR of the variables and flip."""
+        rest, flip = frozenset(), 0
+        for lit in literals:
+            more, turned = self._leaves.get(lit >> 1, (frozenset([lit >> 1]), 0))
+            rest, flip = rest ^ more, flip ^ turned ^ lit & 1
+        return rest, flip
+
+    def regrouped_xor(self, a, b, block):
+        """The XOR of all terms below a and b as a chain of blocks of this size. The prefixes
+        of one written chain share these blocks."""
+        rest, flip = self.leaves(a, b)
+
+        def tree(terms):
+            if len(terms) == 1:
+                return 2 * terms[0]
+            half = (len(terms) - 1) // block * block or 1 << ((len(terms) - 1).bit_length() - 1)
+            return self.xor(tree(terms[:half]), tree(terms[half:]))
+        return tree(sorted(rest)) ^ flip if rest else flip
+
     def xor(self, a, b):
         p, q = self.table(a), self.table(b)
         # Leave one-gate results (an operand implies the other or its inverse) to and_.
         if self.find(p ^ q) is None and p & q and p & ~q and q & ~p and p | q != self._all:
+            found = None
             for x, y in ((a, b), (b, a)):  # x ^ (g & (x ^ z)) selects z or x
                 for g, h in itertools.permutations(self._gates.get(y >> 1, ()), 2):
+                    pair = self._xors.get(g >> 1, ())
+                    if x >> 1 in [p >> 1 for p in pair]:  # see mux: the result is a majority
+                        other = pair[x >> 1 == pair[0] >> 1]
+                        other ^= (pair[0] ^ pair[1] ^ other ^ x ^ g ^ 1) & 1  # x whenever g is 1
+                        for same in (x, other):
+                            size = len(self.leaves(h, same)[0])
+                            if size <= 2 and size < len(self.leaves(h)[0]):
+                                return self.mux(g, self.xor(h, same), x) ^ y & 1
                     z = self.find(self.table(h) ^ self.table(x))
-                    if z is not None:
-                        return self.mux(g, z, x) ^ y & 1
-        return super().xor(a, b)
+                    if z is not None and found is None:
+                        found = g, z, x, y & 1
+            if found:
+                return self.mux(*found[:3]) ^ found[3]
+            rest, flip = self.leaves(a, b)
+            if len(rest) == 2 and not {a >> 1, b >> 1} & rest:  # the other terms cancel
+                a, b = (2 * var for var in sorted(rest))
+                return self.xor(a, b) ^ flip
+        new = len(self._tables)
+        lit = super().xor(a, b)
+        if lit >> 1 >= new:
+            self._xors[lit >> 1] = a, b ^ lit & 1
+            rest, flip = self.leaves(a, b)
+            self._leaves[lit >> 1] = rest, flip ^ lit & 1
+        return lit
 
     def add(self, a, b, carry_in=0, arch="ripple"):
         if arch == "ripple":
             return super().add(a, b, carry_in, arch)
+        if arch in TIMED:
+            return self._timed(a, b, carry_in, TIMED[arch])
         n = len(a)
         half = [self.xor(x, y) for x, y in zip(a, b)]
         gen = [self.and_(x, y) for x, y in zip(a, b)]
@@ -160,6 +214,55 @@ class Builder(aigwords.Builder):
                     join(i, i - d)
         return [self.xor(h, c) for h, c in zip(half, [carry_in, *gen])], gen[-1]
 
+    def _timed(self, a, b, carry_in, slack):
+        """Prefix adder. Every carry takes the smallest upper group that still meets the
+        time limit, so late bits get a fast tree and early bits ripple."""
+        n = len(a)
+        half = [self.xor(x, y) for x, y in zip(a, b)]
+        gen = [carry_in, *(self.and_(x, y) for x, y in zip(a, b))]  # position 0 is the carry in
+        prop = [0, *(self.or_(x, y) for x, y in zip(a, b))]
+        end = 0
+        if carry_in < 2:  # a constant needs no position of its own
+            end, gen[1] = 1, self.or_(gen[1], self.and_(prop[1], carry_in))
+        # best[i][j]: earliest levels of (generate, propagate) for positions j to i
+        best = [[None] * (i + 1) for i in range(n + 1)]
+        for i in range(n + 1):
+            best[i][i] = self.level(gen[i]), self.level(prop[i])
+            for j in reversed(range(i)):
+                best[i][j] = (
+                    min(max(best[i][k][0], best[i][k][1] + 1, best[k - 1][j][0] + 1) + 1 for k in range(j + 1, i + 1)),
+                    min(max(best[i][k][1], best[k - 1][j][1]) + 1 for k in range(j + 1, i + 1)) if j else 0)
+        built = {}
+
+        def group(i, j, limit, propagate):
+            """Generate or propagate of positions j to i by the time limit, if that is possible."""
+            if i == j:
+                return (prop if propagate else gen)[i]
+            limit = max(limit, best[i][j][propagate])
+            lit = built.get((i, j, propagate))
+            if lit is not None and self.level(lit) <= limit:
+                return lit
+            for k in reversed(range(j + 1, i + 1)):
+                if propagate:
+                    if max(best[i][k][1], best[k - 1][j][1]) < limit:
+                        lit = self.and_(group(i, k, limit - 1, 1), group(k - 1, j, limit - 1, 1))
+                        break
+                elif max(best[i][k][0], best[i][k][1] + 1, best[k - 1][j][0] + 1) < limit:
+                    low = group(k - 1, j, limit - 2, 0)
+                    # half serves as well as prop and its AND is part of the sum bit
+                    p = half[i - 1] if k == i and self.level(half[i - 1]) <= limit - 2 else group(i, k, limit - 2, 1)
+                    lit = self.or_(group(i, k, limit - 1, 0), self.and_(p, low))
+                    break
+            built[i, j, propagate] = lit
+            return lit
+
+        # The sum bits set the limit. A carry out that needs longer gets its own earliest level.
+        last = max(max(best[i][min(i, end)][0], self.level(half[i])) + 2 for i in range(n)) + slack
+        carries = [carry_in] * (n + 1)
+        for i in reversed(range(1, n + 1)):
+            carries[i] = group(i, end, last - 2, 0)
+        return [self.xor(h, c) for h, c in zip(half, carries)], carries[n]
+
     def less(self, a, b, signed=False, arch="ripple", borrow=0):
         """1 when a < b + borrow. Only the ripple comparator takes a borrow."""
         if arch != "ripple":
@@ -179,8 +282,16 @@ class Builder(aigwords.Builder):
             if inner and inner[0] == select:
                 value = inner[1 + side] ^ value & 1
                 then, other = (then, value) if side == 0 else (value, other)
-        if select == 0:
+        if select == 0 or then == other:
             return other
+        p, q = self._xors.get(select >> 1, (0, 0))  # a majority when select is p ^ q
+        for low, high, y in ((other, then, q), (then, other, q ^ 1)) if p else ():
+            if low >> 1 in (p >> 1, y >> 1):
+                flip = low ^ (p if low >> 1 == p >> 1 else y)
+                return self.or_(self.and_(p ^ flip, y ^ flip), self.and_(self.or_(p ^ flip, y ^ flip), high))
+        x, y = self._split(then), self._split(other)
+        if x and y and x == (y[0], y[2], y[1]):  # one swap instead of two in a row
+            return self.mux(self.xor(select, x[0]), x[2], x[1])
         new = len(self._tables)
         lit = self.gate(self.gate(select, then) ^ 1, self.gate(select ^ 1, other) ^ 1) ^ 1
         if lit >> 1 >= new:
@@ -214,6 +325,18 @@ def _width(low, high):
     if low < 0:
         return max((-low - 1).bit_length(), high.bit_length() if high > 0 else 0) + 1
     return max(1, high.bit_length())
+
+
+class Style(dict):
+    """The choices of one style, which notes the ones that were looked up."""
+
+    def __init__(self, style):
+        super().__init__(style)
+        self.used = {}
+
+    def __getitem__(self, name):
+        self.used[name] = super().__getitem__(name)
+        return self.used[name]
 
 
 class Circuit:
@@ -283,11 +406,22 @@ class Circuit:
             x = self.lift(self.abs(x))
             n = len(x.bits)
             columns = [[] for _ in range(2 * n)]
+            near = 2 if self.style["square"] == "pairs" else 1
             for i in range(n):  # x_i x_j and x_j x_i are one term of twice the weight
-                columns[2 * i].append(x.bits[i])
-                for j in range(i + 1, n):
+                low = x.bits[i - 1] if i and near == 2 else 0
+                columns[2 * i].append(b.and_(x.bits[i], low ^ 1))  # a + ab = 2ab + a(1 - b)
+                if low:
+                    columns[2 * i + 1].append(b.and_(x.bits[i], low))
+                for j in range(i + near, n):
                     columns[i + j + 1].append(b.and_(x.bits[i], x.bits[j]))
             return self.make(self._columns(columns), x.low ** 2, x.high ** 2)
+        if x.low == x.high:
+            x, y = y, x
+        if y.low == y.high and y.low > 0 and y.low.bit_count() <= 2:  # at most one addition
+            low, high = (y.low & -y.low).bit_length() - 1, y.low.bit_length() - 1
+            product = self.shift(x, self.lift(low), False)
+            return product if low == high else self.add(
+                self.lift(product), self.lift(self.shift(x, self.lift(high), False)))
         corners = [i * j for i in (x.low, x.high) for j in (y.low, y.high)]
         low, high = min(corners), max(corners)
         if self.style["multiplier"] == "radix4":
@@ -331,6 +465,41 @@ class Circuit:
                 constant -= 1 << j + size - 1
         return self._columns(columns[:width], constant)
 
+    def _digit(self, rest, multiples, last):
+        """(bits of the largest m with multiples[m] <= rest, rest minus that multiple). All
+        multiples are tried at once. multiples[0] is 0. The last call skips the rest."""
+        b, adder = self.b, self.style["adder"]
+        size = max(len(rest), *(len(m) for m in multiples))
+        rest = b.extend(rest, size)
+        if len(multiples) == 2:
+            fits, rest = self._take(rest, b.extend(multiples[1], size), last)
+            return [fits], rest
+        fits, left = [1], [rest]
+        for m in multiples[1:]:
+            if last:
+                fits.append(b.less(rest, b.extend(m, size), arch=self.style["comparator"]) ^ 1)
+            else:
+                less, borrow = b.sub(rest, b.extend(m, size), adder)
+                fits.append(borrow ^ 1)
+                left.append(less)
+
+        def pick(low, high):  # low <= m < high, so fits[middle] is the next bit of m
+            if high - low == 1:
+                return [], None if last else left[low]
+            middle = (low + high) // 2
+            (bits0, left0), (bits1, left1) = pick(low, middle), pick(middle, high)
+            bits = b.mux_word(fits[middle], bits1, bits0) if bits0 else []
+            return [*bits, fits[middle]], None if last else b.mux_word(fits[middle], left1, left0)
+        return pick(0, len(multiples))
+
+    def _multiples(self, x, count):
+        """The words 0, x, 2x, ... as Ints."""
+        words = [self.lift(0), x]
+        for m in range(2, count):
+            words.append(self.lift(self.shift(words[m // 2], self.lift(1), False) if m % 2 == 0
+                                   else self.add(words[m - 1], x)))
+        return words[:count]
+
     def _take(self, rest, step, last):
         """(1 when step fits in rest, rest without it if so). The last call skips the rest."""
         b, adder = self.b, self.style["adder"]
@@ -352,19 +521,23 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
-        quotient, width = [], len(y.bits) + 1
-        divisor, rest = y.word(width), [0] * width
-        for i in reversed(range(len(x.bits))):
-            fits, rest = self._take([x.bits[i], *rest[:-1]], divisor, i == 0 and not remainder)
-            quotient.append(fits)
+        bits, step, quotient, rest = x.bits, self.style["quotient_bits"], [], [0] * len(y.bits)
+        multiples = [m.bits for m in self._multiples(y, 1 << min(step, len(bits)))]
+        while bits:  # the first digit takes what the others leave
+            take = (len(bits) - 1) % step + 1
+            digit, rest = self._digit([*bits[-take:], *rest], multiples[:1 << take],
+                                      take == len(bits) and not remainder)
+            bits, quotient, rest = bits[:-take], [*digit, *quotient], (rest or [])[:len(y.bits)]
         # Division by zero has no Python value. Its bits only survive if the function lets them.
-        return (self.make(quotient[::-1], 0, x.high // max(1, y.low)),
+        return (self.make(quotient, 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
 
     def isqrt(self, x):
         if x.low < 0:
             raise Unsupported("isqrt needs an operand that cannot be negative")
         b, adder, n = self.b, self.style["adder"], (len(x.bits) + 1) // 2
+        if self.style["root_bits"] > 1:
+            return self.make(self._isqrt(x, self.style["root_bits"]), math.isqrt(x.low), math.isqrt(x.high))
         width, bits = n + 2, [*x.bits, 0]
         rest, root = [0] * width, []  # root is least significant bit first
         for i in reversed(range(n)):
@@ -380,6 +553,22 @@ class Circuit:
             root = [fits, *root]
         return self.make(root, math.isqrt(x.low), math.isqrt(x.high))
 
+    def _isqrt(self, x, step):
+        """Root bits of x, step bits at a time. With root r so far, digit c fits when
+        2^(step + 1) c r + c^2 is at most the rest. The first digit compares with constants."""
+        bits, root, rest = [*x.bits, 0][:(len(x.bits) + 1) // 2 * 2], [], []
+        while bits:
+            take = (len(bits) // 2 - 1) % step + 1
+            known = self.lift(self.make(root or [0], 0, (1 << len(root)) - 1))
+            multiples = []
+            for c, m in enumerate(self._multiples(known, 1 << take)):
+                shifted = self.shift(m, self.lift(take + 1), False)
+                multiples.append(self.lift(self.add(self.lift(shifted), self.lift(c * c))).bits)
+            digit, rest = self._digit([*bits[-2 * take:], *rest], multiples, 2 * take == len(bits))
+            bits, root = bits[:-2 * take], [*digit, *root]
+            rest = (rest or [])[:len(root) + 1]  # at most twice the root
+        return root
+
     # Logic, comparison and selection
 
     def bitwise(self, gate, left, right):
@@ -388,6 +577,11 @@ class Circuit:
             return [gate(p, q) for p, q in zip(left, right)]
         finally:
             self.b.merge = False
+
+    def xor(self, x, y):
+        block = {"written": 0, "blocks2": 2, "blocks4": 4}[self.style["chain"]]
+        gate = (lambda p, q: self.b.regrouped_xor(p, q, block)) if block else self.b.xor
+        return self.logic(x, y, gate, "xor")
 
     def logic(self, x, y, gate, name):
         if x.low >= 0 and y.low >= 0:
@@ -435,9 +629,15 @@ class Circuit:
             return self.lookup(rows, base)
         if right:
             low, high = min(x.low >> amount.low, x.low >> k), max(x.high >> amount.low, x.high >> k)
-            return self.make(self.b.shift(x.bits, amount.bits, True, "sign" if x.low < 0 else "zero"), low, high)
+            return self.make(self._stages(x.bits, amount.bits, True, "sign" if x.low < 0 else "zero"), low, high)
         low, high = min(x.low << k, x.low), max(x.high << k, x.high)
-        return self.make(self.b.shift(x.word(_width(low, high)), amount.bits), low, high)
+        return self.make(self._stages(x.word(_width(low, high)), amount.bits), low, high)
+
+    def _stages(self, word, amount, right=False, fill="zero"):
+        """A barrel shifter that starts with the lowest or the highest bit of the amount."""
+        for k in sorted(range(len(amount)), reverse=self.style["select"] == "high"):
+            word = self.b.shift(word, [0] * k + [amount[k]], right, fill)
+        return word
 
     def choose(self, condition, then, other):
         if isinstance(then, (tuple, list)) and type(then) is type(other) and len(then) == len(other):
@@ -460,7 +660,12 @@ class Circuit:
         rows = [self.lift(v) for v in table[:index.high + 1]]
         low, high = min(r.low for r in rows), max(r.high for r in rows)
         width = _width(low, high)
-        return self.make(self.b.choose(index.bits, [r.word(width) for r in rows]), low, high)
+        bits, words = index.bits, [r.word(width) for r in rows]
+        if self.style["select"] == "high":  # reverse the index to test its highest bit first
+            words += [[0] * width] * ((1 << len(bits)) - len(words))
+            words = [words[int(f"{i:0{len(bits)}b}"[::-1], 2)] for i in range(len(words))]
+            bits = bits[::-1]
+        return self.make(self.b.choose(bits, words), low, high)
 
 
 def _derive(result, x, function):
@@ -501,7 +706,7 @@ def _operators():
         "lshift": lambda c, x, y: c.shift(x, y, False), "rshift": lambda c, x, y: c.shift(x, y, True),
         "and": lambda c, x, y: c.logic(x, y, c.b.and_, "and"),
         "or": lambda c, x, y: c.logic(x, y, c.b.or_, "or"),
-        "xor": lambda c, x, y: c.logic(x, y, c.b.xor, "xor"),
+        "xor": Circuit.xor,
     }.items():
         forward, reverse = binary(function, getattr(operator, f"__{name}__", None))
         setattr(Int, f"__{name}__", forward)
@@ -626,8 +831,8 @@ def _helpers(circuit):
 
 
 def build(source, case, style):
-    """Return the aigtools.Aig of function f in source."""
-    if set(style) != set(STYLES) or any(style[k] not in STYLES[k] for k in style):
+    """Return the aigtools.Aig of function f in source. A Style notes the choices it used."""
+    if set(style) != set(STYLES) or any(choice not in STYLES[k] for k, choice in style.items()):
         raise ValueError(f"style needs one of the known choices for each of {', '.join(STYLES)}: {style}")
     if case["inputs"] > MAX_INPUTS:  # every node keeps a table of 2^inputs bits
         raise ValueError(f"{case['inputs']} inputs, the limit is {MAX_INPUTS}")
@@ -660,36 +865,56 @@ def styles(config):
     """Every combination of the listed choices, in a fixed order."""
     if set(config) != set(STYLES):
         raise ValueError(f"config needs exactly these lists: {', '.join(STYLES)}")
+    for name, choices in config.items():  # a choice that no graph uses is never built
+        if any(choice not in STYLES[name] for choice in choices):
+            raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
     return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
 
 
+def spread(items):
+    """The first item, the last one, the middle and so on, so that any few are far apart."""
+    order, gaps = [0, len(items) - 1], deque([(0, len(items) - 1)])
+    while gaps:
+        low, high = gaps.popleft()
+        if high - low > 1:
+            order.append((low + high) // 2)
+            gaps += [(low, order[-1]), (order[-1], high)]
+    return [items[i] for i in dict.fromkeys(order)] if items else []
+
+
 def compile_case(case_dir, truth, config, out):
-    """Write each distinct graph once and return the records, smallest first."""
+    """Write each distinct graph once. Return the records with the Pareto front first, in an
+    order that gives the first few search workers starts far apart."""
     source = (case_dir / "function.py").read_text()
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
-    graphs = {}
-    for style in styles(config):
+    graphs, built = {}, []
+    for style in map(Style, styles(config)):
+        # Choices that a build never looked up cannot change it.
+        if any(used.items() <= style.items() for used in built):
+            continue
         graph = build(source, case, style)
+        built.append(style.used)
         temporary = out / "new.aig"
         graph.write(temporary)
         data = temporary.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if digest in graphs:
             temporary.unlink()
-            graphs[digest]["styles"].append(style)
+            graphs[digest]["styles"].append(style.used)
             continue
         report = verify(data, truth, dimensions=(case["inputs"], case["outputs"]))
         if not report["equivalent"]:
             raise ValueError(f"style {style} differs from the truth table: {report['counterexample']}")
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
-        graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
+        graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style.used])
     records = sorted(graphs.values(), key=lambda r: (r["ands"], r["depth"], r["sha256"]))
     shallowest = math.inf
     for record in records:
         record["pareto"] = record["depth"] < shallowest
         shallowest = min(shallowest, record["depth"])
+    records = spread([r for r in records if r["pareto"]]) + [r for r in records if not r["pareto"]]
     (out / "starts.json").write_text(json.dumps(records, indent=2) + "\n")
     return records
 

@@ -10,8 +10,8 @@ import sys
 from threading import Lock
 import time
 
-from harness.baseline_guest import cpu, size
-from harness.slots import PROBE
+from harness.baseline_guest import size
+from harness.containers import cpu, read as read_cgroup
 from harness import relay_joint
 from harness.relay_abc import Session
 from harness.relay_logic import Window, cpu_pairs
@@ -165,7 +165,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         counts = list(pool.map(worker, range(cfg["jobs"])))
     report = dict(counts=counts, cpu=cpu(), wall=time.monotonic() - start,
                   abc_depth_seconds=spent[False], exact_depth_seconds=spent[True])
-    report["cgroup"] = json.loads(subprocess.check_output([sys.executable, "-I", "-B", "-S", "-c", PROBE]))
+    report["cgroup"] = read_cgroup()
     return front, report
 
 

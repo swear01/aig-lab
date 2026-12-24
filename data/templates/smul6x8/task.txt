@@ -1,0 +1,1 @@
+Product of a signed 6-bit and a signed 8-bit field.
