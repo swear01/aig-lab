@@ -205,6 +205,10 @@ class Fleet:
 
     # A subclass replaces these to run other tasks.
 
+    def more(self):
+        """Called when all tasks have been opened. May wait, add to self.total and return True to be called again."""
+        return False
+
     def pick(self, index):
         """The id and description of a task."""
         return f"{self.prefix}-{index}", self.cfg["tasks"][index % len(self.cfg["tasks"])]
@@ -353,9 +357,16 @@ class Fleet:
     def open(self):
         """Start one agent at a time while fewer than the target are running and nothing says that more would wait."""
         threads, index = [], 0
-        while index < self.total and not self.stop.is_set():
+        while not self.stop.is_set():
             threads = [thread for thread in threads if thread.is_alive()]
             self.running = len(threads)
+            if index >= self.total:
+                try:
+                    if not self.more():
+                        break
+                except Exception as error:  # Without this the other tasks would silently be missing.
+                    self.halt(f"cannot tell whether more tasks follow: {error!r}")
+                continue
             if len(threads) >= self.target or self.crowded or self.limited():
                 self.stop.wait(0.1)
                 continue

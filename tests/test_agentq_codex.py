@@ -37,17 +37,62 @@ class ChoiceTests(Folder):
             profiles=["freehand"], seeds=[1, 2], cases={name: f"data/{name}" for name in cases}))))
         return folder
 
-    def test_a_case_with_any_refusal_is_chosen_once_the_batch_ended(self):
+    def test_a_case_with_any_refusal_is_chosen(self):
         runs = {("a", 1): (False, []), ("a", 2): (True, [(3, 9)]), ("b", 1): (False, []), ("b", 2): (False, [])}
         folder = self.batch("opus", runs)
-        self.assertEqual(run.refused(folder), dict(a="data/a"))
-        for name in ("a", "b"):  # Also a case without a refusal so far may still get one.
-            path = folder / name / "freehand-1/run.json"
+        self.assertEqual(run.refused(folder), (dict(a="data/a"), True))
+        for name, seed, found in (("a", 1, dict(a="data/a")), ("a", 2, {}), ("b", 1, dict(a="data/a"))):
+            path = folder / name / f"freehand-{seed}/run.json"
             text = path.read_text()
             path.unlink()
-            with self.assertRaises(ValueError):
-                run.refused(folder)
+            self.assertEqual(run.refused(folder), (found, False))
             path.write_text(text)
+
+    def test_cases_join_until_the_source_has_ended(self):
+        runs = {(name, seed): (False, []) for name in ("ex259", "ex264", "ex269") for seed in OPUS["seeds"]}
+        source = self.batch("opus", runs)
+        record = json.loads((source / "batch.json").read_text())
+        record |= dict(commit="x", config=OPUS | dict(cases={name: OPUS["cases"][name] for name in ("ex259", "ex264", "ex269")}))
+        (source / "batch.json").write_text(json.dumps(record))
+
+        def finish(name, seed, refused):
+            (source / name / f"freehand-{seed}/run.json").write_text(json.dumps(dict(refused=refused)))
+        late = source / "ex269/freehand-105/run.json"
+        late.unlink()
+        finish("ex264", 101, True)
+        out, seen = self.out / "astra", []
+
+        class Fake(run.Freehand):
+            def run(self):
+                for step in range(5):
+                    if not self.more():
+                        break
+                    seen.append(list(self.jobs))
+                    if step == 1:
+                        finish("ex269", 105, True)  # The last run of all is the first refusal of its case.
+                return dict(step=step)
+
+        class Stopped(Fake):
+            def run(self):
+                self.more()
+                return {}
+        argv = ["run", "--config", str(ROOT / "configs/agentq/freehand-astra.json"), "--broker-config",
+                str(ROOT / "configs/agentq/freehand-host.json"), "--host", str(source / "batch.json"), "--socket", "s",
+                "--client-home", str(self.out), "--out", str(out), "--prefix", "a1", "--refused-in", str(source), "--seeds", "101", "102"]
+        with unittest.mock.patch("sys.argv", argv), unittest.mock.patch("builtins.print"), \
+                unittest.mock.patch.object(run.subprocess, "check_output", return_value="1"), \
+                unittest.mock.patch.object(run, "totals", return_value={}):
+            run.main(Stopped)
+            record = json.loads((out / "batch.json").read_text())
+            self.assertEqual((list(record["config"]["cases"]), record["choice_ended"]), (["ex264"], False))
+            with self.assertRaisesRegex(ValueError, "may still join"):
+                front_score.load(out)
+            run.main(Fake)  # Goes on with the same batch.
+        first, second = ([(code, name, seed) for seed in (101, 102)] for code, name in (("t02", "ex264"), ("t03", "ex269")))
+        self.assertEqual((seen[0], seen[-1]), (first, first + second))
+        record = json.loads((out / "batch.json").read_text())
+        self.assertEqual((list(record["config"]["cases"]), record["choice_ended"]), (["ex264", "ex269"], True))
+        self.assertEqual(record["cases"].keys(), {"ex264", "ex269"})
 
     def test_the_hosts_probe_only_accepts_local_names(self):
         path = self.out / "hosts"
