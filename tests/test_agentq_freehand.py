@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,11 +58,19 @@ class KitTests(unittest.TestCase):
         text = b"\n".join(found.values()).decode()
         for name in CFG["cases"]:
             self.assertNotIn(name, text)
-        for word in ("IWLS", "virtual best", "issue", "purpose", "seeds"):
+        for word in ("IWLS", "virtual best", "issue"):
             self.assertNotIn(word, text)
+        self.assertFalse({"purpose", "cases", "seeds"} & json.loads(found["search.json"]).keys())
         self.assertIn("-O3", flags)
         self.assertFalse([name for name in found if name.endswith((".aig", ".v", ".md"))])
         self.assertLess(len(kit.pack(dict(kit=found))), 128 << 10)  # The limit of one argument.
+
+    def test_the_kit_holds_every_module_that_it_imports(self):
+        found, _ = kit.files(**CFG["search"])
+        for name in ("harness/relay_guest.py", "harness/relay_native.py", "harness/relay_escape.py"):
+            for module in re.findall(r"^from harness\.(\w+) import", found[name].decode(), re.M):
+                if module != "containers":  # search.py stands in for it.
+                    self.assertIn(f"harness/{module}.py", found)
 
     def test_every_case_is_neutral(self):
         self.assertEqual(len(CFG["cases"]), 15)

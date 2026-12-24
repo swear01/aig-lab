@@ -13,8 +13,8 @@ from harness.baseline import settings as profile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ("bench/__init__.py", "bench/verify.py", "harness/__init__.py", "harness/baseline_guest.py",
            "harness/function_aig.py", "harness/relay_guest.py", "harness/relay_joint.py", "harness/relay_logic.py",
-           "harness/relay_abc.py", "harness/relay_native.py", "harness/relay_native.cpp", "harness/relay_aiger.h",
-           "harness/images/aigtools.py", "harness/images/aigwords.py")
+           "harness/relay_escape.py", "harness/relay_abc.py", "harness/relay_native.py", "harness/relay_native.cpp",
+           "harness/relay_aiger.h", "harness/images/aigtools.py", "harness/images/aigwords.py")
 # The batch that these settings come from, which the search itself does not read.
 BATCH = {"purpose", "cases", "seeds", "profiles", "cpu", "short", "long", "native_flags", "cpu_seconds", "wall_seconds",
          "jobs", "source_seed"}
