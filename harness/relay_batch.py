@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,30 @@ from harness.function_aig import compile_case
 from harness import slots
 
 
-def prepare(cfg, out):
+def import_front(source, starts, truth, case):
+    """Read only the last checkpoint of a completed, verified baseline job."""
+    report = read(source / "baseline.json")
+    if report["status"] != "complete" or report["case"] != case:
+        raise ValueError(f"incomplete or mismatched source: {source}")
+    point = report["checkpoints"][-1]
+    if not point["front"] or point["budget"] != report["config"]["checkpoints_cpu_seconds"][-1]:
+        raise ValueError("missing final checkpoint")
+    starts.mkdir()
+    for row in point["front"]:
+        name = row["file"]
+        if not re.fullmatch(r"[0-9a-f]{64}\.aig", name):
+            raise ValueError("invalid graph filename")
+        data = (source / "graphs" / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != name[:-4]:
+            raise ValueError("source digest mismatch")
+        result = verify(data, truth, dimensions=(case["inputs"], case["outputs"]))
+        if not result["equivalent"] or any(result[k] != row[k] for k in ("ands", "depth")):
+            raise ValueError("invalid source graph")
+        (starts / name).write_bytes(data)
+    dump(starts / "starts.json", point["front"])
+
+
+def prepare(cfg, out, source):
     templates = read(ROOT / settings(ROOT / cfg["short"])["templates"])
     for name in cfg["cases"]:
         folder = out / name
@@ -29,8 +53,13 @@ def prepare(cfg, out):
             case = ROOT / "data/relay" / name
         truth = table(case)
         (folder / "truth").write_bytes(truth)
-        compile_case(case, truth, templates, folder / "starts")
-        yield name, json.loads((case / "case.json").read_bytes())
+        spec = read(case / "case.json")
+        if source is None:
+            compile_case(case, truth, templates, folder / "starts")
+        else:
+            job_id = f'{name}-function-{cfg["source_seed"]}'
+            import_front(source / job_id, folder / "starts", truth, spec)
+        yield name, spec
 
 
 def job(cfg, out, image, resources, cpuset, item):
@@ -68,6 +97,7 @@ def job(cfg, out, image, resources, cpuset, item):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--source", type=Path, help="completed function baseline batch")
     parser.add_argument("--image", required=True)
     parser.add_argument("--cpusets", nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -76,6 +106,10 @@ def main():
     if out.is_relative_to(ROOT):
         parser.error("output must be outside repository")
     cfg = json.loads(args.config.read_bytes())
+    if (args.source is None) != ("source_seed" not in cfg):
+        parser.error("--source and source_seed must be used together")
+    if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
+        parser.error("expected positive CPU seconds")
     resources, _ = limits.load(ROOT / cfg["cpu"])
     cfg["short_flows"] = settings(ROOT / cfg["short"])["flows"]
     cfg["extra_flows"] = [f for f in settings(ROOT / cfg["long"])["flows"] if f not in cfg["short_flows"]]
@@ -106,8 +140,8 @@ def main():
     dump(out / "config.json", cfg)
     dump(out / "batch.json", dict(config=cfg, image=image, resources=resources, cpusets=args.cpusets,
                                   commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
-                                  host=platform.node()))
-    cases = list(prepare(cfg, out))
+                                  host=platform.node(), source=str(args.source) if args.source else None))
+    cases = list(prepare(cfg, out, args.source))
     jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
 
     def worker(i):

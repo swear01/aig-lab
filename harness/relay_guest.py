@@ -35,6 +35,12 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     start = time.monotonic()
     end = start + cfg["wall_seconds"]
 
+    def remaining_time():
+        remaining = end - time.monotonic()
+        if "cpu_seconds" in cfg:
+            remaining = min(remaining, (cfg["cpu_seconds"] - cpu()) / cfg["jobs"])
+        return remaining
+
     def worker(index):
         rng = random.Random(f"{seed}:{index}")
         stats = Counter()
@@ -42,7 +48,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         current = None
         steps = 0
         src, dst = Path(f"/work/{index}.aig"), Path(f"/work/{index}-out.aig")
-        while time.monotonic() < end:
+        while remaining_time() > 0:
             if current is None or steps >= cfg["walk_steps"] or rng.random() < cfg["restart"]:
                 with lock:
                     if rng.random() < cfg["template_probability"]:
@@ -56,7 +62,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 steps = 0
             steps += 1
             if exact:
-                move = Window(current[0]).search(cfg, rng, mode, end, stats, pairs)
+                deadline = time.monotonic() + remaining_time()
+                move = Window(current[0]).search(cfg, rng, mode, deadline, stats, pairs)
                 if not move:
                     current = None
                     continue
@@ -66,7 +73,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 flow = rng.choice(long if slow else flows).replace("{seed}", str(rng.getrandbits(cfg["seed_bits"])))
                 src.write_bytes(current[0])
                 dst.unlink(missing_ok=True)
-                remaining = end - time.monotonic()
+                remaining = remaining_time()
                 if remaining <= 0:
                     break
                 try:
@@ -82,7 +89,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     continue
                 op = "long" if slow else "short"
             with lock:
-                if time.monotonic() >= end:
+                if remaining_time() <= 0:
                     break
                 stats[op] += 1
                 if op in ("neutral", "grow") and trial[1] > anchor + cfg["growth"]:
