@@ -2,6 +2,7 @@
 // independent Python verifier remains authoritative for all exported graphs.
 #pragma once
 #include <charconv>
+#include <chrono>
 #include <string>
 #include <string_view>
 
@@ -9,6 +10,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <vector>
+#include <unordered_map>
 
 using Ids = std::vector<int>;
 using Clock = std::chrono::steady_clock;
@@ -20,6 +22,10 @@ struct Move {
     Expr first{};
     int outer = -1, v = 0;
     Expr second{};
+    // A shared product optionally feeds an inverted-input extension.
+    // Endpoint expressions can refer to these new nodes by their dense IDs.
+    Expr product{};
+    int extension = -1;
 };
 struct Circuit {
     int inputs;
@@ -75,6 +81,10 @@ struct Circuit {
         };
         auto expr = [&](Expr e) { return e.y < 0 ? e.x : add(e.x,e.y); };
         int count = gates.size();
+        if (m.product.y >= 0) {
+            int base = expr(m.product);
+            if (m.extension >= 0) add(m.extension,base^1);
+        }
         int u = expr(m.first);
         if (m.outer >= 0) u = add(m.outer,u^1);
         u ^= m.first.phase;
@@ -93,7 +103,8 @@ struct Circuit {
 
     // Number only live logic, in iterative DFS postorder. Negative IDs
     // mark active nodes and catch accidental feedback after a rewrite.
-    std::string encode(int& area, int& depth) const {
+    std::string encode(int& area, int& depth, bool merge_products = false) const {
+        std::unordered_map<uint64_t,int> shared;
         Ids ids(gates.size()), levels(gates.size());
         std::iota(ids.begin(),ids.begin()+inputs+1,0);
         std::string body;
@@ -122,9 +133,17 @@ struct Circuit {
                     k = -k;
                     auto [a,b] = gates[k];
                     levels[k] = 1 + std::max(levels[a/2],levels[b/2]);
-                    ids[k] = inputs + ++area;
                     int x = lit(a), y = lit(b);
                     if (x < y) std::swap(x,y);
+                    if (merge_products) {
+                        uint64_t key = (uint64_t(x)<<32) | uint32_t(y);
+                        auto [it, inserted] = shared.emplace(key,inputs+area+1);
+                        if (!inserted) {
+                            ids[k] = it->second;
+                            continue;
+                        }
+                    }
+                    ids[k] = inputs + ++area;
                     delta(2*ids[k]-x);
                     delta(x-y);
                 }
