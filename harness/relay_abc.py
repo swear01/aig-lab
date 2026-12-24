@@ -1,5 +1,6 @@
 """One bounded ABC session per worker. The guest keeps graph files on tmpfs."""
 
+from contextlib import suppress
 import os
 import select
 import subprocess
@@ -17,8 +18,13 @@ class Session:
             p, self.process = self.process, None
             p.kill()
             p.wait()
-            p.stdin.close()
-            p.stdout.close()
+            # A failed flush leaves bytes buffered. Closing the same pipe
+            # must not mask the original failure or leak the read end.
+            try:
+                with suppress(BrokenPipeError):
+                    p.stdin.close()
+            finally:
+                p.stdout.close()
 
     def run(self, command, timeout):
         deadline = time.monotonic() + timeout

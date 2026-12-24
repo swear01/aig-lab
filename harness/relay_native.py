@@ -18,7 +18,8 @@ class Native:
         limits = (C.c_int * 5)(cfg["targets"], cfg["divisors"], cfg["outer_literals"],
                               cfg["joint_windows"] if joint else 0, cfg["joint_literals"] if joint else 0)
         result = (C.c_uint64 * 8)()
-        # A delta takes at most three bytes. AIGER allows 256 output lines
+        # Each gate uses 2–6 bytes; 3x plus slack covers two extra gates.
+        # AIGER allows 256 output lines
         # and each new output literal fits in six digits plus newline.
         output = C.create_string_buffer(3 * len(graph) + 256 * 7 + 128)
         seconds = deadline - time.monotonic()
