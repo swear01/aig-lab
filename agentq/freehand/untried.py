@@ -32,13 +32,16 @@ def main():
     parser.add_argument("--batch", required=True, type=Path)
     parser.add_argument("--after", required=True, type=int, help="how many refused runs settle a case")
     args = parser.parse_args()
-    found, cfg = cases(args.batch, args.after)
-    if not 0 < args.after < len(cfg["seeds"]):
+    if not 0 < args.after < len(read(args.batch / "batch.json")["config"]["seeds"]):
         parser.error("--after must leave runs to skip")
+    found, cfg = cases(args.batch, args.after)
     for name in found:
         for seed in cfg["seeds"][args.after:]:
             folder = args.batch / name / f"{MODE}-{seed}"
             if (folder / "run.json").exists():
+                continue
+            if any(folder.glob("attempt-*")):  # Running or interrupted: it was tried.
+                print(f"left as it is: {folder}")
                 continue
             folder.mkdir(parents=True, exist_ok=True)
             dump(folder / "run.json", dict(

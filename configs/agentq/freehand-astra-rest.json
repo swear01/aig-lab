@@ -3,7 +3,8 @@
   "authorization": {
     "date": "2026-12-25",
     "by": "user",
-    "summary": "Relayed by the main session, not a quotation: more runs before the report of 2026-12-28, with refused and other cases reported apart. The seven cases were set within this by the main session.",
+    "quote": "我不知道，你多跑幾組，然後分析一下結果，下禮拜一要跟老師報告這樣子嘛。",
+    "reading": "Said in answer to the proposal of these 35 runs, made to the user by a session. The user asked for more runs and did not name the number.",
     "scope": "GPT-6.3 Astra only, 5 runs of each case below, 35 runs in total, with the kit and settings of the refused cases of the first batch. On the ChatGPT subscription only, never paid credits or an API."
   },
   "billing": "subscription",
