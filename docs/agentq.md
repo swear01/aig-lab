@@ -276,7 +276,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 
 ### 強模型試跑（Freehand）
 
-[`agentq/freehand/`](../agentq/freehand/run.py) 沿用同一個 runner 與伸縮規則，讓 Opus 5.6 逐題直接解題。邊界與額度見[實驗環境](environment.md#直接解題試跑)。先驗隔離，再分兩段執行；同一目錄重跑會略過已完成的部分：
+[`agentq/freehand/`](../agentq/freehand/run.py) 沿用同一個 runner 與伸縮規則，讓 Opus 5.5 逐題直接解題。邊界與額度見[實驗環境](environment.md#直接解題試跑)。先驗隔離，再分兩段執行；同一目錄重跑會略過已完成的部分：
 
 ```bash
 common="--config configs/agentq/freehand.json --broker-config configs/agentq/freehand-host.json --host HOST.json --socket SOCK --client-home DIR"

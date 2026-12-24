@@ -160,12 +160,12 @@ class RunTests(Folder):
     def test_tokens_and_requests_are_counted_live(self):
         watched = self.follow()
         self.ask(watched, "a", 20000)
-        self.ask(watched, "b", 39999)
+        self.ask(watched, "b", CFG["budget"]["output_tokens"] - 20001)
         self.assertIsNone(watched.stop)
         self.ask(watched, "c", 5)
         self.assertEqual(watched.stop["reason"], "output_tokens")
         self.assertEqual(json.loads((self.out / "budget.json").read_text())["stop"], "output_tokens")
-        self.assertEqual((watched.spent()["requests"], watched.spent()["output_tokens"]), (3, 60004))
+        self.assertEqual((watched.spent()["requests"], watched.spent()["output_tokens"]), (3, CFG["budget"]["output_tokens"] + 4))
 
     def test_cpu_limit_stops_the_work_but_not_the_model(self):
         watched = self.follow()
@@ -288,7 +288,7 @@ class RunTests(Folder):
 
     def test_shipped_configurations(self):
         run.load(ROOT / "configs/agentq/freehand-check.json")
-        self.assertEqual((CFG["model"], CFG["effort"], len(CFG["cases"]) * len(CFG["seeds"])), ("claude-opus-5-6", "high", 45))
+        self.assertEqual((CFG["model"], CFG["effort"], len(CFG["cases"]) * len(CFG["seeds"])), ("claude-opus-5-5", "high", 45))
 
 
 if __name__ == "__main__":
