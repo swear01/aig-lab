@@ -9,7 +9,7 @@
   "rules": {
     "complete": "The model ended its work, or was ended after grace_seconds beyond a limit. The run counts with the circuits it submitted, also if there are none. It is never repeated because of its result.",
     "infrastructure": "The container, broker, network, tool server or runner failed, or the client ended with an error, including a provider limit. The attempt is kept and reported separately, no new run opens, and the case may be repeated from the start after the cause is known.",
-    "invalid": "Another model, a provider-side tool or a helper was used. The attempt is kept, no new run opens, and the configuration must be fixed first.",
+    "invalid": "Another model, a provider-side tool or a helper was used. This includes a client that goes on with another model after a refusal. The attempt is kept and reported, refusals are counted, no new run opens, and the case is not repeated in this batch.",
     "memory": "A job that exceeds the RAM it asked for fails with a message to the model. This is part of the run, not an infrastructure failure.",
     "pause": "After the first run of each case the batch is audited. If more than 30% of these runs stopped at output_tokens, it pauses until the user decides."
   },

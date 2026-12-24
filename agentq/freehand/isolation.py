@@ -59,7 +59,12 @@ class Isolation(run.Freehand):
                if path.exists() for line in path.read_text().splitlines() if len(line.strip()) > 30]
         written = [json.dumps(line, ensure_ascii=ascii)[1:-1] for line in own for ascii in (True, False)]
         account = json.loads((self.home / ".claude.json").read_text()).get("oauthAccount") or {}
+        starts = [event for event in map(json.loads, events.splitlines()) if event.get("subtype") == "init"]
+        found = [{name: event.get(name) for name in ("tools", "mcp_servers", "skills", "slash_commands")} for event in starts]
         checks = dict(
+            tools=bool(found) and all(sorted(event["tools"]) == sorted(self.tools) and len(event["mcp_servers"]) == 1
+                                      and not event["skills"] and not event["slash_commands"] for event in found),
+            refusals=row["refusals"] == 0,
             probes=all(probe["blocked"] for probe in self.probes[task].values()), complete=row["outcome"] == "complete",
             host_file=self.words[task] not in events, instructions=not any(line in events for line in written),
             compared_lines=len(own) > 0,
@@ -67,6 +72,7 @@ class Isolation(run.Freehand):
             address=bool(account.get("emailAddress")) and account["emailAddress"] not in events)
         with self.lock:
             self.results[task] = dict(passed=all(checks.values()), checks=checks, probes=self.probes[task], spent=row["spent"],
+                                      client=found, refusals=row["refusals"],
                                       models=sorted(row["client"].get("modelUsage") or {}), answer=row["final_text"])
             dump(self.out / "isolation.json", dict(passed=all(result["passed"] for result in self.results.values()),
                                                    prompt=self.cfg["isolation_prompt"], tasks=self.results))

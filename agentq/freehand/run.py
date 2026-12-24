@@ -70,7 +70,7 @@ class Watched(agents.Run):
         self.tokens, self.last, self.models, self.report = {}, None, set(), {}
         self.lock, self.ending = threading.Lock(), threading.Event()
         self.stop, self.compute, self.cut, self.lost = None, None, False, None
-        self.checked = False  # Whether direct() has run.
+        self.checked, self.refusals = False, 0  # Whether direct() has run; answers that the provider's safeguards stopped.
         first = fleet.client.call("GET", f"/tasks/{task}")
         self.base = {name: first[name] for name in ("cpu_seconds", "solve_seconds")}
         self.used = dict(cpu_seconds=0, solve_seconds=0)
@@ -86,6 +86,7 @@ class Watched(agents.Run):
                     self.last = event["message"]["id"]
                     self.tokens[self.last] = 0
             elif event["type"] == "message_delta" and self.last:
+                self.refusals += (event.get("delta") or {}).get("stop_reason") == "refusal"
                 with self.lock:
                     self.tokens[self.last] = (event.get("usage") or {}).get("output_tokens") or 0
             else:
@@ -251,7 +252,7 @@ class Freehand(agents.Fleet):
         run = self.followed[task]
         row |= dict(seed=spec["seed"], mode=MODE, attempt=spec["attempt"].name, spent=run.spent(), limits=run.limits,
                     stopped=run.stop, compute_spent=run.compute, cut=run.cut, audit=run.audit(), lost=run.lost,
-                    client=run.report, final_text=run.text)
+                    refusals=run.refusals, client=run.report, final_text=run.text)
         row["front"] = self.front(spec)
         dump(spec["attempt"] / "run.json", row)
         if row["outcome"] == "complete":
@@ -274,14 +275,22 @@ class Freehand(agents.Fleet):
                 for depth, ands in front(points, spec["case"]["depth"])]
 
 
+def settled(folder):
+    """A complete run is never repeated, and an invalid one stays in the report as it is."""
+    return (folder / "run.json").exists() or any(read(path)["outcome"] == "invalid" for path in folder.glob("attempt-*/run.json"))
+
+
 def totals(out, cfg):
     """What the whole batch has used so far."""
     runs = [read(path) for path in sorted(out.glob(f"*/{MODE}-*/run.json"))]
     reasons = [run["stopped"]["reason"] for run in runs if run["stopped"]]
+    attempts = [read(path) for path in sorted(out.glob(f"*/{MODE}-*/attempt-*/run.json"))]
     return dict(
         complete=len(runs), planned=len(cfg["cases"]) * len(cfg["seeds"]), without_circuit=sum(not run["front"] for run in runs),
         stopped={reason: reasons.count(reason) for reason in sorted(set(reasons))}, cut=sum(run["cut"] for run in runs),
         compute_spent=sum(bool(run["compute_spent"]) for run in runs),
+        invalid=[run["task"] for run in attempts if run["outcome"] == "invalid"],
+        refusals={run["task"]: run["refusals"] for run in attempts if run["refusals"]},
         **{name: dict(sum=sum(values), max=max(values)) for name in ("output_tokens", "requests", "cpu_seconds", "solve_seconds")
            if (values := [run["spent"][name] for run in runs])},
         queue_seconds=max((run["broker"]["queue_seconds"] for run in runs), default=0),
@@ -324,7 +333,7 @@ def main(kind=Freehand):
     old["starts"].append(dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), seeds=args.seeds))
     dump(path, old)
     jobs = [(f"t{number:02d}", name, seed) for seed in args.seeds for number, name in enumerate(cfg["cases"], 1)
-            if not (out / name / f"{MODE}-{seed}/run.json").exists()]
+            if not settled(out / name / f"{MODE}-{seed}")]
     if args.first:
         jobs = jobs[:args.first]
     fleet = kind(cfg, args.socket.resolve(), out, args.prefix, jobs, args.client_home.resolve(),
