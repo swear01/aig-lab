@@ -1,0 +1,1 @@
+Product of an unsigned 10-bit and an unsigned 6-bit field.

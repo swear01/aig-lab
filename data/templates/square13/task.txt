@@ -1,0 +1,1 @@
+Square of a 13-bit input.
