@@ -64,7 +64,7 @@ STYLES = {
     "square": ("pairs", "plain"),
     "quotient_bits": (1, 2, 3),
     "root_bits": (1, 2, 4, 8),
-    "chain": ("written", "blocks2", "blocks4"),
+    "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
 }
 
@@ -93,6 +93,7 @@ class Builder(aigwords.Builder):
         self._mux = {}
         self._xors = {}
         self._leaves = {}
+        self._ends = {}
 
     def table(self, lit):
         return self._tables[lit >> 1] ^ (self._all if lit & 1 else 0)
@@ -147,6 +148,26 @@ class Builder(aigwords.Builder):
             half = (len(terms) - 1) // block * block or 1 << ((len(terms) - 1).bit_length() - 1)
             return self.xor(tree(terms[:half]), tree(terms[half:]))
         return tree(sorted(rest)) ^ flip if rest else flip
+
+    def timed_xor(self, a, b):
+        """The XOR of all terms below a and b as early as their levels allow. Each split keeps the
+        longest first part that still meets the time limit, so that prefixes share it."""
+        rest, flip = self.leaves(a, b)
+
+        def end(terms):
+            if terms not in self._ends:
+                self._ends[terms] = self.level(2 * terms[0]) if len(terms) == 1 else 2 + min(
+                    max(end(terms[:k]), end(terms[k:])) for k in range(1, len(terms)))
+            return self._ends[terms]
+
+        def tree(terms, limit):
+            if len(terms) == 1:
+                return 2 * terms[0]
+            half = next(k for k in reversed(range(1, len(terms)))
+                        if max(end(terms[:k]), end(terms[k:])) <= limit - 2)
+            return self.xor(tree(terms[:half], limit - 2), tree(terms[half:], limit - 2))
+        terms = tuple(sorted(rest))
+        return tree(terms, end(terms)) ^ flip if terms else flip
 
     def xor(self, a, b):
         p, q = self.table(a), self.table(b)
@@ -579,8 +600,9 @@ class Circuit:
             self.b.merge = False
 
     def xor(self, x, y):
-        block = {"written": 0, "blocks2": 2, "blocks4": 4}[self.style["chain"]]
-        gate = (lambda p, q: self.b.regrouped_xor(p, q, block)) if block else self.b.xor
+        chain = self.style["chain"]
+        gate = {"written": self.b.xor, "timed": self.b.timed_xor}.get(chain) or (
+            lambda p, q: self.b.regrouped_xor(p, q, {"blocks2": 2, "blocks4": 4}[chain]))
         return self.logic(x, y, gate, "xor")
 
     def logic(self, x, y, gate, name):

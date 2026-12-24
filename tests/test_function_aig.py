@@ -131,6 +131,15 @@ class FunctionAigTest(unittest.TestCase):
         self.assertLess(blocks.depth, 12)
         self.assertLess(blocks.ands, 3 * written.ands)
 
+    def test_timed_parity_waits_for_late_terms(self):
+        parity = "def f(x):\n y = p = 0\n for i in range(12):\n  p ^= x >> i & 1\n  y |= p << i\n return y"
+        self.assertEqual(self.graph(parity, [12], 12, chain="timed").depth, 8)  # 4 levels of XOR
+        late = "def f(a, b, c, d, e, g): return (a == 255) ^ b ^ c ^ d ^ e ^ g"
+        widths = [8, 1, 1, 1, 1, 1]
+        depths = {c: self.graph(late, widths, 1, chain=c).depth for c in fa.STYLES["chain"]}
+        self.assertEqual(depths["timed"], min(depths.values()))
+        self.assertLess(depths["timed"], depths["written"])
+
     def test_masked_difference_becomes_two_majorities(self):
         source = "def f(a, b, c, d):\n flip = (a ^ b) & (a ^ c ^ d)\n return (a ^ flip) | (b ^ flip) << 1"
         # c ^ d takes 3 gates, the first majority 4, and the second shares two of them.
