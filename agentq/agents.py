@@ -109,10 +109,12 @@ class Run:
         if kind == "system" and obj.get("subtype") == "init":
             if obj.get("apiKeySource") != "none":
                 self.fleet.halt("client is not using the subscription", kill=True)
-            found = {name: obj.get(name) for name in ("model", "tools", "mcp_servers", "skills", "slash_commands")}
+            found = {name: obj.get(name) for name in ("model", "tools", "mcp_servers", "skills", "slash_commands",
+                                                      "plugins", "additional_directories")}
+            foreign = [plugin for plugin in found["plugins"] or [] if plugin.get("path") != "builtin"]
             if found["model"] != cfg["model"] or sorted(found["tools"] or []) != sorted(self.fleet.tools) or \
                     [server.get("name") for server in found["mcp_servers"] or []] != ["lab"] or \
-                    found["skills"] or found["slash_commands"]:
+                    found["skills"] or found["slash_commands"] or foreign or found["additional_directories"]:
                 self.fleet.halt(f"unexpected model or tools: {found}", kill=True)
         elif kind == "system" and obj.get("subtype") == "api_retry":
             self.retries += 1
@@ -224,11 +226,14 @@ class Fleet:
         return "correct" if found and found[-1].replace(",", "").rstrip(".") == spec["answer"] else "wrong"
 
     def worker(self, index):
-        task, spec = self.pick(index)
+        task, spec = f"{self.prefix}-{index}", None
         try:
+            task, spec = self.pick(index)
             row = self.solve(task, spec)
         except Exception as error:  # Keep the row; losing it would hide a failure from the summary.
-            row = dict(task=task, name=spec["name"], outcome="infrastructure", error=f"runner: {error!r}")
+            row = dict(task=task, name=spec and spec["name"], outcome="infrastructure", error=f"runner: {error!r}")
+            if not spec:
+                self.halt(f"task {index} cannot be described: {error!r}")  # Nor can the others, most likely.
         with self.lock:
             self.rows.append(row)
             with open(self.out / "runs.jsonl", "a") as file:
@@ -261,7 +266,14 @@ class Fleet:
     def play(self, task, spec):
         """Run one client to its end, or return None if the run was stopped first."""
         self.client.call("POST", f"/tasks/{task}/usage", active=True)
-        run, start, late = self.follow(task, spec), time.monotonic(), threading.Event()
+        run = self.follow(task, spec)
+        try:
+            return self.attend(run, task, spec)
+        finally:
+            run.close()
+
+    def attend(self, run, task, spec):
+        start, late = time.monotonic(), threading.Event()
         with open(self.out / f"{task}.jsonl", "w") as log, open(self.out / f"{task}.err", "w") as err:
             with self.lock:  # halt takes the same lock, so it sees every client and none starts after it.
                 proc = None if self.stop.is_set() else subprocess.Popen(
@@ -270,7 +282,6 @@ class Fleet:
                 self.procs |= {proc} - {None}
                 run.proc = proc
             if not proc:
-                run.close()
                 return None
             timer = threading.Timer(self.cfg["task_seconds"], lambda: (late.set(), proc.kill()))
             timer.start()
@@ -293,7 +304,6 @@ class Fleet:
             finally:
                 timer.cancel()
                 proc.kill()
-                run.close()
                 proc.stdout.close()
                 with self.lock:
                     self.procs.discard(proc)
@@ -305,7 +315,7 @@ class Fleet:
         try:
             return proc.wait(10)
         except subprocess.TimeoutExpired:
-            proc.terminate()  # Lets it release its locks; play() kills it if this is not enough.
+            proc.terminate()  # Lets it release its locks; attend() kills it if this is not enough.
         try:
             proc.wait(5)
         except subprocess.TimeoutExpired:

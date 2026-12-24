@@ -75,17 +75,19 @@ class Watched(agents.Run):
         self.base = {name: first[name] for name in ("cpu_seconds", "solve_seconds")}
         self.used = dict(cpu_seconds=0, solve_seconds=0)
         self.write()
-        self.thread = threading.Thread(target=self.watch)
+        self.thread = threading.Thread(target=self.watch, daemon=True)
         self.thread.start()
 
     def event(self, obj):
         if obj.get("type") == "stream_event":
             event = obj["event"]
             if event["type"] == "message_start":
-                self.last = event["message"]["id"]
-                self.tokens[self.last] = 0
+                with self.lock:  # The watcher adds these numbers up.
+                    self.last = event["message"]["id"]
+                    self.tokens[self.last] = 0
             elif event["type"] == "message_delta" and self.last:
-                self.tokens[self.last] = (event.get("usage") or {}).get("output_tokens") or 0
+                with self.lock:
+                    self.tokens[self.last] = (event.get("usage") or {}).get("output_tokens") or 0
             else:
                 return
             self.write()
@@ -228,7 +230,7 @@ class Freehand(agents.Fleet):
         run.cut |= late
         if run.cut:
             return "complete"
-        return "client error" if code or run.error else "complete"
+        return "infrastructure" if code or run.error else "complete"
 
     def solve(self, task, spec):
         try:

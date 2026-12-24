@@ -208,10 +208,29 @@ class FleetTests(unittest.TestCase):
 
     def test_failed_client_start_closes_the_task(self):
         self.fleet.client = Broker()
-        with unittest.mock.patch("subprocess.Popen", side_effect=FileNotFoundError("claude")):
+        with unittest.mock.patch("subprocess.Popen", side_effect=FileNotFoundError("claude")), \
+                unittest.mock.patch.object(agents.Run, "close") as close:
             self.fleet.worker(0)
+        close.assert_called_once()
         self.assertEqual(self.fleet.client.calls[-1][1], "/tasks/p-0/finish")
         self.assertEqual(self.fleet.rows[0]["outcome"], "infrastructure")
+
+    def test_a_task_that_cannot_be_described_is_reported(self):
+        with unittest.mock.patch.object(self.fleet, "pick", side_effect=ValueError("bad case")):
+            self.fleet.worker(0)
+        self.assertEqual(self.fleet.rows[0]["outcome"], "infrastructure")
+        self.assertIn("bad case", self.fleet.reason)
+
+    def test_foreign_plugins_and_directories_stop_the_run(self):
+        init = dict(type="system", subtype="init", apiKeySource="none", model=self.fleet.cfg["model"],
+                    tools=list(self.fleet.tools), mcp_servers=[dict(name="lab")], skills=[], slash_commands=[],
+                    plugins=[dict(name="x", path="builtin")], additional_directories=[])
+        agents.Run(self.fleet).event(init)
+        self.assertIsNone(self.fleet.reason)
+        for change in (dict(plugins=[dict(name="x", path="/home/x")]), dict(additional_directories=["/home/x"])):
+            self.fleet.reason = None
+            agents.Run(self.fleet).event(init | change)
+            self.assertIn("unexpected", self.fleet.reason)
 
     def test_incomplete_configuration_is_refused(self):
         path = self.fleet.out / "bad.json"
@@ -300,7 +319,7 @@ class FleetTests(unittest.TestCase):
 
     def test_shipped_configurations_load(self):
         agents.load(ROOT / "configs/agentq/haiku-large.json")
-        for name in ("smoke", "pilot", "dedicated"):
+        for name in ("smoke", "pilot", "dedicated", "freehand-host"):
             config.load(ROOT / f"configs/agentq/{name}.json")
 
 
