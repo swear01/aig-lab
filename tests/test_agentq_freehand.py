@@ -148,7 +148,7 @@ class RunTests(Folder):
         return watched
 
     def ask(self, watched, name, tokens):
-        for event in (dict(type="message_start", message=dict(id=name)), dict(type="message_delta", usage=dict(output_tokens=tokens))):
+        for event in (dict(type="message_start", message=dict(id=name, model=CFG["model"])), dict(type="message_delta", usage=dict(output_tokens=tokens))):
             watched.event(dict(type="stream_event", event=event))
 
     def until(self, check):
@@ -225,7 +225,7 @@ class RunTests(Folder):
     def test_refusals_are_counted_and_an_invalid_run_is_not_repeated(self):
         watched = self.follow()
         for reason in ("refusal", "end_turn"):
-            watched.event(dict(type="stream_event", event=dict(type="message_start", message=dict(id=reason))))
+            watched.event(dict(type="stream_event", event=dict(type="message_start", message=dict(id=reason, model=CFG["model"]))))
             watched.event(dict(type="stream_event", event=dict(type="message_delta", delta=dict(stop_reason=reason))))
         self.assertEqual(watched.refusals, 1)
         folder = self.out / "case"
@@ -233,6 +233,24 @@ class RunTests(Folder):
             (folder / f"attempt-{number}").mkdir(parents=True)
             (folder / f"attempt-{number}/run.json").write_text(json.dumps(dict(outcome=outcome)))
             self.assertEqual(run.settled(folder), settled)
+
+    def test_a_refusal_that_ends_the_client_is_a_result(self):
+        watched = self.follow()
+        watched.checked = True
+        for reason, expected in (("refusal", "complete"), ("end_turn", "infrastructure")):  # Both clients end with an error.
+            watched.event(dict(type="stream_event", event=dict(type="message_start", message=dict(id=reason, model=CFG["model"]))))
+            watched.event(dict(type="stream_event", event=dict(type="message_delta", delta=dict(stop_reason=reason))))
+            self.assertEqual(self.fleet.outcome({}, watched, 1, False), expected)
+        watched.proc.kill.assert_not_called()
+
+    def test_a_client_that_changes_its_model_is_ended(self):
+        for event in (dict(type="system", subtype="model_refusal_fallback", fallback_model="other"),
+                      dict(type="stream_event", event=dict(type="message_start", message=dict(id="a", model="other")))):
+            watched = self.follow()
+            watched.checked = True
+            watched.event(event)
+            watched.proc.kill.assert_called()
+            self.assertEqual(self.fleet.outcome({}, watched, -9, False), "invalid")
 
     def test_a_wrong_stored_circuit_stops_the_batch(self):
         task, spec = self.fleet.pick(0)
