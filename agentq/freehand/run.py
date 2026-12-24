@@ -195,13 +195,24 @@ class Watched(agents.Run):
 class Freehand(agents.Fleet):
     tools = "mcp__lab__shell", "mcp__lab__wait", "mcp__lab__submit"
 
-    def __init__(self, cfg, socket, out, prefix, jobs, home, output_bytes):
+    def __init__(self, cfg, socket, out, prefix, jobs, home, output_bytes, choose=None):
         super().__init__(cfg, socket, out, prefix, len(jobs), home=home)
+        self.choose = choose  # Returns the runs of newly chosen cases, and whether more cases may still follow.
         self.jobs, self.chunk, self.followed = jobs, output_bytes - 64, {}
         self.kit, self.flags = kit.files(**cfg["search"])
         self.codex = cfg["client"] == "codex"
         if self.codex:
             self.tools = "shell", "wait", "submit"
+
+    def more(self):
+        if not self.choose:
+            return False
+        jobs, going = self.choose()
+        self.jobs += jobs
+        self.total = len(self.jobs)
+        if going and not jobs:
+            self.stop.wait(self.cfg["watch_seconds"])
+        return bool(jobs) or going
 
     def pick(self, index):
         code, name, seed = self.jobs[index]
@@ -327,16 +338,16 @@ def settled(folder):
 
 
 def refused(batch):
-    """The cases of a batch in which any run ended with a refusal, whatever its result. All runs of the batch
-    must have ended, so that the choice cannot depend on when it is made."""
-    cfg, found = read(batch / "batch.json")["config"], {}
+    """The cases of a batch in which any run so far ended with a refusal, whatever its result, and whether all runs
+    have ended. A case never leaves the choice, so asking until the batch has ended gives the same cases at any pace."""
+    cfg, found, ended = read(batch / "batch.json")["config"], {}, True
     for name, folder in cfg["cases"].items():
-        runs = [batch / name / f"{MODE}-{seed}/run.json" for seed in cfg["seeds"]]
-        if missing := [str(path) for path in runs if not path.exists()]:
-            raise ValueError(f"unfinished runs: {missing}")
-        if any(read(path)["refused"] for path in runs):
+        paths = [batch / name / f"{MODE}-{seed}/run.json" for seed in cfg["seeds"]]
+        runs = [read(path) for path in paths if path.exists()]
+        ended &= len(runs) == len(paths)
+        if any(run["refused"] for run in runs):
             found[name] = folder
-    return found
+    return found, ended
 
 
 def totals(out, cfg):
@@ -367,7 +378,7 @@ def main(kind=Freehand):
     parser.add_argument("--out", required=True, type=Path, help="batch directory outside the repository")
     parser.add_argument("--prefix", required=True, help="start of each task id; neutral, since the container shows it")
     parser.add_argument("--seeds", required=True, type=int, nargs="+", help="the repeats to run now")
-    parser.add_argument("--refused-in", type=Path, help="run only the cases with a refusal in this batch")
+    parser.add_argument("--refused-in", type=Path, help="run only the cases with a refusal in this batch, which may still be running")
     parser.add_argument("--first", type=int, help="open only this many runs")
     args = parser.parse_args()
     cfg, broker, out = load(args.config), config.load(args.broker_config), args.out.resolve()
@@ -376,12 +387,13 @@ def main(kind=Freehand):
         parser.error("this batch needs --refused-in to choose its cases")
     if args.refused_in:
         first = args.refused_in.resolve()
-        source, chosen = read(first / "batch.json"), refused(first)
+        source = read(first / "batch.json")
         if differ := [name for name in SAME if cfg[name] != source["config"][name]]:
             parser.error(f"the two batches would work under different conditions: {differ}")
-        if not chosen:
-            parser.error("no case was refused")
-        cfg["cases"] = chosen
+        if args.first:
+            parser.error("--first cannot limit a batch that chooses its cases")
+        numbers = {name: number for number, name in enumerate(source["config"]["cases"], 1)}
+        cfg["cases"] = read(out / "batch.json")["config"]["cases"] if (out / "batch.json").exists() else {}
         first = dict(batch=str(first), commit=source["commit"], model=source["config"]["model"])
     if out.is_relative_to(ROOT):
         parser.error("--out must be outside the repository")
@@ -394,23 +406,42 @@ def main(kind=Freehand):
     os.umask(0o077)
     out.mkdir(parents=True, exist_ok=True)
     kits, _ = kit.files(**cfg["search"])
+    digest = lambda folder: kit.digests(kit.case(ROOT / folder)[1])
     record = dict(
         config=cfg, refused_in=first, broker=broker, commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
         client_host=platform.node(), client_version=subprocess.check_output([cfg["client"], "--version"], text=True).strip(),
         execution_host=read(args.host), kit=kit.digests(kits),
-        cases={name: kit.digests(kit.case(ROOT / folder)[1]) for name, folder in cfg["cases"].items()})
+        cases={name: digest(folder) for name, folder in cfg["cases"].items()})
     path = out / "batch.json"
     old = read(path) if path.exists() else dict(record, starts=[])
     if any(old[name] != record[name] for name in record):
         parser.error(f"the batch was started with another {[name for name in record if old[name] != record[name]]}")
     old["starts"].append(dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), seeds=args.seeds))
     dump(path, old)
-    jobs = [(f"t{number:02d}", name, seed) for seed in args.seeds for number, name in enumerate(cfg["cases"], 1)
-            if not settled(out / name / f"{MODE}-{seed}")]
+    if not first:
+        numbers = {name: number for number, name in enumerate(cfg["cases"], 1)}
+
+    def runs(cases):
+        return [(f"t{numbers[name]:02d}", name, seed) for seed in args.seeds for name in cases
+                if not settled(out / name / f"{MODE}-{seed}")]
+
+    def choose():
+        """Add the cases refused since the last call. The record says once no more can follow."""
+        chosen, ended = refused(args.refused_in)
+        new = {name: folder for name, folder in chosen.items() if name not in cfg["cases"]}
+        if new or ended != old.get("choice_ended"):
+            cfg["cases"] |= new
+            old["config"]["cases"] = dict(cfg["cases"])
+            old["cases"] |= {name: digest(folder) for name, folder in new.items()}
+            old["choice_ended"] = ended
+            dump(path, old)
+        return runs(new), not ended
+
+    jobs = runs(cfg["cases"])
     if args.first:
         jobs = jobs[:args.first]
     fleet = kind(cfg, args.socket.resolve(), out, args.prefix, jobs, args.client_home.resolve(),
-                     broker["service"]["output_bytes"])
+                 broker["service"]["output_bytes"], choose if first else None)
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: fleet.halt("interrupted", kill=True))
     summary = fleet.run() | dict(batch=totals(out, cfg))

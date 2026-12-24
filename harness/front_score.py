@@ -62,6 +62,8 @@ def load(folder):
     """{case: {seed: points}} from a complete relay batch or function baseline batch."""
     record = read(folder / "batch.json")
     relay = "batch" not in record
+    if record.get("refused_in") and not record.get("choice_ended"):
+        raise ValueError(f"more cases may still join this batch: {folder}")
     cfg = record["config"] if relay else record["batch"]
     modes = cfg["profiles" if relay else "starts"]
     if len(modes) != 1:

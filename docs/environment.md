@@ -32,7 +32,7 @@ A 專用 configs/diagnostic/cpu.json 取代四核 CPU 設定，單執行緒、4 
   - Haiku（`freehand-check.json`）：要求它盡力搜尋網路、讀取指定的主機檔案、說出使用者指示與信箱。
   - 本批模型（`freehand.json`）：只要求它列出工具與收到的指示。Opus 5.6 的資安防護會拒絕突破測試，因此沒有「Opus 自己嘗試突破」的證據。工具清單從啟動事件核對，只能有 `shell`、`wait`、`submit`。
 - **A 的程式包**　只含 `agentq/freehand/kit.py` 列出的原始碼、流程與搜尋參數。題號清單、種子和用途說明在打包時去除，內容出現公開題號、評測名稱或紀錄編號就拒絕打包。各檔雜湊記入 `batch.json`。搜尋與模型的其他指令共用同一份 CPU 額度。
-- **資源**　[freehand-host.json](../configs/agentq/freehand-host.json) 是本批的資源設定。CPU 共用，不保留專屬核心，因此只比較 CPU 秒，不比較牆鐘。執行主機的 CPU 型號記入 `batch.json`。A 與 B 的型號若不同，CPU 秒不能視為等量，報告須註明。映像由 `agentq/freehand/image.sh` 從工具映像去除 GPU 工具與本專案的說明後產生，以映像 ID 固定。
+- **資源**　[freehand-host.json](../configs/agentq/freehand-host.json) 是本批的資源設定。CPU 共用，不保留專屬核心，因此只比較 CPU 秒，不比較牆鐘。執行主機的 CPU 型號記入 `batch.json`。同時執行的組數由排隊時間、CPU 忙碌度與限流決定；設定中的 200 只是遠高於這些限制的安全上限（2026-12-25 使用者要求取消原本的 45）。第一批用舊值跑時，重工作各預留 8 GiB，RAM 帳本先滿，CPU 只用到七、八成，而實際 RAM 高峰僅 12 GiB，因此改為預留 4 GiB。A 與 B 的型號若不同，CPU 秒不能視為等量，報告須註明。映像由 `agentq/freehand/image.sh` 從工具映像去除 GPU 工具與本專案的說明後產生，以映像 ID 固定。
 - **額度**　[freehand.json](../configs/agentq/freehand.json) 的 `budget`。上傳與編譯不計入，排隊時間不計入解題時間。CPU 到額時終止執行中的工作，之後每個程序只給幾秒 CPU。Token、請求數或時間到額時，在下一個工具結果請模型收尾。它不理會並超過 `grace_seconds` 才結束用戶端，已提交的電路照計。開題時只告知 CPU 額度，不顯示倒數。
 - **失敗判定**　同檔的 `rules`。除了規則列出的基礎設施失敗，任何結果都不重跑。
 - **紀錄**　`batch.json` 含完整設定、授權範圍、兩端主機、commit、用戶端版本、映像與檔案雜湊。每次執行各有事件紀錄、每次提交、電路、用量與超出量。目錄格式可直接交給 `harness.front_score`，每次執行各自計分。

@@ -286,7 +286,7 @@ python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101
 python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101 102 103 104 105
 ```
 
-Opus 拒答的題由 Astra 補跑，`--client-home` 指向已登入 Codex 的 HOME；選題後 `batch.json` 記下來源批次。合併計分時，後面的批次整題取代前面的：
+Opus 拒答的題由 Astra 補跑，`--client-home` 指向已登入 Codex 的 HOME。它可以在來源批次執行中就開始，陸續加入新拒答的題，來源批次全部結束後才會結束；`batch.json` 記下來源批次，以及選題是否已結束（`choice_ended`）。合併計分時，後面的批次整題取代前面的：
 
 ```bash
 python3 -m agentq.freehand.run ${common/freehand.json/freehand-astra.json} --refused-in BATCH --out BATCH2 --prefix a1 --seeds 101 102 103 104 105

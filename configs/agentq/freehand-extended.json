@@ -24,7 +24,7 @@
   "image": "freehand",
   "scale": {
     "start": 15,
-    "max": 45,
+    "max": 200,
     "every_seconds": 60,
     "grow": 0.5,
     "grow_settled": 0.1,
