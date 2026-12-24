@@ -317,26 +317,18 @@ struct Engine {
     bool analysed = false;
     int target = 0;        // required depth
     Ints required, users;
-    vector<Ints> fanout;
     vector<char> above;    // transitive fanout of the current node
     void analyse(int depth) {
         if (analysed && depth == target) return;
         analysed = true, target = depth;
         int n = g.size();
         required.assign(n, depth), users.assign(n, 0);
-        fanout.assign(n, {});
         for (int x : g.outs) users[x >> 1]++;
         for (int k = n - 1; k > NI; k--)
             for (int x : {g.a[k] >> 1, g.b[k] >> 1}) {
                 required[x] = min(required[x], required[k] - 1);
                 users[x]++;
-                fanout[x].push_back(k);
             }
-    }
-    int critical() const {
-        int c = 0;
-        for (int k = NI + 1; k < g.size(); k++) c += g.level[k] > required[k];
-        return c;
     }
     // Gates freed when node k is replaced and the kept nodes stay.
     int freed(int k, const int *keep, int nkeep) {
@@ -703,12 +695,13 @@ struct Engine {
     }
 
     // Irredundant cover of a function between `on` and `upper` over variables below n (Minato-Morreale).
+    // Gives up once there are more than `limit` cubes; the result is then meaningless.
     struct Cube { unsigned pos, neg; };
-    static vector<u64> cover(const vector<u64> &on, const vector<u64> &upper, int n, vector<Cube> &cubes) {
+    static vector<u64> cover(const vector<u64> &on, const vector<u64> &upper, int n, vector<Cube> &cubes, size_t limit) {
         size_t m = on.size();
         bool none = true, all = true;
         for (size_t i = 0; i < m; i++) none &= !on[i], all &= !~upper[i];
-        if (none) return vector<u64>(m, 0);
+        if (none || cubes.size() > limit) return vector<u64>(m, 0);
         if (all) { cubes.push_back({0, 0}); return vector<u64>(m, ~0ull); }
         int v = n - 1;
         static const u64 M[] = {0xaaaaaaaaaaaaaaaaull, 0xccccccccccccccccull, 0xf0f0f0f0f0f0f0f0ull,
@@ -723,14 +716,14 @@ struct Engine {
         size_t h = on0.size(), first = cubes.size();
         vector<u64> x(h), y(h), z(h), up(h);
         for (size_t i = 0; i < h; i++) x[i] = on0[i] & ~up1[i], y[i] = on1[i] & ~up0[i];
-        vector<u64> c0 = cover(x, up0, v, cubes);
+        vector<u64> c0 = cover(x, up0, v, cubes, limit);
         size_t second = cubes.size();
-        vector<u64> c1 = cover(y, up1, v, cubes);
+        vector<u64> c1 = cover(y, up1, v, cubes, limit);
         size_t third = cubes.size();
         for (size_t i = first; i < second; i++) cubes[i].neg |= 1u << v;
         for (size_t i = second; i < third; i++) cubes[i].pos |= 1u << v;
         for (size_t i = 0; i < h; i++) z[i] = (on0[i] & ~c0[i]) | (on1[i] & ~c1[i]), up[i] = up0[i] & up1[i];
-        vector<u64> c2 = cover(z, up, v, cubes), r(m);
+        vector<u64> c2 = cover(z, up, v, cubes, limit), r(m);
         if (v >= 6) for (size_t i = 0; i < h; i++) r[i] = c0[i] | c2[i], r[h + i] = c1[i] | c2[i];
         else r[0] = ((c0[0] | c2[0]) & ~M[v]) | ((c1[0] | c2[0]) & M[v]);
         return r;
@@ -800,8 +793,9 @@ struct Engine {
             vector<u64> upper(m);
             for (size_t i = 0; i < m; i++) upper[i] = phase ? ~on[i] : ~off[i];
             vector<Cube> cubes;
-            cover(phase ? off : on, upper, n, cubes);
-            if (cubes.size() > param("cubes")) continue;
+            size_t limit = param("cubes");
+            cover(phase ? off : on, upper, n, cubes, limit);
+            if (cubes.size() > limit) continue;
             Ints sum;
             for (const Cube &q : cubes) {
                 Ints product;
