@@ -327,14 +327,14 @@ def settled(folder):
 
 
 def refused(batch):
-    """The cases of a batch in which any run ended with a refusal, whatever its result. All runs of a case
+    """The cases of a batch in which any run ended with a refusal, whatever its result. All runs of the batch
     must have ended, so that the choice cannot depend on when it is made."""
     cfg, found = read(batch / "batch.json")["config"], {}
     for name, folder in cfg["cases"].items():
         runs = [batch / name / f"{MODE}-{seed}/run.json" for seed in cfg["seeds"]]
-        if any(path.exists() and read(path)["refused"] for path in runs):
-            if missing := [str(path) for path in runs if not path.exists()]:
-                raise ValueError(f"unfinished runs: {missing}")
+        if missing := [str(path) for path in runs if not path.exists()]:
+            raise ValueError(f"unfinished runs: {missing}")
+        if any(read(path)["refused"] for path in runs):
             found[name] = folder
     return found
 

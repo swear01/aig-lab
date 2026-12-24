@@ -13,7 +13,7 @@
     "infrastructure": "The container, broker, network, tool server or runner failed, or the client ended with an error other than a refusal, including a provider limit. The attempt is kept and reported separately, no new run opens, and the case may be repeated from the start after the cause is known.",
     "invalid": "Another model, a provider-side tool or a helper was used, or the provider moved the conversation to another model. The client is ended at once. The attempt is kept and reported, no new run opens, and the case is not repeated in this batch.",
     "memory": "A job that exceeds the RAM it asked for fails with a message to the model. This is part of the run, not an infrastructure failure.",
-    "choice": "A case is run if any run of Opus on it ended with a refusal, after all its runs have ended. All seeds are run again in new conversations. Astra gets no circuit or record of Opus."
+    "choice": "A case is run if any run of Opus on it ended with a refusal, after all runs of that batch have ended. All seeds are run again in new conversations. Astra gets no circuit or record of Opus."
   },
   "client": "codex",
   "model": "gpt-6.3-astra",

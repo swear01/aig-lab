@@ -37,13 +37,17 @@ class ChoiceTests(Folder):
             profiles=["freehand"], seeds=[1, 2], cases={name: f"data/{name}" for name in cases}))))
         return folder
 
-    def test_a_case_with_any_refusal_is_chosen_once_all_its_runs_ended(self):
+    def test_a_case_with_any_refusal_is_chosen_once_the_batch_ended(self):
         runs = {("a", 1): (False, []), ("a", 2): (True, [(3, 9)]), ("b", 1): (False, []), ("b", 2): (False, [])}
         folder = self.batch("opus", runs)
         self.assertEqual(run.refused(folder), dict(a="data/a"))
-        (folder / "a/freehand-1/run.json").unlink()
-        with self.assertRaises(ValueError):
-            run.refused(folder)
+        for name in ("a", "b"):  # Also a case without a refusal so far may still get one.
+            path = folder / name / "freehand-1/run.json"
+            text = path.read_text()
+            path.unlink()
+            with self.assertRaises(ValueError):
+                run.refused(folder)
+            path.write_text(text)
 
     def test_the_hosts_probe_only_accepts_local_names(self):
         path = self.out / "hosts"
