@@ -683,7 +683,7 @@ class Circuit:
         plan = _plan(self.style["quotient_bits"], len(bits))
         direct = self.style["multiples"] == "direct"
         multiples = [y] * (1 << max(plan)) if direct else self._multiples(y, 1 << max(plan))
-        for i, take in enumerate(plan):
+        for take in plan:
             last = take == len(bits) and not remainder
             if direct and take > 1:
                 digit, rest = self._direct([*bits[-take:], *rest], y, take, 0, lambda c: 0, last)
@@ -1058,7 +1058,7 @@ def _known(name, choice):
 
 def styles(config):
     """Every combination of the listed choices, in a fixed order."""
-    if set(config) != {*STYLES, "margin"} or not config["margin"] >= 0:
+    if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
     for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
         if not all(_known(name, choice) for choice in choices):

@@ -87,6 +87,19 @@ class FunctionAigTest(unittest.TestCase):
                     records = fa.compile_case(case, truth, some, Path(directory) / "out")
                     self.assertTrue(records[0]["pareto"])
 
+    def test_direct_multiples_match_python(self):
+        # Every digit plan of division and roots, with and without a remainder.
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {
+            "multiples": ["direct"], "adder": ["ripple", "timed0"], "comparator": list(CHOICES["comparator"]),
+            "quotient_bits": list(CHOICES["quotient_bits"]), "root_bits": list(CHOICES["root_bits"])}
+        functions = {name: FUNCTIONS[name] for name in ("division", "constant divisor", "divmod", "square root")} | {
+            "quotient": ([6, 3], 6, "def f(a, b): return a // b if b else 63"),
+            "root and remainder": ([8], 9, "from math import isqrt\ndef f(a):\n r = isqrt(a)\n return r | (a - r * r) << 4")}
+        for name, (fields, outputs, source) in functions.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                case = self.write(directory, fields, outputs, source)
+                self.assertTrue(fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out"))
+
     def test_calibration_cases_compile_and_repeat(self):
         for name in CASES:
             case = ROOT / "data/baseline" / name
@@ -169,6 +182,9 @@ class FunctionAigTest(unittest.TestCase):
                 fa.styles(CONFIG | {"root_bits": [digits]})
         with self.assertRaisesRegex(ValueError, "margin"):
             fa.styles({k: v for k, v in CONFIG.items() if k != "margin"})
+        for margin in ("0.1", None, True, -1):
+            with self.subTest(margin), self.assertRaisesRegex(ValueError, "margin"):
+                fa.styles(CONFIG | {"margin": margin})
 
     def test_digit_plans(self):
         for choice, count, plan in ((1, 3, [1, 1, 1]), (3, 8, [2, 3, 3]), ("1-2", 6, [1, 2, 2, 1]),
