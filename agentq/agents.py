@@ -211,6 +211,9 @@ class Fleet:
                        AGENTQ_TOOLS=json.dumps(self.cfg["tools"]), AGENTQ_CALLS=str(self.cfg["tool_calls"]),
                        AGENTQ_HOLD=str(self.cfg["hold_seconds"]))
 
+    def environment(self, task):
+        return environment(self.cfg, self.home)
+
     def follow(self, task, spec):
         return Run(self)
 
@@ -262,7 +265,7 @@ class Fleet:
         with open(self.out / f"{task}.jsonl", "w") as log, open(self.out / f"{task}.err", "w") as err:
             with self.lock:  # halt takes the same lock, so it sees every client and none starts after it.
                 proc = None if self.stop.is_set() else subprocess.Popen(
-                    self.command(task, spec), cwd=self.out, env=environment(self.cfg, self.home),
+                    self.command(task, spec), cwd=self.out, env=self.environment(task),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
                 self.procs |= {proc} - {None}
                 run.proc = proc

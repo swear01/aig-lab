@@ -14,7 +14,8 @@
 | `configs/baseline/`, `harness/baseline*.py`, `data/baseline/` | Non-LLM baseline: a Yosys/ABC search under CPU budgets, from reference RTL or from the truth table, and its calibration cases. |
 | [`harness/`](../harness/README.md) | E0 development batch, model adapters, image packaging and offline audit. |
 | [`agentq/`](agentq.md) | Standalone execution service for many concurrent agents on one host: light and heavy lanes, RAM ledger, clocks and recovery. Not used by the harness. |
-| `configs/agentq/` | Its host configurations, synthetic load and small-model stress test. |
+| `agentq/freehand/` | Freehand pilot of [issue #88](protocol.md#寫程式與直接解題) on that service: batch runner, budgets, verified submissions, the packed search program, isolation check and image script. |
+| `configs/agentq/` | Its host configurations, synthetic load, small-model stress test and the Freehand batch (`freehand*.json`). |
 | `scripts/` | Generators, e.g. `generate_cases.py`. |
 | `data/` | Public, checked-in data (IWLS widths, family audit). |
 | `tests/` | `python3 -m unittest discover -s tests`. Docker tests skip without a local Docker and `python:3.12-slim`. |

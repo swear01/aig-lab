@@ -1,7 +1,7 @@
 {
   "purpose": "Dedicated host of the Freehand pilot (configs/agentq/freehand.json). The image comes from agentq/freehand/image.sh.",
   "images": {
-    "freehand": "sha256:64f9e0ba4b9b8d273c982039c7078c2676269e5c0c8e841d08b3e0c0f75b870e"
+    "freehand": "sha256:1842207da9501757fd704dffdfaa930e4ecd7252f08341da957123fa1fb1dead"
   },
   "container": {
     "slice": "agentq.slice",

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -182,6 +183,20 @@ class Freehand(agents.Fleet):
             FREEHAND_OUT=str(spec["attempt"]), FREEHAND_CASE=json.dumps(spec["case"]), FREEHAND_CHUNK=str(self.chunk),
             FREEHAND_SECONDS=str(self.cfg["budget"]["tail_process_seconds"])) + ["--include-partial-messages"]
 
+    def environment(self, task):
+        """Give each client its own copy of the home. The client tells the model the account's address, the working
+        directory, the platform and the date; the first becomes a placeholder and the others can be switched off."""
+        home = self.out / "homes" / task
+        home.mkdir(parents=True)
+        for path in self.home.iterdir():
+            if path.name not in (".claude.json", "cache"):
+                (home / path.name).symlink_to(path.resolve())
+        state = json.loads((self.home / ".claude.json").read_text())
+        state["oauthAccount"]["emailAddress"] = "user@example.com"
+        (home / ".claude.json").write_text(json.dumps(state))
+        return agents.environment(self.cfg, home) | dict(CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO="1",
+                                                         CLAUDE_CODE_DISABLE_CURRENT_DATE="1")
+
     def follow(self, task, spec):
         self.followed[task] = run = Watched(self, task, spec["attempt"])
         return run
@@ -203,6 +218,8 @@ class Freehand(agents.Fleet):
         except Exception as error:
             self.halt(f"infrastructure failure of {task}: {error!r}")
             raise
+        finally:
+            shutil.rmtree(self.out / "homes" / task, ignore_errors=True)
         if row["outcome"] == "not opened":
             return row
         run = self.followed[task]
@@ -245,16 +262,17 @@ def totals(out, cfg):
         nominal_usd=sum(run["client"].get("total_cost_usd") or 0 for run in runs))
 
 
-def main():
+def main(kind=Freehand):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--broker-config", required=True, type=Path, help="the file that the broker runs with")
     parser.add_argument("--host", required=True, type=Path, help="JSON facts about the execution host, for the record")
     parser.add_argument("--socket", required=True, type=Path)
-    parser.add_argument("--client-home", type=Path, help="local directory to use as the clients' HOME")
+    parser.add_argument("--client-home", required=True, type=Path, help="local HOME with a login; each client gets a copy")
     parser.add_argument("--out", required=True, type=Path, help="batch directory outside the repository")
     parser.add_argument("--prefix", required=True, help="start of each task id; neutral, since the container shows it")
     parser.add_argument("--seeds", required=True, type=int, nargs="+", help="the repeats to run now")
+    parser.add_argument("--first", type=int, help="open only this many runs")
     args = parser.parse_args()
     cfg, broker, out = load(args.config), config.load(args.broker_config), args.out.resolve()
     if out.is_relative_to(ROOT):
@@ -281,7 +299,9 @@ def main():
     dump(path, old)
     jobs = [(f"t{number:02d}", name, seed) for seed in args.seeds for number, name in enumerate(cfg["cases"], 1)
             if not (out / name / f"{MODE}-{seed}/run.json").exists()]
-    fleet = Freehand(cfg, args.socket.resolve(), out, args.prefix, jobs, args.client_home and args.client_home.resolve(),
+    if args.first:
+        jobs = jobs[:args.first]
+    fleet = kind(cfg, args.socket.resolve(), out, args.prefix, jobs, args.client_home.resolve(),
                      broker["service"]["output_bytes"])
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: fleet.halt("interrupted", kill=True))

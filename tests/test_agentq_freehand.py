@@ -207,6 +207,17 @@ class RunTests(Folder):
         self.assertEqual(front_score.load(self.out), dict(mix12={101: [(3, 7)]}))
         self.assertIsNone(self.fleet.reason)
 
+    def test_the_client_does_not_learn_the_account(self):
+        home = self.fleet.home = self.out / "login"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude.json").write_text(json.dumps(dict(oauthAccount=dict(emailAddress="me@private.org", id=1))))
+        env = self.fleet.environment("t")
+        self.assertEqual((Path(env["HOME"]) / ".claude").resolve(), (home / ".claude").resolve())
+        text = (Path(env["HOME"]) / ".claude.json").read_text()
+        self.assertNotIn("me@private.org", text)
+        self.assertEqual(json.loads(text)["oauthAccount"]["id"], 1)
+        self.assertEqual(env["CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO"], "1")
+
     def test_configuration_is_strict(self):
         path = self.out / "bad.json"
         for change in (dict(extra=1), dict(billing="api"), dict(seeds=[1, 1]), dict(cases={}), dict(profiles=["x"]),
