@@ -171,6 +171,18 @@ def main():
         if type(probability) not in (float, int) or not 0 <= probability <= 1 or any(
                 type(cfg.get(k)) is not int or cfg[k] <= 0 for k in ("joint_windows", "joint_literals")):
             parser.error("invalid joint window settings")
+    if "shared_window" in cfg:
+        wide = cfg["shared_window"]
+        if ("native_flags" not in cfg or cfg["profiles"] != ["joint"] or not 0 <= wide["probability"] <= 1
+                or any(type(wide[k]) is not int or wide[k] <= 0 for k in ("sides", "windows"))
+                or wide["windows"] > cfg["joint_windows"]):
+            parser.error("invalid shared window settings")
+    if "alternatives" in cfg:
+        alt = cfg["alternatives"]
+        if (not 0 <= alt["resume_probability"] <= 1
+                or any(type(alt[k]) is not int or alt[k] < 1 for k in ("capacity", "stagnation"))
+                or type(alt["depth_slack"]) is not int or not 0 <= alt["depth_slack"] <= 100000):
+            parser.error("invalid alternatives settings")
     if "native_flags" in cfg:
         if set(cfg["profiles"]) - {"joint", "spread", "walk"}:
             parser.error("native backend supports joint, spread and walk only")

@@ -2,6 +2,7 @@
 // independent Python verifier remains authoritative for all exported graphs.
 #pragma once
 #include <charconv>
+#include <chrono>
 #include <string>
 #include <string_view>
 
@@ -20,6 +21,10 @@ struct Move {
     Expr first{};
     int outer = -1, v = 0;
     Expr second{};
+    // A shared product optionally feeds an inverted-input extension.
+    // Endpoint expressions can refer to these new nodes by their dense IDs.
+    Expr product{};
+    int extension = -1;
 };
 struct Circuit {
     int inputs;
@@ -75,6 +80,10 @@ struct Circuit {
         };
         auto expr = [&](Expr e) { return e.y < 0 ? e.x : add(e.x,e.y); };
         int count = gates.size();
+        if (m.product.y >= 0) {
+            int base = expr(m.product);
+            if (m.extension >= 0) add(m.extension,base^1);
+        }
         int u = expr(m.first);
         if (m.outer >= 0) u = add(m.outer,u^1);
         u ^= m.first.phase;

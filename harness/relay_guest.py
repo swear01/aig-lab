@@ -14,6 +14,7 @@ from harness.baseline_guest import size
 from harness.containers import cpu, read as read_cgroup
 from harness import relay_joint
 from harness.relay_abc import Session
+from harness.relay_escape import Alternatives
 from harness.relay_logic import Window, cpu_pairs
 
 
@@ -68,6 +69,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         rng = random.Random(f"{seed}:{index}")
         stats = Counter()
         exact = index >= cfg["abc_workers"] and mode not in ("short", "mixed")
+        archive = Alternatives(cfg["alternatives"]) if exact and "alternatives" in cfg else None
         current = None
         balanced = mode in ("spread", "joint")
         cached = None
@@ -86,12 +88,16 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                         current = min(front, key=lambda g: (max(0, g[2] - depth), g[1]))
                     else:
                         current = rng.choice(front)
-                anchor = current[1]
-                bucket = current[2]
+                if archive:
+                    current, anchor, bucket = archive.restart(current, rng, stats)
+                else:
+                    anchor, bucket = current[1:]
                 steps = 0
             steps += 1
             began = time.monotonic()
             if exact:
+                if archive:
+                    archive.misses += 1
                 deadline = time.monotonic() + remaining_time()
                 joint = mode == "joint" and rng.random() < cfg["joint_probability"]
                 if native:
@@ -149,12 +155,21 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 if op in ("neutral", "grow") and trial[1] > anchor + cfg["growth"]:
                     current = None
                     continue
+                if op.startswith("wide_") and (trial[1] > anchor + cfg["growth"]
+                                              or trial[2] > bucket + (archive.slack if archive else 0)):
+                    current = None
+                    continue
                 if keep(front, trial):
+                    if archive:
+                        archive.misses = 0
                     stats[op + "_front"] += 1
                     current = trial
                     anchor = trial[1]
                     bucket = trial[2]
-                elif trial[1] <= anchor + cfg["growth"] and trial[2] <= max(current[2], depth):
+                elif archive and trial[1] <= anchor + cfg["growth"] and trial[2] <= bucket + archive.slack:
+                    archive.remember(trial, anchor, bucket, stats)
+                    current = trial
+                elif not archive and trial[1] <= anchor + cfg["growth"] and trial[2] <= max(current[2], depth):
                     # Charge off-front steps to the point that funded this walk.
                     current = trial
                 else:

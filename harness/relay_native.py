@@ -10,30 +10,38 @@ class Native:
         self.lib = C.CDLL(str(path))
         graph = [C.c_char_p, C.c_size_t]
         words = C.POINTER(C.c_uint64)
-        self.lib.search.argtypes = graph + [C.POINTER(C.c_int), C.c_uint32, C.c_double,
+        self.lib.search_v2.argtypes = graph + [C.POINTER(C.c_int), C.c_uint32, C.c_double,
                                             words, C.POINTER(C.c_char), C.c_size_t]
         self.lib.probe.argtypes = graph + [C.c_int]*5 + [words, C.c_size_t]
 
     def step(self, graph, cfg, rng, deadline, stats, joint):
-        limits = (C.c_int * 5)(cfg["targets"], cfg["divisors"], cfg["outer_literals"],
-                              cfg["joint_windows"] if joint else 0, cfg["joint_literals"] if joint else 0)
-        result = (C.c_uint64 * 8)()
-        # Each gate uses 2–6 bytes; 3x plus slack covers two extra gates.
+        wide = cfg.get("shared_window") if joint else None
+        if wide and rng.random() >= wide["probability"]:
+            wide = None
+        limits = (C.c_int * 8)(cfg["targets"], cfg["divisors"], cfg["outer_literals"],
+                              cfg["joint_windows"] if joint else 0, cfg["joint_literals"] if joint else 0,
+                              wide["windows"] if wide else 0, wide["sides"] if wide else 0,
+                              cfg["alternatives"]["depth_slack"] if wide and "alternatives" in cfg else 0)
+        result = (C.c_uint64 * 11)()
+        # Each gate uses 2–6 bytes; 3x plus slack covers four extra gates.
         # AIGER allows 256 output lines
         # and each new output literal fits in six digits plus newline.
         output = C.create_string_buffer(3 * len(graph) + 256 * 7 + 128)
         seconds = deadline - time.monotonic()
         if seconds <= 0:
             return None
-        size = self.lib.search(graph, len(graph), limits, rng.getrandbits(cfg["seed_bits"]),
+        size = self.lib.search_v2(graph, len(graph), limits, rng.getrandbits(cfg["seed_bits"]),
                                seconds, result, output, len(output))
         if size < 0:
             raise RuntimeError("native search failed")
-        targets, pairs, windows, original, dual, literal, area, depth = result
-        stats.update(targets=targets, pairs=pairs, windows=windows)
+        targets, pairs, windows, original, dual, literal, area, depth, tested, constraints, added = result
+        stats.update(targets=targets, pairs=pairs, windows=windows, wide_tests=tested, constraints=constraints)
         if not size:
             return None
-        if dual:
+        if added:
+            stats[f"wide_{added}"] += 1
+            op = "wide_shrink" if area < original else "wide_neutral" if area == original else "wide_grow"
+        elif dual:
             op = "joint_shrink" if area < original else "joint_neutral"
         elif literal:
             op = "delete"
