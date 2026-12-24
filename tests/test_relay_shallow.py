@@ -79,11 +79,15 @@ class ShallowTest(unittest.TestCase):
                        lambda s: s["search"].update(growth=0), lambda s: s["search"].update(dive_probability=2),
                        lambda s: s.update(schedule=[["shallow", 0.5]]),
                        lambda s: s.update(schedule=[["relay", 0.5], ["shallow", 0.5], ["relay", 1]]),
+                       lambda s: s["search"].update(stride=float("inf")), lambda s: s.update(schedule=[["shallow"]]),
                        lambda s: s.update(schedule=[["other", 1]])):
             cfg = copy.deepcopy(self.cfg)
             change(cfg["shallow"])
             with self.assertRaises((KeyError, ValueError)):
                 check(cfg)
+        for budget in ("cpu_seconds", "wall_seconds"):
+            with self.assertRaises(ValueError):
+                check({k: v for k, v in self.cfg.items() if k != budget})
 
 
 if __name__ == "__main__":

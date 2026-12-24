@@ -18,6 +18,7 @@ order; each stage ends when the container has used that share of `cpu_seconds`.
 """
 
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -34,6 +35,10 @@ RATES = {"start_probability", "dive_probability", "uphill_probability"}
 SCALES = {"exchange_low", "exchange_high", "growth", "depth_bias", "stride"}
 
 
+def positive(value):
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
 def check(cfg):
     """Validate the `shallow` settings of a batch configuration."""
     own = cfg["shallow"]
@@ -43,15 +48,17 @@ def check(cfg):
         raise ValueError("flags must be compiler flags")
     search = own["search"]
     if (any(type(search[k]) is not int or search[k] < 0 for k in COUNTS)
-            or any(not 0 <= search[k] <= 1 for k in RATES) or any(type(search[k]) not in (int, float) or not search[k] > 0 for k in SCALES)
+            or any(not 0 <= search[k] <= 1 for k in RATES) or any(not positive(search[k]) for k in SCALES)
             or not 3 <= search["cut_leaves"] <= 16):
         raise ValueError("invalid shallow search settings")
+    if not all(isinstance(entry, list) and len(entry) == 2 for entry in own["schedule"]):
+        raise ValueError("schedule entries must be [stage, share]")
     shares = [share for _, share in own["schedule"]]
     if (not shares or {stage for stage, _ in own["schedule"]} - {"shallow", "relay"} or shares[-1] != 1
             or shares[0] <= 0 or any(a >= b for a, b in zip(shares, shares[1:]))):
         raise ValueError("schedule shares must increase to 1")
-    if "cpu_seconds" not in cfg:
-        raise ValueError("the shallow schedule needs cpu_seconds")
+    if not all(positive(cfg.get(k)) for k in ("cpu_seconds", "wall_seconds")):
+        raise ValueError("the shallow schedule needs positive cpu_seconds and wall_seconds")
 
 
 def search(binary, out, cfg, seed, depth, starts, seconds, wall):
@@ -83,6 +90,7 @@ def run(cfg, mode, seed, starts, depth, work):
             paths.append(work / f"front-{i}-{j}.aig")
             paths[-1].write_bytes(graph)
         # Stages draw different random numbers but stay reproducible in the settings of one run.
+        # Seeds of neighbouring runs stay apart for schedules below 1000 stages.
         number = 1000 * seed + i
         if stage == "relay":
             found, report = relay_guest.run(dict(cfg, cpu_seconds=until, wall_seconds=wall), mode, number, paths, depth)
