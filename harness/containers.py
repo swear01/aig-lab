@@ -100,8 +100,8 @@ def read():
     }
 
 
-def validate(values, version, profile, cpuset):
-    slots.validate_cgroup(values, profile, cpuset)
+def validate(values, version, profile, cpuset, *, shared=False):
+    slots.validate_cgroup(values, profile, cpuset, shared=shared)
     if version == "v1":
         peak = values["memory.peak"]
         if type(peak) is not int or peak <= 0:  # Forced charges can pass the limit slightly.

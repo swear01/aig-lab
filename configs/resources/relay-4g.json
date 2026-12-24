@@ -1,0 +1,9 @@
+{
+  "purpose": "Model-free relay search: 4 CPU, 4 GiB. Observed peaks stay below 0.4 GiB in 60 CPU-second runs.",
+  "cpus": 4,
+  "memory_mib": 4096,
+  "pids": 4096,
+  "shm_mib": 64,
+  "tmpfs_mib": {"task": 16, "work": 1024, "tmp": 256},
+  "gpus": []
+}

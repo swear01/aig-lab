@@ -35,6 +35,14 @@ def _cores(cpuset, size=None):
     return cores
 
 
+def cores(cpuset):
+    return _cores(cpuset)
+
+
+def online():
+    return _cores((CPU_ROOT / "online").read_text().strip())
+
+
 def validate_slots(profile, cpusets):
     if not isinstance(cpusets, list) or not cpusets:
         raise ValueError("expected a nonempty list of CPU slots")
@@ -121,13 +129,12 @@ def check_topology(profile, cpusets, cpu_layout=None):
             _check_l2(cpu, cores)
 
 
-def check_whole_cores(profile, cpusets):
-    """Each slot must own every SMT thread of its cores. validate_slots checks overlaps."""
-    for cpuset in cpusets:
-        cores = _cores(cpuset, math.ceil(profile["cpus"]))
-        for cpu in sorted(cores):
-            if not _siblings(cpu) <= cores:
-                raise ValueError(f"slot {cpuset} holds only part of the core of CPU {cpu}")
+def check_whole_cores(cpuset):
+    """A slot or pool must own every SMT thread of its cores."""
+    owned = _cores(cpuset)
+    for cpu in sorted(owned):
+        if not _siblings(cpu) <= owned:
+            raise ValueError(f"{cpuset} holds only part of the core of CPU {cpu}")
 
 
 def gpu_status(*, timeout=None):
@@ -202,6 +209,13 @@ def reserve(profile, cpuset, cpu_layout=None):
         check_topology(profile, [cpuset], cpu_layout)
         if cpuset == cpu_layout["p_cpus"]:
             cores.update(_cores(cpu_layout["p_siblings"]))
+    with lock_cpus(cores):
+        yield
+
+
+@contextmanager
+def lock_cpus(cores):
+    """Hold one host lock per logical CPU, shared by slots and pools."""
     LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as stack:
         for cpu in sorted(cores):
@@ -235,11 +249,12 @@ print(json.dumps(values))
 """
 
 
-def validate_cgroup(values, profile, cpuset):
+def validate_cgroup(values, profile, cpuset, *, shared=False):
+    """A shared cpuset may hold more CPUs than the profile's quota."""
     quota, period = map(int, values["cpu.max"].split())
     if period <= 0 or Fraction(quota, period) != Fraction(str(profile["cpus"])):
         raise ValueError(f"unexpected cpu.max {values['cpu.max']}")
-    size = math.ceil(profile["cpus"])
+    size = None if shared else math.ceil(profile["cpus"])
     if _cores(values["cpuset.cpus.effective"], size) != _cores(cpuset, size):
         raise ValueError(f"unexpected cpuset.cpus.effective {values['cpuset.cpus.effective']}")
     affinity = values.get("affinity")
