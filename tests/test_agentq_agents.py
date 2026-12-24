@@ -172,6 +172,9 @@ class FleetTests(unittest.TestCase):
         self.run_.event(dict(type="system", subtype="compact_boundary"))
         ask(4, 100, 300)
         self.assertEqual(self.run_.cache["rewrites"], 1)
+        self.run_.event(dict(type="assistant", message=dict(id=5, usage=dict(cache_read_input_tokens=400,
+                                                                             cache_creation_input_tokens=50))))
+        self.assertEqual(self.run_.cache["written_5m_tokens"], 1350)
 
     def test_never_more_agents_than_the_target(self):
         self.fleet.cfg = CFG | dict(stagger_seconds=0)
@@ -214,7 +217,7 @@ class FleetTests(unittest.TestCase):
         path = self.fleet.out / "bad.json"
         for change in (dict(model="Claude-FABLE-9"), dict(tasks=[]), dict(tasks=[dict(name="a", answer="1")]),
                        dict(tools={**CFG["tools"], "grace_calls": "2"}), dict(scale={**CFG["scale"], "start": 99}),
-                       dict(scale={**CFG["scale"], "start": 0})):
+                       dict(scale={**CFG["scale"], "start": 0}), dict(scale={**CFG["scale"], "grow": float("nan")})):
             path.write_text(json.dumps(CFG | change))
             with self.subTest(change), self.assertRaises(ValueError):
                 agents.load(path)

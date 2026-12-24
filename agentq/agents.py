@@ -36,7 +36,7 @@ def load(path):
     if not _typed(cfg["tools"], TEXTS):
         raise ValueError(f"tools needs exactly {sorted(TEXTS)}")
     scale = cfg["scale"]
-    if not _typed(scale, SCALE) or min(scale.values()) <= 0 or scale["start"] > scale["max"] or \
+    if not _typed(scale, SCALE) or not all(0 < value < float("inf") for value in scale.values()) or scale["start"] > scale["max"] or \
             scale["queue_low_seconds"] > scale["queue_high_seconds"] or scale["cpu_busy"] > 1:
         raise ValueError(f"scale needs exactly {sorted(SCALE)}, all positive and in a sensible order")
     if not isinstance(cfg["tasks"], list) or not cfg["tasks"] or \
@@ -147,7 +147,11 @@ class Run:
             self.cache["rewrites"] += 1
             self.cache["rewritten_tokens"] += min(written, self.cached - read)
         self.cached = read + written
-        self.cache["written_5m_tokens"] += (usage.get("cache_creation") or {}).get("ephemeral_5m_input_tokens") or 0
+        split = usage.get("cache_creation") or {}
+        short = split.get("ephemeral_5m_input_tokens")
+        if short is None:  # Without a breakdown, assume the short lifetime, as harness/billing.py does.
+            short = max(0, written - (split.get("ephemeral_1h_input_tokens") or 0))
+        self.cache["written_5m_tokens"] += short
 
 
 class Fleet:
