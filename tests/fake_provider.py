@@ -106,7 +106,9 @@ class Provider:
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.env = dict(HTTPS_PROXY=f"http://127.0.0.1:{self.server.server_port}", NODE_EXTRA_CA_CERTS=str(cert))
+        # Whatever the machine sets, no request may get past this proxy.
+        proxies = dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"), f"http://127.0.0.1:{self.server.server_port}") | dict(NO_PROXY="")
+        self.env = proxies | {name.lower(): value for name, value in proxies.items()} | dict(NODE_EXTRA_CA_CERTS=str(cert))
 
     def models(self):
         return [request["body"]["model"] for request in self.requests]

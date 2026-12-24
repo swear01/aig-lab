@@ -109,7 +109,8 @@ class Watched(agents.Run):
         super().event(obj)
 
     def served(self, model):
-        """The client is set up never to change its model. If it does all the same, end it at once."""
+        """The client is set up never to change its model. If it does all the same, end it at once.
+        An answer without a model name counts as a change, since nothing shows that it came from the right one."""
         if model != "<synthetic>":  # The client's own error messages.
             self.models.add(model)
             if model != self.fleet.cfg["model"] and self.proc:
