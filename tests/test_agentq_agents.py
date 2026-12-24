@@ -130,6 +130,24 @@ class FleetTests(unittest.TestCase):
         self.fleet.adapt([STATUS | dict(agents=4), waited])
         self.assertEqual((self.fleet.target, self.fleet.settled), (4, False))  # Never below the start.
 
+    def test_run_polls_the_broker_and_grows(self):
+        self.fleet.cfg = CFG | dict(stagger_seconds=0, scale=CFG["scale"] | dict(start=1, every_seconds=1, grow=1))
+        self.fleet.total, self.fleet.target, paths, sleep = 6, 1, [], time.sleep
+
+        def call(_, path):
+            paths.append(path)
+            return STATUS | dict(queue=dict(p95=0, oldest=99 if len(paths) == 1 else 0))
+        self.fleet.client.call = call
+        self.fleet.solve = lambda task, _: sleep(0.5) or dict(task=task, outcome="correct")
+        with unittest.mock.patch("time.sleep", lambda _: sleep(0.05)):
+            summary = self.fleet.run()
+        self.assertEqual((set(paths), summary["outcomes"]), ({"/status?window=1"}, dict(correct=6)))
+        rows = [json.loads(line) for line in (self.fleet.out / "scale.jsonl").read_text().splitlines()]
+        self.assertEqual((rows[0]["oldest"], rows[0]["before"]), (99, 1))
+        self.assertGreater(summary["target"], 1)
+        self.assertFalse(self.fleet.crowded)
+        self.assertEqual(len((self.fleet.out / "status.jsonl").read_text().splitlines()), len(paths))
+
     def test_nothing_opens_while_work_queues_too_long(self):
         self.fleet.cfg, self.fleet.crowded, opened = CFG | dict(stagger_seconds=0), True, threading.Event()
         self.fleet.worker = lambda _: opened.set()

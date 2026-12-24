@@ -25,6 +25,7 @@ FIELDS = {"purpose", "client", "model", "effort", "auto_compact_tokens", "system
 SCALE = {"start": int, "max": int, "every_seconds": int, "grow": (int, float), "grow_settled": (int, float),
          "queue_low_seconds": (int, float), "queue_high_seconds": (int, float), "cpu_busy": (int, float),
          "throttle_seconds": int}
+CACHE = ("rewrites", "rewritten_tokens", "written_5m_tokens")
 TEXTS = {"shell": str, "wait": str, "wrap_up": str, "closed": str, "grace_calls": int}
 
 
@@ -98,7 +99,7 @@ class Run:
         self.fleet, self.usage, self.requests, self.text = fleet, {}, set(), ""
         self.error, self.retries, self.peak, self.compactions = None, 0, 0, 0
         self.ended = False
-        self.cached, self.cache = 0, dict(rewrites=0, rewritten_tokens=0, written_5m_tokens=0)
+        self.cached, self.cache = 0, dict.fromkeys(CACHE, 0)
 
     def event(self, obj):
         kind, cfg = obj.get("type"), self.fleet.cfg
@@ -251,6 +252,7 @@ class Fleet:
             finally:
                 timer.cancel()
                 proc.kill()
+                proc.stdout.close()
                 with self.lock:
                     self.procs.discard(proc)
         return run, code, time.monotonic() - start, late.is_set()
@@ -362,7 +364,7 @@ class Fleet:
                     cpu_seconds=sum(job["cpu_seconds"] for job in jobs),
                     queue_seconds=sum(job["queue_seconds"] for job in jobs),
                     waits={lane: self._waits(jobs, lane) for lane in ("light", "heavy")},
-                    cache={name: sum(row["cache"][name] for row in done) for name in Run(self).cache},
+                    cache={name: sum(row["cache"][name] for row in done) for name in CACHE},
                     promotions=sum(wait["lane"] == "heavy" for job in jobs for wait in job["waits"]),
                     oom_kills=sum(job["oom_kills"] for job in jobs))
 

@@ -16,7 +16,7 @@
     }
   },
   "lanes": {
-    "light_slots": 14,
+    "light_slots": 24,
     "light_cpus": 2,
     "light_mem_mib": 2048,
     "light_cpu_seconds": 10,

@@ -1,6 +1,6 @@
 # agentq：小機器高併發 Agent 執行服務
 
-2026-12-24。M1（執行核心）已實作於 [`agentq/`](../agentq/)，只用合成負載測過。標示 M2、M3 的內容尚未實作。文中數值都是未驗證的起始值，實際值只來自設定檔。
+2026-12-24。M1（執行核心）和併發伸縮已實作於 [`agentq/`](../agentq/)，以合成負載和小模型測過（見第 14 節）。標示 M2、M3 的內容尚未實作。文中數值都是未驗證的起始值，實際值只來自設定檔。
 
 本服務不 import harness，harness 也尚未使用它。它不改變任何現行批次的規則。
 
@@ -125,7 +125,7 @@ Broker：job 佇列、RAM 帳本、時鐘（SQLite 保存狀態）
 - 工具等待上限取「快取剩餘時間」與「用戶端已驗證的等待上限」中較短者。到時才回傳 `job_id`，由模型呼叫 `wait(job_id)` 續等，禁止短間隔輪詢。
 - 用戶端逾時必須明確設定：Codex 的 `tool_timeout_sec`，Claude 的 `MCP_TOOL_TIMEOUT` 與 idle timeout。Claude 文件載明進度通知可避免 idle timeout，Codex 是否如此尚未確認。
 - Claude Code 互動模式會把超過 2 分鐘的 MCP 呼叫自動轉到背景。設定 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` 關閉，由 `background` 參數統一控制，讓兩種 client 行為一致。
-- 長等待尚未驗證前，每次最多等 8 分鐘。M3 通過 30 分鐘測試後再放寬。
+- 每次等待的上限為設定檔的 `hold_seconds`。Claude Code 實測單次等 55 分鐘可行，快取仍完整可讀，期間重啟 broker 也不影響；上限須小於 1 小時並留餘量。Codex 尚未驗證，先用 8 分鐘。
 - System prompt 和工具定義在同一題內不得改變。變動資訊只放工具結果。
 - 因排隊造成的快取重寫，記在系統帳，不記在該題。
 
@@ -267,6 +267,13 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 
 2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、72 題：途中強制終止 Broker 四次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。
 
+2026-12-24 在專用主機以 [`dedicated.json`](../configs/agentq/dedicated.json)（容器用 22 核、RAM 帳本 160 GiB）和 [`haiku-large.json`](../configs/agentq/haiku-large.json) 測過，client 在另一台機器的 4 核上：
+
+- 約 3 分鐘內由 8 個 agent 增加到設定上限 160 個，CPU 約用六成，模型沒有限流。
+- 700 題沒有基礎設施失敗。排隊 p95 為輕工作 0.1 秒、重工作 11 秒，最長 16 秒。快取重寫 0 次。
+- 另一次 500 題途中強制終止 Broker 六次，題目全部完成且答對。
+- 160 個 agent 時，先變慢的是 client 端的 4 核，不是執行主機。
+
 ## 15. 執行 adapter
 
 各主機共用同一套需求、介面、規則和映像，只有 adapter 不同。主機名稱、權限安排和憑證位置不寫在這個公開 repo。
@@ -312,7 +319,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 實體核心   = vCPU ÷ 每核執行緒數（開機後讀取，不假設）
 可用核心   = 實體核心 − clamp(實體核心 ÷ 4, 1, 2)
 重車道名額 = max(1, floor(可用核心 ÷ 3))，再受 RAM 帳本限制
-輕車道名額 = max(1, floor(可用核心 × 2 ÷ 3))
+輕車道名額 = max(1, floor(可用核心 × 2 ÷ 3))；同時服務上百個 agent 時改用約等於可用核心數，並由預算扣除對應 RAM
 agent 上限 = (RAM 預算 − 輕車道 × 2 − 預留給重工作的 RAM) ÷ 每題常駐 RAM
 換算係數 k = 本機完成固定工作的 CPU 秒 ÷ 參考 E 核的 CPU 秒
 單題額度   = 1800 × k
