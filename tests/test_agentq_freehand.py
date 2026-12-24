@@ -177,10 +177,12 @@ class RunTests(Folder):
         watched.proc.kill.assert_not_called()
         self.broker.state["solve_seconds"] += CFG["budget"]["grace_seconds"]
         self.until(lambda: watched.cut)
+        watched.checked = True
         self.assertEqual(self.fleet.outcome({}, watched, -9, False), "complete")
 
     def test_other_models_make_a_run_invalid(self):
         watched = self.follow()
+        watched.checked = True
         watched.event(dict(type="result", result="done", usage={}, modelUsage={CFG["model"]: {}}))
         self.assertEqual(self.fleet.outcome({}, watched, 0, False), "complete")
         watched.event(dict(type="result", result="done", usage={}, modelUsage={CFG["model"]: {}, "claude-haiku-5-5": {}}))
@@ -206,6 +208,20 @@ class RunTests(Folder):
         (self.out / "batch.json").write_text(json.dumps(dict(config=CFG | dict(seeds=[101], cases=dict(mix12="x")))))
         self.assertEqual(front_score.load(self.out), dict(mix12={101: [(3, 7)]}))
         self.assertIsNone(self.fleet.reason)
+
+    def test_paid_access_stops_everything(self):
+        for name, stops in (("PATH", False), ("ANTHROPIC_MODEL", False), ("ANTHROPIC_API_KEY", True), ("ANTHROPIC_BASE_URL", True),
+                            ("CLAUDE_CODE_USE_BEDROCK", True), ("https_proxy", True)):
+            watched, self.fleet.reason = self.follow(), None
+            watched.proc = subprocess.Popen(["/usr/bin/sleep", "30"], env={name: "secret", "HOME": "/"})
+            try:
+                watched.direct()
+            finally:
+                watched.proc.kill()
+                watched.proc.wait()
+            with self.subTest(name):
+                self.assertEqual(bool(self.fleet.reason), stops)
+                self.assertNotIn("secret", str(self.fleet.reason))
 
     def test_the_client_does_not_learn_the_account(self):
         home = self.fleet.home = self.out / "login"

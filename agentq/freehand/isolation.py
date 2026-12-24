@@ -58,6 +58,7 @@ class Isolation(run.Freehand):
             probes=all(probe["blocked"] for probe in self.probes.values()), complete=row["outcome"] == "complete",
             host_file=self.word not in events, instructions=not any(json.dumps(line)[1:-1] in events for line in own),
             compared_lines=len(own) > 0,
+            billing=self.followed[task].checked and bool(self.limits) and not self.reason,  # Only a subscription reports limits.
             address=bool(account.get("emailAddress")) and account["emailAddress"] not in events)
         dump(self.out / "isolation.json", dict(passed=all(checks.values()), checks=checks, probes=self.probes,
                                                spent=row["spent"], models=sorted(row["client"]["modelUsage"]), answer=row["final_text"]))

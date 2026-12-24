@@ -32,6 +32,8 @@ from .tools import front
 
 ROOT = kit.ROOT
 MODE = "freehand"
+# Settings that could bill an API key or send requests past the subscription. Only the names are ever looked at.
+PAID = re.compile(r"ANTHROPIC_(?!MODEL$|DEFAULT_|SMALL_)|CLAUDE_CODE_(USE_|SKIP_\w*AUTH|API_|OAUTH_|PROXY_|EXTRA_BODY)|\w*(HTTPS?|ALL)_PROXY$", re.I)
 FIELDS = {"purpose": str, "authorization": dict, "billing": str, "rules": dict, "client": str, "model": str, "effort": str,
           "auto_compact_tokens": int, "system_prompt": str, "prompt": str, "image": str, "scale": dict,
           "stagger_seconds": (int, float), "task_seconds": int, "hold_seconds": int, "watch_seconds": (int, float),
@@ -68,6 +70,7 @@ class Watched(agents.Run):
         self.tokens, self.last, self.models, self.report = {}, None, set(), {}
         self.lock, self.ending = threading.Lock(), threading.Event()
         self.stop, self.compute, self.cut, self.lost = None, None, False, None
+        self.checked = False  # Whether direct() has run.
         first = fleet.client.call("GET", f"/tasks/{task}")
         self.base = {name: first[name] for name in ("cpu_seconds", "solve_seconds")}
         self.used = dict(cpu_seconds=0, solve_seconds=0)
@@ -87,12 +90,23 @@ class Watched(agents.Run):
                 return
             self.write()
             return
-        if obj.get("type") == "assistant":
+        if obj.get("type") == "system" and obj.get("subtype") == "init":
+            self.direct()
+        elif obj.get("type") == "assistant":
             self.models |= {obj["message"].get("model")} - {"<synthetic>"}  # The client's own error messages.
         elif obj.get("type") == "result":
             self.report = {name: obj.get(name) for name in ("modelUsage", "usage", "subagent_stats", "permission_denials",
                                                             "total_cost_usd", "duration_ms", "num_turns", "subtype")}
         super().event(obj)
+
+    def direct(self):
+        """Look at the environment that the client really runs with, after any wrapper."""
+        names = [item.split(b"=", 1)[0].decode() for item in Path(f"/proc/{self.proc.pid}/environ").read_bytes().split(b"\0")]
+        self.checked = bool(names[0])
+        if found := sorted(filter(PAID.match, names)):
+            self.fleet.halt(f"the client could use paid access or another gateway: {found}", kill=True)
+        elif not self.checked:
+            self.fleet.halt("the client's environment cannot be read", kill=True)
 
     def spent(self):
         return self.used | dict(output_tokens=sum(self.tokens.values()), requests=len(self.tokens))
@@ -145,6 +159,8 @@ class Watched(agents.Run):
             found.append("provider tools were used")
         if (self.report.get("subagent_stats") or {}).get("spawned"):
             found.append("helpers were started")
+        if not self.checked:
+            found.append("billing was not checked")
         return found
 
 
@@ -306,6 +322,7 @@ def main(kind=Freehand):
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: fleet.halt("interrupted", kill=True))
     summary = fleet.run() | dict(batch=totals(out, cfg))
+    shutil.rmtree(out / "homes", ignore_errors=True)  # A client may write to its cache while it ends.
     dump(out / f"summary-{len(old['starts'])}.json", summary)
     print(json.dumps(summary, indent=1))
 
