@@ -1,0 +1,1 @@
+Product of an unsigned 9-bit and an unsigned 7-bit field.

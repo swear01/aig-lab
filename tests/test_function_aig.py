@@ -10,7 +10,9 @@ from harness import function_aig as fa
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
-BASE = {name: choices[0] for name, choices in fa.STYLES.items()}
+CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
+BASE = {name: choices[0] for name, choices in CHOICES.items()}
+KEEP_ALL = {"margin": 1000}
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
@@ -77,8 +79,8 @@ class FunctionAigTest(unittest.TestCase):
         # Every pair of a choice and an adder, since the adder is part of most templates.
         for name, (fields, outputs, source) in FUNCTIONS.items():
             truth = rows(fields, outputs, source)
-            for knob, choices in fa.STYLES.items():
-                some = {key: [value] for key, value in BASE.items()}
+            for knob, choices in CHOICES.items():
+                some = KEEP_ALL | {key: [value] for key, value in BASE.items()}
                 some |= {"adder": list(fa.STYLES["adder"]), knob: list(choices)}
                 with self.subTest(name, knob=knob), tempfile.TemporaryDirectory() as directory:
                     case = self.write(directory, fields, outputs, source)
@@ -92,7 +94,7 @@ class FunctionAigTest(unittest.TestCase):
             source = (case / "function.py").read_text()
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 truth = rows([shape["inputs"]], shape["outputs"], source)
-                one = {key: [value] for key, value in BASE.items()}
+                one = KEEP_ALL | {key: [value] for key, value in BASE.items()}
                 first = fa.compile_case(case, truth, one, Path(directory) / "a")
                 self.assertEqual(first, fa.compile_case(case, truth, one, Path(directory) / "b"))
 
@@ -152,7 +154,7 @@ class FunctionAigTest(unittest.TestCase):
         self.assertEqual(self.ands(swaps, [2, 1, 1], 2), self.ands(source, [2, 1, 1], 2))
 
     def test_choices_that_do_not_matter_are_built_once(self):
-        every = {name: list(choices) for name, choices in fa.STYLES.items()}
+        every = KEEP_ALL | {name: list(choices) for name, choices in CHOICES.items()}
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(fa, "build", wraps=fa.build) as build:
             source = "def f(a, b): return a + b"
             fa.compile_case(self.write(directory, [3, 3], 4, source), rows([3, 3], 4, source), every,
@@ -162,6 +164,43 @@ class FunctionAigTest(unittest.TestCase):
     def test_unknown_choice_is_refused_even_when_unused(self):
         with self.assertRaisesRegex(ValueError, "chain"):
             fa.styles(CONFIG | {"chain": ["written", "blocks8"]})
+        for digits in ("2-", "0", 9, "1-x"):
+            with self.subTest(digits), self.assertRaisesRegex(ValueError, "root_bits"):
+                fa.styles(CONFIG | {"root_bits": [digits]})
+        with self.assertRaisesRegex(ValueError, "margin"):
+            fa.styles({k: v for k, v in CONFIG.items() if k != "margin"})
+
+    def test_digit_plans(self):
+        for choice, count, plan in ((1, 3, [1, 1, 1]), (3, 8, [2, 3, 3]), ("1-2", 6, [1, 2, 2, 1]),
+                                    ("3-2-3", 8, [3, 2, 3]), ("3-5", 6, [3, 3]), (8, 5, [5])):
+            self.assertEqual(fa._plan(choice, count), plan)
+
+    def test_fewest_signed_digits(self):
+        for value in range(1, 64):
+            digits = fa._signed_digits(value)
+            self.assertEqual(sum(sign << k for k, sign in digits), value)
+            self.assertTrue(all(b[0] - a[0] > 1 for a, b in zip(digits, digits[1:])))
+
+    def test_graphs_far_from_the_front_are_dropped(self):
+        records = [dict(depth=d, ands=a) for d, a in ((5, 100), (6, 109), (6, 111), (7, 50), (8, 56), (9, 55))]
+        self.assertEqual([(r["depth"], r["ands"]) for r in fa.near(records, 0.1)],
+                         [(5, 100), (6, 109), (7, 50), (9, 55)])
+
+    def test_timed_sum_is_shallower_and_trades_depth_for_gates(self):
+        for source, fields in (("def f(a, b): return a * b", [7, 7]), ("def f(a): return a * a", [12])):
+            outputs = 14 if len(fields) == 2 else 24
+            dadda = self.graph(source, fields, outputs, adder="timed0", multiplier="dadda")
+            for kind in fa.HEIGHTS:
+                fast, slow = (self.graph(source, fields, outputs, adder=a, multiplier=kind) for a in ("timed0", "timed4"))
+                self.assertLess(fast.depth, dadda.depth)
+                self.assertLess(slow.ands, fast.ands)
+                self.assertLessEqual(slow.depth, fast.depth + 4)
+
+    def test_multiples_of_a_late_root_come_from_one_sum(self):
+        root = "from math import isqrt\ndef f(a): return isqrt(a)"
+        shared, direct = (self.graph(root, [14], 7, root_bits="1-3", adder="timed0", multiples=m)
+                          for m in ("shared", "direct"))
+        self.assertLess(direct.depth, shared.depth)
 
     def test_first_starts_are_spread_over_the_front(self):
         self.assertEqual(fa.spread(list(range(9))), [0, 8, 4, 2, 6, 1, 3, 5, 7])

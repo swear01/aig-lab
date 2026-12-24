@@ -2,7 +2,8 @@
   "purpose": "Check on functions outside the calibration set that the circuit templates are general (issue 88).",
   "config": "configs/baseline/templates.json",
   "data": "data/templates",
-  "cases": ["mul10x6", "smul6x8", "div9by5", "sqrt14", "square13", "mix12"],
+  "cases": ["mul10x6", "smul6x8", "div9by5", "sqrt14", "square13", "mix12",
+            "mul9x7", "smul7x7", "square15", "div11by5", "mod8by7", "sqrt15", "sqrtrem12"],
   "starts": ["function"],
   "seeds": [1, 2, 3]
 }

@@ -38,12 +38,15 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM、亂數或搜尋。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。建圖時每個節點都帶著完整真值表，等於常數或既有節點的 gate 不會重建，因此多餘位寬與恆成立的條件會自動消失。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
 - 樣板都不看題目名稱，也不限位寬。`function.json` 的每個鍵是一種結構選擇，沒用到的選擇不會重複建圖：
   - `adder`：漣波、固定前綴樹，以及 `timedN`。`timedN` 依各位元到達時間決定括號順序，最深可比最快做法多 N 層，用來省 gate。
-  - `multiplier`：基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda。`square` 決定是否先合併 xᵢ 與 xᵢxᵢ₋₁。乘上最多兩個 1 位元的常數只用移位和一次加法。
-  - `quotient_bits`、`root_bits`：除法與開根號一次決定幾個位元，所有倍數同時比較再選。1 是逐位元做法。位元越多越淺也越大；`root_bits` 不小於根的位寬時，直接和各個平方數比較。
+  - `multiplier`：基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda。`square` 決定是否先合併 xᵢ 與 xᵢxᵢ₋₁。`timed`、`timed5` 先只算每個訊號的到達時間，用進位早一層、多一個 AND 的全加器求出最短時限，再把不影響時限的換回省 AND 的全加器；兩者差在每層允許的欄高。乘上最多兩個 1 位元的常數只用移位和一次加法。
+  - `comparator`：漣波、平衡樹，以及依到達時間排序的 `timed`。
+  - `quotient_bits`、`root_bits`：除法與開根號一次決定幾個位元，所有倍數同時比較再選。1 是逐位元做法。字串列出由高到低各次的位元數，最後一個數字重複到結束，例如 `"3-2"` 先決定 3 位，之後每次 2 位。位元越多越淺也越大；`root_bits` 不小於根的位寬時，直接和各個平方數比較。
+  - `multiples`：一次決定多位時怎麼減倍數。`shared` 先算好各倍數；`direct` 把倍數拆成帶正負號的 2 的次方，用進位保留加法直接併入餘數，較淺但較大。
   - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用；`timed` 依各項到達時間排出最早完成的樹，同樣早時保留最長的共用前綴。`select`：查表與移位先看最低或最高位元。
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
+- `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
-- 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推。
+- 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推、平方的兩位元摺疊、乘法低位欄先收成一列。
 - `configs/baseline/templates-calibration.json` 與 `templates-general.json` 用同一搜尋設定和三個種子比較樣板。後者的函數在 `data/templates`，不屬於校準題，用來檢查樣板是否通用。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
 
