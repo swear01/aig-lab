@@ -82,7 +82,9 @@ class FunctionAigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             case = self.write(directory, [6], 6, source)
             spec = json.loads((case / "case.json").read_text())
-            graph = fa.orbit_start(spec, truth)
+            with mock.patch.object(fa.aigwords, "MAX_ANDS", 1):
+                self.assertIsNone(fa.orbit_start(spec, truth))
+            graph = fa.orbit_start(spec, truth.replace(b"\n", b"\r\n"))
             path = Path(directory) / "orbit.aig"
             graph.write(path)
             self.assertTrue(fa.verify(path.read_bytes(), truth)["equivalent"])

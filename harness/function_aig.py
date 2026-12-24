@@ -28,7 +28,7 @@ from pathlib import Path
 import re
 import sys
 
-from bench.verify import MAX_INPUTS, verify
+from bench.verify import MAX_INPUTS, truth_rows, verify
 
 
 def _load():
@@ -1088,15 +1088,22 @@ def orbit_start(case, truth):
     n = case["inputs"]
     if n != case["outputs"]:
         return None
-    rows = [r[::-1] for r in truth.splitlines()]
+    rows = [r[::-1] for r in truth_rows(truth, n, n)]
     size = 1 << n
 
     def rotate(x, k):
         return (x >> k) | ((x << (n - k)) & (size - 1))
 
+    def matches(step):
+        pairs = tuple(zip(rows, rows[step:] + rows[:step]))
+        for x in range(size):
+            rotated = rotate(x, step)
+            if any(row[rotated] != shifted[x] for row, shifted in pairs):
+                return False
+        return True
+
     for step in range(1, n):
-        if n % step == 0 and all(rows[i][rotate(x, step)] == rows[(i + step) % n][x]
-                                 for x in range(size) for i in range(n)):
+        if n % step == 0 and matches(step):
             break
     else:
         return None
@@ -1110,7 +1117,12 @@ def orbit_start(case, truth):
     bits = [b.any_(b.and_(e, w[i]) for e, w in zip(enables, words)) for i in range(n)]
     care = bytes(all(x <= rotate(x, k) for k in shifts) for x in range(size))
 
+    class TooLarge(Exception):
+        pass
+
     def grouped(row, start, width):
+        if len(b._gates) > aigwords.MAX_ANDS:
+            raise TooLarge
         # Skip empty subcubes and merge equivalent children before building each selector.
         if not care.count(1, start, start + width):
             return None
@@ -1138,11 +1150,10 @@ def orbit_start(case, truth):
             terms.append(b.and_(enable, value ^ inv))
         return b.any_(terms) ^ inv
 
-    result = []
-    for row in rows:
-        result.append(grouped(row, 0, size))
-        if len(b._gates) > aigwords.MAX_ANDS:
-            return None
+    try:
+        result = [grouped(row, 0, size) for row in rows]
+    except TooLarge:
+        return None
     for i in range(n):
         b.output(b.any_(b.and_(e, result[(i - k) % n]) for e, k in zip(enables, shifts)))
     return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
