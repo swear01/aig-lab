@@ -6,7 +6,7 @@
         --best BEST.json --runs OLD=DIR NEW=DIR [...] --out REPORT.json
 
 f(d) is the smallest AND count at depth <= d. Depths run from the shallowest to the deepest
-point of the virtual best front B, each weighted 1/d. The ratio r(d) = min(f(d)/B(d), cap),
+point of the virtual best front B, each weighted 1/d; depth 0 is skipped. The ratio r(d) = min(f(d)/B(d), cap),
 and r(d) = cap where the method has no circuit. The score is the weighted geometric mean of
 r minus 1: 0 matches the virtual best, cap - 1 is the worst possible.
 
@@ -128,9 +128,10 @@ def evaluate(batches, best, cfg):
             raise ValueError(f"cases or seeds differ: {label}")
     if not grid.keys() <= best.keys():
         raise ValueError(f"cases missing from the virtual best: {sorted(grid.keys() - best.keys())}")
-    empty = [case for case in grid if not best[case]]
+    # Depth 0 has no weight, so a case solved by wires alone cannot be scored either.
+    empty = [case for case in grid if not best[case] or best[case][-1][0] == 0]
     if len(empty) == len(grid):
-        raise ValueError("no case has a qualified circuit")
+        raise ValueError("no case can be scored")
     scored = {label: {case: {seed: score(pareto(front, cfg["depth_limit"]), best[case], cfg["cap"])
                              for seed, front in seeds.items()}
                       for case, seeds in runs.items() if case not in empty}
@@ -183,7 +184,7 @@ def main():
         print(f"{label}: {d['mean']:+.4f} [{d['interval'][0]:+.4f}, {d['interval'][1]:+.4f}]",
               " ".join(f"{case} {x:+.4f}" for case, x in d["cases"].items()))
     if report["unscored"]:
-        print("no qualified circuit from any method:", " ".join(report["unscored"]))
+        print("unscored (no qualified circuit, or depth 0 only):", " ".join(report["unscored"]))
 
 
 if __name__ == "__main__":

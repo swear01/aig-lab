@@ -39,6 +39,8 @@ class FrontScoreTest(unittest.TestCase):
         report = evaluate(dict(old=old, new=new), best, CFG)
         self.assertEqual(report["unscored"], ["b"])
         self.assertLess(report["differences"]["new"]["mean"], 0)
+        wires = {"a": old["a"], "b": {1: [(0, 0)], 2: [(0, 0)]}}
+        self.assertEqual(evaluate(dict(old=wires), {"a": best["a"], "b": [[0, 0]]}, CFG)["unscored"], ["b"])
         with self.assertRaises(ValueError):
             evaluate(dict(old=old), {"a": best["a"]}, CFG)
         with self.assertRaises(ValueError):
