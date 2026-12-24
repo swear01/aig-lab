@@ -1,0 +1,73 @@
+{
+  "purpose": "Check of the Freehand runner with a small model on public practice functions. Results are not research data.",
+  "authorization": {
+    "date": "2026-12-24",
+    "by": "user",
+    "scope": "Infrastructure tests with Haiku on the subscription."
+  },
+  "billing": "subscription",
+  "rules": {
+    "complete": "The model ended its work, or was ended after grace_seconds beyond a limit. The run counts with the circuits it submitted, also if there are none. It is never repeated because of its result.",
+    "infrastructure": "The container, broker, network, tool server or runner failed, or the client ended with an error, including a provider limit. The attempt is kept and reported separately, no new run opens, and the case may be repeated from the start after the cause is known.",
+    "invalid": "Another model, a provider-side tool or a helper was used. The attempt is kept, no new run opens, and the configuration must be fixed first.",
+    "memory": "A job that exceeds the RAM it asked for fails with a message to the model. This is part of the run, not an infrastructure failure.",
+    "pause": "After the first run of each case the batch is audited. If more than 30% of these runs stopped at output_tokens, it pauses until the user decides."
+  },
+  "client": "claude",
+  "model": "claude-haiku-5-5",
+  "effort": "low",
+  "auto_compact_tokens": 100000,
+  "system_prompt": "You are a coding agent with shell access. How you explore, plan, edit, and verify is up to you.\nKeep going until the task is done. Stop only when blocked, or before a destructive or irreversible step the user did not ask for. When done, say what changed and where.",
+  "prompt": "Build circuits that are as small and as shallow as you can make them for this function of {inputs} input bits and {outputs} output bits:\n\n```python\n{function}\n```\n\nA circuit is an And-Inverter Graph in AIGER format (.aig binary or .aag ASCII) with {inputs} inputs, {outputs} outputs and no latches. The first input and the first output are the least significant bits. Its size is the number of AND nodes. Its depth is the largest number of AND nodes on a path from an input to an output; inverters are free.\n\nWhat counts is the whole trade-off between size and depth, not one circuit. For every depth limit d up to {depth}, your result is the smallest correct circuit of depth at most d that you have submitted. It is compared with the best known size for that limit, as a ratio. All limits count, with weight 1/d, so shallow ones count more. A limit for which you have no circuit counts as twice the best size. So submit many circuits: from the shallowest you can build, through every depth where one more level saves nodes, to the smallest of all.\n\nWork through the tools, in a container without network access. /task holds function.py and case.json. Write under /work or /tmp. There are python3, g++, cmake, abc, yosys, cadical, and the headers of mockturtle and other lsils libraries (compile with lsils-cxx).\n\n/kit/search.py is an existing search program for this kind of task; see python3 /kit/search.py --help. Its sources are beside it. Use it, change it, combine it with your own ideas, or ignore it. Insight into the structure of the function can find circuits that it does not.\n\nOnly submitted circuits count. Submit as often as you like; every circuit is checked on all inputs, and a wrong one costs nothing. Submit good results as soon as you have them.\n\nAll your commands together may use {cpu_seconds} CPU seconds. After that heavy computation is stopped, but you can still think, run small commands and submit. Waiting for a free slot costs you nothing. You will be told when it is time to finish.",
+  "image": "freehand",
+  "scale": {
+    "start": 2,
+    "max": 6,
+    "every_seconds": 20,
+    "grow": 0.5,
+    "grow_settled": 0.1,
+    "queue_low_seconds": 5,
+    "queue_high_seconds": 30,
+    "cpu_busy": 0.9,
+    "throttle_seconds": 120
+  },
+  "stagger_seconds": 2,
+  "task_seconds": 28800,
+  "hold_seconds": 3000,
+  "watch_seconds": 2,
+  "max_retries": 10,
+  "tools": {
+    "shell": "Run a shell command in your container and return its output. The call returns by itself as soon as the command ends, however long it takes, so run long work directly in the foreground. Never use &, nohup or sleep to wait: it only makes you wait longer. Long commands may wait for a free slot first. Without cpus and mem a command gets up to 2 CPUs and about 2000 MiB; /proc/meminfo shows the whole host, not your limit. Optional: cpus (at most 8) and mem (MiB) for work that needs more; background=true to go on while it runs, then call wait.",
+    "wait": "Wait for a background job and return its result.",
+    "submit": "Submit circuits: paths of AIGER files in your container; patterns such as /work/best/*.aig are allowed. Each file is checked on all inputs. Returns whether it is correct, its size and depth, a failing input if it is wrong, and your best submitted trade-offs so far. At most 64 files per call.",
+    "compute": "[Your CPU seconds are used up. Running computations were stopped. From now on only small commands of a few seconds work. You can still think and submit.]",
+    "wrap_up": "[You have reached the limit of this task. Submit your best circuits that are not yet submitted, then finish with a short final message.]",
+    "closed": "The task is over. Give your final message.",
+    "grace_calls": 5
+  },
+  "budget": {
+    "cpu_seconds": 120,
+    "output_tokens": 6000,
+    "requests": 40,
+    "solve_seconds": 900,
+    "grace_seconds": 120,
+    "tail_process_seconds": 5,
+    "tail_task_seconds": 30
+  },
+  "search": {
+    "settings": "configs/baseline/relay/screen-native.json",
+    "function": "configs/baseline/function.json"
+  },
+  "profiles": [
+    "freehand"
+  ],
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "cases": {
+    "mul7": "data/relay/mul7",
+    "div9": "data/relay/div9"
+  }
+}

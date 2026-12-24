@@ -1,0 +1,294 @@
+"""Let a strong model solve each case directly: one agent, one container and one budget per case and repeat.
+
+    python3 -m agentq.freehand.run --config configs/agentq/freehand.json --broker-config BROKER.json \
+        --host HOST.json --socket SOCKET --client-home DIR --out BATCH --seeds 101
+
+Follows docs/protocol.md, "寫程式與直接解題". The output directory has the layout that harness.front_score reads.
+Running it again with more seeds goes on with the same batch and skips finished runs.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import signal
+import subprocess
+import threading
+import time
+import uuid
+
+from bench.verify import verify
+from harness.baseline import git
+from harness.baseline_batch import table
+from harness.common import dump, read
+
+from .. import agents, config
+from ..client import Rejected
+from . import kit
+from .tools import front
+
+ROOT = kit.ROOT
+MODE = "freehand"
+FIELDS = {"purpose": str, "authorization": dict, "billing": str, "rules": dict, "client": str, "model": str, "effort": str,
+          "auto_compact_tokens": int, "system_prompt": str, "prompt": str, "image": str, "scale": dict,
+          "stagger_seconds": (int, float), "task_seconds": int, "hold_seconds": int, "watch_seconds": (int, float),
+          "max_retries": int, "tools": dict, "budget": dict, "search": dict, "profiles": list, "seeds": list, "cases": dict}
+TEXTS = {"shell": str, "wait": str, "submit": str, "compute": str, "wrap_up": str, "closed": str, "grace_calls": int}
+BUDGET = {"cpu_seconds": int, "output_tokens": int, "requests": int, "solve_seconds": int,
+          "grace_seconds": int, "tail_process_seconds": int, "tail_task_seconds": int}
+
+
+def load(path):
+    cfg = json.loads(path.read_text())
+    if not agents.typed(cfg, FIELDS) or not agents.typed(cfg["tools"], TEXTS) or not agents.typed(cfg["budget"], BUDGET) \
+            or not agents.typed(cfg["search"], dict(settings=str, function=str)):
+        raise ValueError("configuration fields differ from the schema")
+    agents.check_scale(cfg["scale"])
+    if min(cfg["budget"].values()) <= 0 or cfg["billing"] != "subscription" or cfg["profiles"] != [MODE]:
+        raise ValueError(f"budgets must be positive, billing must be subscription and profiles [{MODE!r}]")
+    if not cfg["seeds"] or len(set(cfg["seeds"])) != len(cfg["seeds"]) or any(type(seed) is not int for seed in cfg["seeds"]):
+        raise ValueError("seeds must be distinct integers")
+    if not cfg["cases"] or any(not re.fullmatch(r"[A-Za-z0-9_-]+", name) or type(folder) is not str
+                               for name, folder in cfg["cases"].items()):
+        raise ValueError("cases must map names to folders")
+    if "fable" in cfg["model"].lower():
+        raise ValueError("disallowed model")
+    return cfg
+
+
+class Watched(agents.Run):
+    """One agent with its budget. Limits ask the model to finish; only heavy computation is stopped."""
+
+    def __init__(self, fleet, task, folder):
+        super().__init__(fleet)
+        self.task, self.folder, self.limits = task, folder, fleet.cfg["budget"]
+        self.tokens, self.last, self.models, self.report = {}, None, set(), {}
+        self.lock, self.ending = threading.Lock(), threading.Event()
+        self.stop, self.compute, self.cut, self.lost = None, None, False, None
+        first = fleet.client.call("GET", f"/tasks/{task}")
+        self.base = {name: first[name] for name in ("cpu_seconds", "solve_seconds")}
+        self.used = dict(cpu_seconds=0, solve_seconds=0)
+        self.write()
+        self.thread = threading.Thread(target=self.watch)
+        self.thread.start()
+
+    def event(self, obj):
+        if obj.get("type") == "stream_event":
+            event = obj["event"]
+            if event["type"] == "message_start":
+                self.last = event["message"]["id"]
+                self.tokens[self.last] = 0
+            elif event["type"] == "message_delta" and self.last:
+                self.tokens[self.last] = (event.get("usage") or {}).get("output_tokens") or 0
+            else:
+                return
+            self.write()
+            return
+        if obj.get("type") == "assistant":
+            self.models |= {obj["message"].get("model")} - {"<synthetic>"}  # The client's own error messages.
+        elif obj.get("type") == "result":
+            self.report = {name: obj.get(name) for name in ("modelUsage", "usage", "subagent_stats", "permission_denials",
+                                                            "total_cost_usd", "duration_ms", "num_turns", "subtype")}
+        super().event(obj)
+
+    def spent(self):
+        return self.used | dict(output_tokens=sum(self.tokens.values()), requests=len(self.tokens))
+
+    def write(self):
+        """Tell the tool server how things stand."""
+        with self.lock:
+            spent, now = self.spent(), time.time()
+            if not self.stop:
+                over = [name for name in ("output_tokens", "requests", "solve_seconds") if spent[name] >= self.limits[name]]
+                self.stop = dict(reason=over[0], time=now, spent=spent) if over else None
+            if not self.compute and spent["cpu_seconds"] >= self.limits["cpu_seconds"]:
+                self.compute = dict(time=now, spent=spent)
+            dump(self.folder / "budget.json", dict(spent=spent, stop=self.stop and self.stop["reason"], compute=bool(self.compute)))
+
+    def watch(self):
+        """Follow the container's clock and CPU time. A model request also changes the budget, through event()."""
+        killed = None
+        while not self.ending.wait(self.fleet.cfg["watch_seconds"]):
+            try:
+                state = self.fleet.client.call("GET", f"/tasks/{self.task}")
+                self.used = {name: state[name] - self.base[name] for name in self.base}
+                self.write()
+                if self.compute and (killed is None or self.used["cpu_seconds"] - killed >= self.limits["tail_task_seconds"]):
+                    # One command ends all others, including what they left in the background.
+                    self.fleet.client.call("POST", f"/tasks/{self.task}/jobs", key=uuid.uuid4().hex, background=True,
+                                           argv=["sh", "-c", "kill -9 -1"])
+                    killed = self.used["cpu_seconds"]
+                if self.stop and self.used["solve_seconds"] - self.stop["spent"]["solve_seconds"] >= self.limits["grace_seconds"]:
+                    self.cut = True  # It was asked to finish long ago.
+                    self.proc.kill()
+                    return
+            except (OSError, Rejected) as error:
+                self.lost = repr(error)  # The client's own patience has run out.
+                self.proc.kill()
+                return
+
+    def close(self):
+        self.ending.set()
+        self.thread.join()
+
+    def audit(self):
+        """What makes a finished run unusable, whatever its result."""
+        cfg, usage = self.fleet.cfg, self.report.get("usage") or {}
+        found = []
+        models = self.models | set(self.report.get("modelUsage") or {})
+        if models - {cfg["model"]}:
+            found.append(f"other models: {sorted(map(str, models - {cfg['model']}))}")
+        if any((usage.get("server_tool_use") or {}).values()):
+            found.append("provider tools were used")
+        if (self.report.get("subagent_stats") or {}).get("spawned"):
+            found.append("helpers were started")
+        return found
+
+
+class Freehand(agents.Fleet):
+    tools = "mcp__lab__shell", "mcp__lab__wait", "mcp__lab__submit"
+
+    def __init__(self, cfg, socket, out, prefix, jobs, home, output_bytes):
+        super().__init__(cfg, socket, out, prefix, len(jobs), home=home)
+        self.jobs, self.chunk, self.followed = jobs, output_bytes - 64, {}
+        self.kit, self.flags = kit.files(**cfg["search"])
+
+    def pick(self, index):
+        code, name, seed = self.jobs[index]
+        folder = self.out / name / f"{MODE}-{seed}"
+        attempt = 1 + len(list(folder.glob("attempt-*")))
+        case, files = kit.case(ROOT / self.cfg["cases"][name])
+        prompt = self.cfg["prompt"].format(**case, function=files["function.py"].decode().strip(),
+                                           cpu_seconds=self.cfg["budget"]["cpu_seconds"])
+        return f"{self.prefix}-{code}-{seed}-{attempt}", dict(
+            name=name, seed=seed, prompt=prompt, case=case, files=files, folder=folder, attempt=folder / f"attempt-{attempt}")
+
+    def prepare(self, task, spec):
+        """Upload the files and build the search. The budget starts afterwards."""
+        spec["attempt"].mkdir(parents=True)
+        (spec["attempt"] / "truth").write_bytes(table(ROOT / self.cfg["cases"][spec["name"]]))
+        for argv in (["sh", "-c", 'printf %s "$0" | base64 -d | tar xJ -C /', kit.pack(dict(kit=self.kit, task=spec["files"]))],
+                     ["sh", "-c", 'cd /kit && exec g++ "$@" harness/relay_native.cpp -o native.so', "sh", *self.flags]):
+            out = self.client.run(task, uuid.uuid4().hex, argv)
+            if out["state"] != "done" or out["exit"]:
+                raise RuntimeError(f"preparation failed: {out['state']} {out['reason']} {out['output']}")
+
+    def command(self, task, spec):
+        return agents.command(
+            self.cfg, "agentq.freehand.tools", self.tools, AGENTQ_SOCKET=str(self.socket), AGENTQ_TASK=task,
+            AGENTQ_TOOLS=json.dumps(self.cfg["tools"]), AGENTQ_HOLD=str(self.cfg["hold_seconds"]),
+            FREEHAND_OUT=str(spec["attempt"]), FREEHAND_CASE=json.dumps(spec["case"]), FREEHAND_CHUNK=str(self.chunk),
+            FREEHAND_SECONDS=str(self.cfg["budget"]["tail_process_seconds"])) + ["--include-partial-messages"]
+
+    def follow(self, task, spec):
+        self.followed[task] = run = Watched(self, task, spec["attempt"])
+        return run
+
+    def outcome(self, spec, run, code, late):
+        """The rules are written out in the configuration. A poor circuit, or none, is a complete run."""
+        if run.lost:
+            return "infrastructure"
+        if run.audit():
+            return "invalid"
+        run.cut |= late
+        if run.cut:
+            return "complete"
+        return "client error" if code or run.error else "complete"
+
+    def solve(self, task, spec):
+        try:
+            row = super().solve(task, spec)
+        except Exception as error:
+            self.halt(f"infrastructure failure of {task}: {error!r}")
+            raise
+        if row["outcome"] == "not opened":
+            return row
+        run = self.followed[task]
+        row |= dict(seed=spec["seed"], mode=MODE, attempt=spec["attempt"].name, spent=run.spent(), limits=run.limits,
+                    stopped=run.stop, compute_spent=run.compute, cut=run.cut, audit=run.audit(), lost=run.lost,
+                    client=run.report, final_text=run.text)
+        row["front"] = self.front(spec)
+        dump(spec["attempt"] / "run.json", row)
+        if row["outcome"] == "complete":
+            dump(spec["folder"] / "run.json", row)
+        else:
+            self.halt(f"{row['outcome']} of {task}: {row['audit'] or row['error'] or row['closed']}")
+        return row
+
+    @staticmethod
+    def front(spec):
+        """Verify every accepted circuit again from its file."""
+        points = {}
+        for path in sorted((spec["attempt"] / "circuits").glob("*.aig")):
+            out = verify(path.read_bytes(), (spec["attempt"] / "truth").read_bytes(),
+                         dimensions=(spec["case"]["inputs"], spec["case"]["outputs"]))
+            if not out["equivalent"]:
+                raise RuntimeError(f"a stored circuit is wrong: {path}")
+            points.setdefault((out["depth"], out["ands"]), path.name)
+        return [dict(depth=depth, ands=ands, equivalent=True, file=points[depth, ands])
+                for depth, ands in front(points, spec["case"]["depth"])]
+
+
+def totals(out, cfg):
+    """What the whole batch has used so far."""
+    runs = [read(path) for path in sorted(out.glob(f"*/{MODE}-*/run.json"))]
+    reasons = [run["stopped"]["reason"] for run in runs if run["stopped"]]
+    return dict(
+        complete=len(runs), planned=len(cfg["cases"]) * len(cfg["seeds"]), without_circuit=sum(not run["front"] for run in runs),
+        stopped={reason: reasons.count(reason) for reason in sorted(set(reasons))}, cut=sum(run["cut"] for run in runs),
+        compute_spent=sum(bool(run["compute_spent"]) for run in runs),
+        **{name: dict(sum=sum(values), max=max(values)) for name in ("output_tokens", "requests", "cpu_seconds", "solve_seconds")
+           if (values := [run["spent"][name] for run in runs])},
+        queue_seconds=max((run["broker"]["queue_seconds"] for run in runs), default=0),
+        nominal_usd=sum(run["client"].get("total_cost_usd") or 0 for run in runs))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--broker-config", required=True, type=Path, help="the file that the broker runs with")
+    parser.add_argument("--host", required=True, type=Path, help="JSON facts about the execution host, for the record")
+    parser.add_argument("--socket", required=True, type=Path)
+    parser.add_argument("--client-home", type=Path, help="local directory to use as the clients' HOME")
+    parser.add_argument("--out", required=True, type=Path, help="batch directory outside the repository")
+    parser.add_argument("--prefix", required=True, help="start of each task id; neutral, since the container shows it")
+    parser.add_argument("--seeds", required=True, type=int, nargs="+", help="the repeats to run now")
+    args = parser.parse_args()
+    cfg, broker, out = load(args.config), config.load(args.broker_config), args.out.resolve()
+    if out.is_relative_to(ROOT):
+        parser.error("--out must be outside the repository")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,19}", args.prefix):
+        parser.error("--prefix must be short and use only letters, digits and dashes")
+    if not set(args.seeds) <= set(cfg["seeds"]):
+        parser.error("--seeds must come from the configuration")
+    if not str(broker["images"].get(cfg["image"])).startswith("sha256:") or cfg["scale"]["max"] > broker["service"]["tasks"]:
+        parser.error("the broker needs the image by its ID and room for all agents")
+    os.umask(0o077)
+    out.mkdir(parents=True, exist_ok=True)
+    kits, _ = kit.files(**cfg["search"])
+    record = dict(
+        config=cfg, broker=broker, commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
+        client_host=platform.node(), client_version=subprocess.check_output([cfg["client"], "--version"], text=True).strip(),
+        execution_host=read(args.host), kit=kit.digests(kits),
+        cases={name: kit.digests(kit.case(ROOT / folder)[1]) for name, folder in cfg["cases"].items()})
+    path = out / "batch.json"
+    old = read(path) if path.exists() else dict(record, starts=[])
+    if any(old[name] != record[name] for name in record):
+        parser.error(f"the batch was started with another {[name for name in record if old[name] != record[name]]}")
+    old["starts"].append(dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), seeds=args.seeds))
+    dump(path, old)
+    jobs = [(f"t{number:02d}", name, seed) for seed in args.seeds for number, name in enumerate(cfg["cases"], 1)
+            if not (out / name / f"{MODE}-{seed}/run.json").exists()]
+    fleet = Freehand(cfg, args.socket.resolve(), out, args.prefix, jobs, args.client_home and args.client_home.resolve(),
+                     broker["service"]["output_bytes"])
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: fleet.halt("interrupted", kill=True))
+    summary = fleet.run() | dict(batch=totals(out, cfg))
+    dump(out / f"summary-{len(old['starts'])}.json", summary)
+    print(json.dumps(summary, indent=1))
+
+
+if __name__ == "__main__":
+    main()

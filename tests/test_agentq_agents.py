@@ -226,7 +226,7 @@ class FleetTests(unittest.TestCase):
         client = "import json, time; print(json.dumps(dict(type='result', result='ANSWER: 1')), flush=True); time.sleep(60)"
         self.fleet.client = Broker()
         wait = subprocess.Popen.wait
-        with unittest.mock.patch("agentq.agents.command", lambda *_: [sys.executable, "-c", client]), \
+        with unittest.mock.patch("agentq.agents.command", lambda *_, **__: [sys.executable, "-c", client]), \
                 unittest.mock.patch.object(subprocess.Popen, "wait", lambda proc, limit=None: wait(proc, limit and 0.1)):
             run, code, wall, late = self.fleet.play("p-0", dict(prompt=""))
         self.assertEqual((run.text, code, late), ("ANSWER: 1", 0, False))
@@ -276,10 +276,15 @@ class FleetTests(unittest.TestCase):
 
     def test_client_must_use_the_subscription(self):
         tools = ["mcp__lab__shell", "mcp__lab__wait"]
-        self.run_.event(dict(type="system", subtype="init", apiKeySource="none", model=CFG["model"], tools=tools))
+        init = dict(type="system", subtype="init", apiKeySource="none", model=CFG["model"], tools=tools,
+                    mcp_servers=[dict(name="lab")], skills=[], slash_commands=[])
+        self.run_.event(init)
         self.assertIsNone(self.fleet.reason)
-        self.run_.event(dict(type="system", subtype="init", apiKeySource="ANTHROPIC_API_KEY", model=CFG["model"], tools=tools))
-        self.assertIn("subscription", self.fleet.reason)
+        for change, word in ((dict(apiKeySource="ANTHROPIC_API_KEY"), "subscription"), (dict(tools=[*tools, "Read"]), "Read"),
+                             (dict(mcp_servers=[dict(name="lab"), dict(name="mail")]), "mail"), (dict(skills=["x"]), "skills")):
+            self.fleet.reason = None
+            self.run_.event(init | change)
+            self.assertIn(word, self.fleet.reason)
 
     def test_environment_and_command(self):
         with unittest.mock.patch.dict("os.environ", ANTHROPIC_API_KEY="x", CLAUDE_CODE_AUTO_COMPACT_WINDOW="9"):
@@ -289,7 +294,7 @@ class FleetTests(unittest.TestCase):
         self.assertEqual((local["HOME"], local["XDG_CACHE_HOME"]), ("/local", "/local/cache"))
         self.assertNotIn("ANTHROPIC_API_KEY", env)
         self.assertEqual(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "100000")
-        line = agents.command(CFG, "/s", "t")
+        line = self.fleet.command("t", None)
         self.assertEqual(line[line.index("--system-prompt") + 1], CFG["system_prompt"])
         json.loads(line[line.index("--mcp-config") + 1])
 

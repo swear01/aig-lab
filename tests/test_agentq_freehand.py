@@ -1,0 +1,224 @@
+"""The Freehand runner, without a model or container."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import unittest.mock
+
+from agentq import agents
+from agentq.freehand import kit, run, tools
+from harness import front_score
+from harness.baseline_batch import table
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = run.load(ROOT / "configs/agentq/freehand.json")
+CASE = dict(inputs=2, outputs=1, depth=64)
+TRUTH = b"1000\n"  # AND of two inputs, highest input first.
+AND = b"aag 3 2 0 1 1\n2\n4\n6\n6 4 2\n"
+OR = b"aag 3 2 0 1 1\n2\n4\n7\n6 5 3\n"
+
+
+class Broker:
+    """Runs jobs as plain local processes."""
+
+    timeout = 60
+
+    def __init__(self):
+        self.calls, self.state = [], dict(cpu_seconds=10.0, solve_seconds=5.0)
+
+    def call(self, method, path, **body):
+        self.calls.append((path, body))
+        if path.startswith("/tasks/") and method == "GET":
+            return dict(self.state)
+        return dict(id=1, task="t", state="done", reason=None, exit=0, output="hi", truncated=False)
+
+    def run(self, task, key, argv):
+        out = subprocess.run([sys.executable, *argv[1:]] if argv[0] == "python3" else argv, capture_output=True, text=True)
+        return dict(state="done", reason=None, exit=out.returncode, output=out.stdout + out.stderr)
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out, self.broker = Path(temp.name), Broker()
+
+    def budget(self, stop=None, compute=False):
+        (self.out / "budget.json").write_text(json.dumps(dict(spent={}, stop=stop, compute=compute)))
+
+
+class KitTests(unittest.TestCase):
+    def test_the_kit_names_no_benchmark_or_result(self):
+        found, flags = kit.files(**CFG["search"])
+        text = b"\n".join(found.values()).decode()
+        for name in CFG["cases"]:
+            self.assertNotIn(name, text)
+        for word in ("IWLS", "virtual best", "issue", "purpose", "seeds"):
+            self.assertNotIn(word, text)
+        self.assertIn("-O3", flags)
+        self.assertFalse([name for name in found if name.endswith((".aig", ".v", ".md"))])
+        self.assertLess(len(kit.pack(dict(kit=found))), 128 << 10)  # The limit of one argument.
+
+    def test_every_case_is_neutral(self):
+        self.assertEqual(len(CFG["cases"]), 15)
+        for name, folder in CFG["cases"].items():
+            case, files = kit.case(ROOT / folder)
+            self.assertEqual(set(files), {"case.json", "function.py"})
+            text = CFG["prompt"].format(**case, function=files["function.py"].decode(), cpu_seconds=1)
+            self.assertNotRegex(text, rf"{name}|IWLS|ref\.v")
+
+    def test_a_leak_is_refused(self):
+        with unittest.mock.patch.object(kit, "SOURCES", ("docs/protocol.md",)), self.assertRaises((ValueError, KeyError)):
+            kit.files(**CFG["search"])
+
+
+class ToolTests(Folder):
+    def setUp(self):
+        super().setUp()
+        (self.out / "truth").write_bytes(TRUTH)
+        (self.out / "circuits").mkdir()
+        self.budget()
+        self.session = tools.Tools(self.broker, "t", CFG["tools"], 0, self.out, CASE, 16, 5)
+
+    def text(self, name, **args):
+        return self.session.handle("tools/call", dict(name=name, arguments=args))["content"][0]["text"]
+
+    def test_submissions_are_verified_and_kept(self):
+        (self.out / "a.aag").write_bytes(AND)
+        (self.out / "b.aag").write_bytes(OR)
+        (self.out / "c.aag").write_bytes(b"junk")
+        text = self.text("submit", paths=[f"{self.out}/*.aag"])
+        self.assertIn("a.aag: correct, 1 ANDs, depth 1\n", text)
+        self.assertIn("b.aag: wrong output for x = 1\n", text)
+        self.assertIn("c.aag: not accepted", text)
+        self.assertTrue(text.endswith("depth 1: 1"))
+        self.assertEqual([path.read_bytes() for path in (self.out / "circuits").iterdir()], [AND])
+        self.assertEqual(len((self.out / "submissions.jsonl").read_text().splitlines()), 3)
+        self.assertIn("No such file", self.text("submit", paths=["/missing.aig"]))
+        self.assertIn("must be a list", self.text("submit", paths=[1]))
+
+    def test_limits_are_told_once(self):
+        self.budget(compute=True)
+        texts = [self.text("shell", command="ls", cpus=4) for _ in range(2)]
+        self.assertEqual([CFG["tools"]["compute"] in text for text in texts], [True, False])
+        jobs = [body for path, body in self.broker.calls if path.endswith("/jobs")]
+        self.assertEqual((jobs[1]["argv"][2], "cpus" in jobs[1]), ("ulimit -t 5\nls", False))
+        self.budget(stop="requests", compute=True)
+        texts = [self.text("shell", command="ls") for _ in range(CFG["tools"]["grace_calls"] + 2)]
+        self.assertEqual([CFG["tools"]["wrap_up"] in text for text in texts], [True] + [False] * (len(texts) - 1))
+        self.assertEqual([text == CFG["tools"]["closed"] for text in texts], [False] * (len(texts) - 1) + [True])
+
+    def test_a_held_call_returns_at_the_limit(self):
+        self.session.hold = 60
+        self.budget(stop="solve_seconds")
+        with unittest.mock.patch.object(self.broker, "call", lambda *_, **__: dict(id=1, task="t", state="running")):
+            start = time.monotonic()
+            text = self.text("wait", job=1)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertIn(CFG["tools"]["wrap_up"], text)
+
+    def test_front_keeps_only_useful_points(self):
+        self.assertEqual(tools.front([(5, 9), (3, 12), (4, 12), (7, 8), (70, 1), (5, 10)], 64), [(3, 12), (5, 9), (7, 8)])
+
+
+class RunTests(Folder):
+    def setUp(self):
+        super().setUp()
+        self.cfg = CFG | dict(watch_seconds=0.02)
+        self.fleet = run.Freehand(self.cfg, "/nowhere", self.out, "p", [("t01", "mix12", 101)], None, 24576)
+        self.fleet.client = self.broker
+
+    def follow(self):
+        watched = run.Watched(self.fleet, "t", self.out)
+        self.addCleanup(watched.close)
+        watched.proc = unittest.mock.Mock()
+        return watched
+
+    def ask(self, watched, name, tokens):
+        for event in (dict(type="message_start", message=dict(id=name)), dict(type="message_delta", usage=dict(output_tokens=tokens))):
+            watched.event(dict(type="stream_event", event=event))
+
+    def until(self, check):
+        end = time.monotonic() + 5
+        while not check() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(check())
+
+    def test_tokens_and_requests_are_counted_live(self):
+        watched = self.follow()
+        self.ask(watched, "a", 20000)
+        self.ask(watched, "b", 39999)
+        self.assertIsNone(watched.stop)
+        self.ask(watched, "c", 5)
+        self.assertEqual(watched.stop["reason"], "output_tokens")
+        self.assertEqual(json.loads((self.out / "budget.json").read_text())["stop"], "output_tokens")
+        self.assertEqual((watched.spent()["requests"], watched.spent()["output_tokens"]), (3, 60004))
+
+    def test_cpu_limit_stops_the_work_but_not_the_model(self):
+        watched = self.follow()
+        self.broker.state["cpu_seconds"] = 10 + 1800
+        kills = lambda: [body for path, body in self.broker.calls if body.get("argv") == ["sh", "-c", "kill -9 -1"]]
+        self.until(kills)
+        time.sleep(0.1)
+        self.assertEqual(len(kills()), 1)
+        self.broker.state["cpu_seconds"] += CFG["budget"]["tail_task_seconds"]
+        self.until(lambda: len(kills()) == 2)
+        self.assertIsNone(watched.stop)
+        watched.proc.kill.assert_not_called()
+
+    def test_only_a_client_that_ignores_the_limit_is_ended(self):
+        watched = self.follow()
+        self.broker.state["solve_seconds"] = 5 + 7200
+        self.until(lambda: watched.stop)
+        watched.proc.kill.assert_not_called()
+        self.broker.state["solve_seconds"] += CFG["budget"]["grace_seconds"]
+        self.until(lambda: watched.cut)
+        self.assertEqual(self.fleet.outcome({}, watched, -9, False), "complete")
+
+    def test_other_models_make_a_run_invalid(self):
+        watched = self.follow()
+        watched.event(dict(type="result", result="done", usage={}, modelUsage={CFG["model"]: {}}))
+        self.assertEqual(self.fleet.outcome({}, watched, 0, False), "complete")
+        watched.event(dict(type="result", result="done", usage={}, modelUsage={CFG["model"]: {}, "claude-haiku-5-5": {}}))
+        self.assertEqual(self.fleet.outcome({}, watched, 0, False), "invalid")
+
+    def test_a_finished_run_can_be_scored(self):
+        task, spec = self.fleet.pick(0)
+        self.assertEqual(task, "p-t01-101-1")
+        spec["attempt"].mkdir(parents=True)
+        (spec["attempt"] / "truth").write_bytes(table(ROOT / CFG["cases"]["mix12"]))
+
+        def play(fleet, task, spec):
+            with unittest.mock.patch.object(run, "verify", lambda *_, **__: dict(equivalent=True, depth=3, ands=7)):
+                watched = fleet.follow(task, spec)
+                watched.close()
+                (spec["attempt"] / "circuits").mkdir()
+                (spec["attempt"] / "circuits/x.aig").write_bytes(b"")
+                return dict(task=task, name="mix12", outcome=self.end, error=None, closed="finished")
+        self.end = "complete"
+        with unittest.mock.patch.object(agents.Fleet, "solve", play), \
+                unittest.mock.patch.object(run, "verify", lambda *_, **__: dict(equivalent=True, depth=3, ands=7)):
+            self.fleet.solve(task, spec)
+        (self.out / "batch.json").write_text(json.dumps(dict(config=CFG | dict(seeds=[101], cases=dict(mix12="x")))))
+        self.assertEqual(front_score.load(self.out), dict(mix12={101: [(3, 7)]}))
+        self.assertIsNone(self.fleet.reason)
+
+    def test_configuration_is_strict(self):
+        path = self.out / "bad.json"
+        for change in (dict(extra=1), dict(billing="api"), dict(seeds=[1, 1]), dict(cases={}), dict(profiles=["x"]),
+                       dict(budget=CFG["budget"] | dict(requests=0)), dict(model="claude-fable-1")):
+            path.write_text(json.dumps(CFG | change))
+            with self.subTest(change), self.assertRaises(ValueError):
+                run.load(path)
+
+    def test_shipped_configurations(self):
+        run.load(ROOT / "configs/agentq/freehand-check.json")
+        self.assertEqual((CFG["model"], CFG["effort"], len(CFG["cases"]) * len(CFG["seeds"])), ("claude-opus-5-6", "high", 45))
+
+
+if __name__ == "__main__":
+    unittest.main()
