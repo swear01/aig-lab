@@ -256,7 +256,8 @@ class Builder(aigwords.Builder):
             built[i, j, propagate] = lit
             return lit
 
-        last = max(max(best[i][min(i, end)][0], self.level(half[i]) if i < n else 0) + 2 for i in range(n)) + slack
+        # The sum bits set the limit. A carry out that needs longer gets its own earliest level.
+        last = max(max(best[i][min(i, end)][0], self.level(half[i])) + 2 for i in range(n)) + slack
         carries = [carry_in] * (n + 1)
         for i in reversed(range(1, n + 1)):
             carries[i] = group(i, end, last - 2, 0)
