@@ -10,12 +10,17 @@ class Native:
         self.lib = C.CDLL(str(path))
         graph = [C.c_char_p, C.c_size_t]
         words = C.POINTER(C.c_uint64)
+        self.lib.structure_key.argtypes = graph
+        self.lib.structure_key.restype = C.c_uint64
         self.lib.search_v2.argtypes = graph + [C.POINTER(C.c_int), C.c_uint32, C.c_double,
                                             words, C.POINTER(C.c_char), C.c_size_t]
         self.lib.probe.argtypes = graph + [C.c_int]*5 + [words, C.c_size_t]
 
-    def step(self, graph, cfg, rng, deadline, stats, joint):
-        wide = cfg.get("shared_window") if joint else None
+    def key(self, graph):
+        return self.lib.structure_key(graph, len(graph))
+
+    def step(self, graph, cfg, rng, deadline, stats, joint, explore=True):
+        wide = cfg.get("shared_window") if joint and explore else None
         if wide and rng.random() >= wide["probability"]:
             wide = None
         limits = (C.c_int * 8)(cfg["targets"], cfg["divisors"], cfg["outer_literals"],

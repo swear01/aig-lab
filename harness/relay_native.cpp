@@ -461,7 +461,9 @@ private:
 public:
     void run() {
         if (limits.windows) joints();
-        if (!result.move.u) singles();
+        // A more expensive bridge is a fallback, not a reason to skip
+        // a profitable ordinary substitution in this same window.
+        if (!result.move.u || (result.move.product.y >= 0 && gain(result.move) <= 0)) singles();
     }
 };
 } // namespace
@@ -490,7 +492,7 @@ extern "C" int search_v2(const char* data, size_t size, const int* args, uint32_
         stats[4] = move.v != 0;
         stats[5] = move.first.y < 0;
         c.replace(move);
-        auto graph = c.encode(area,depth);
+        auto graph = c.encode(area,depth,move.product.y >= 0);
         if (graph.size() > capacity) return -1;
         stats[6] = area;
         stats[7] = depth;
@@ -518,4 +520,25 @@ extern "C" int probe(const char* data, size_t size, int u, int v, int x, int y,
         for (auto& bits : care) bits = ~bits;
         return ok && scan.disjoint(x,y,care);
     } catch (...) { return -1; }
+}
+
+// Stable under renumbering and swapping AND inputs. Used only to avoid
+// redundant off-front seeds; collisions cannot approve an invalid circuit.
+extern "C" uint64_t structure_key(const char* data, size_t size) {
+    try {
+        Circuit c(data,size);
+        auto mix = [](Word x, Word y) {
+            return x ^ (y + 0x9e3779b97f4a7c15ULL + (x<<6) + (x>>2));
+        };
+        std::vector<Word> ids(c.gates.size());
+        std::iota(ids.begin(),ids.begin()+c.inputs+1,0);
+        auto lit = [&](int x){ return ids[x/2] ^ neg(x); };
+        for (int k = c.inputs+1; k < int(ids.size()); ++k) {
+            Word x = lit(c.gates[k].a), y = lit(c.gates[k].b);
+            ids[k] = mix(std::min(x,y),std::max(x,y));
+        }
+        Word key = c.inputs;
+        for (int x : c.roots) key = mix(key,lit(x));
+        return key;
+    } catch (...) { return 0; }
 }

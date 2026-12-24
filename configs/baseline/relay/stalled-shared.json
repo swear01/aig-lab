@@ -1,0 +1,58 @@
+{
+  "purpose": "Model-free development #88; docs/proposal.md research question, docs/protocol.md verification, docs/environment.md common limits. No models or billing.",
+  "cases": [
+    "ex284",
+    "ex289"
+  ],
+  "seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "profiles": [
+    "joint"
+  ],
+  "cpu": "configs/resources/e0-cpu.json",
+  "short": "configs/baseline/fast.json",
+  "long": "configs/baseline/cpu.json",
+  "long_probability": 0.005,
+  "flow_seconds": 10,
+  "wall_seconds": 1800,
+  "jobs": 4,
+  "abc_workers": 3,
+  "template_probability": 0.15,
+  "restart": 0.25,
+  "targets": 48,
+  "divisors": 1024,
+  "outer_literals": 4,
+  "growth": 2,
+  "walk_steps": 4,
+  "headline_probability": 0.5,
+  "seed_bits": 30,
+  "cpu_seconds": 600,
+  "joint_windows": 16,
+  "joint_literals": 6,
+  "joint_probability": 0.5,
+  "native_flags": [
+    "-std=c++17",
+    "-O3",
+    "-march=native",
+    "-fPIC",
+    "-shared"
+  ],
+  "abc_session_flows": 128,
+  "source_seed": 1,
+  "shared_window": {
+    "probability": 0.2,
+    "windows": 4,
+    "sides": 3
+  },
+  "alternatives": {
+    "capacity": 48,
+    "depth_slack": 2,
+    "stagnation": 16,
+    "resume_probability": 0.25
+  }
+}

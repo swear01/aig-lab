@@ -179,7 +179,7 @@ def main():
             parser.error("invalid shared window settings")
     if "alternatives" in cfg:
         alt = cfg["alternatives"]
-        if (not 0 <= alt["resume_probability"] <= 1
+        if ("native_flags" not in cfg or not 0 <= alt["resume_probability"] <= 1
                 or any(type(alt[k]) is not int or alt[k] < 1 for k in ("capacity", "stagnation"))
                 or type(alt["depth_slack"]) is not int or not 0 <= alt["depth_slack"] <= 100000):
             parser.error("invalid alternatives settings")

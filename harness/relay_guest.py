@@ -69,7 +69,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         rng = random.Random(f"{seed}:{index}")
         stats = Counter()
         exact = index >= cfg["abc_workers"] and mode not in ("short", "mixed")
-        archive = Alternatives(cfg["alternatives"]) if exact and "alternatives" in cfg else None
+        archive = Alternatives(cfg["alternatives"], native) if exact and "alternatives" in cfg else None
         current = None
         balanced = mode in ("spread", "joint")
         cached = None
@@ -101,7 +101,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 deadline = time.monotonic() + remaining_time()
                 joint = mode == "joint" and rng.random() < cfg["joint_probability"]
                 if native:
-                    move = native.step(current[0], cfg, rng, deadline, stats, joint)
+                    move = native.step(current[0], cfg, rng, deadline, stats, joint,
+                                       explore=not archive or archive.ready)
                 else:
                     window = Window(current[0])
                     move = relay_joint.search(window, cfg, rng, deadline, stats) if joint else None
@@ -159,6 +160,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                                               or trial[2] > bucket + (archive.slack if archive else 0)):
                     current = None
                     continue
+                if archive and trial[2] > bucket:
+                    stats["deeper"] += 1
                 if keep(front, trial):
                     if archive:
                         archive.misses = 0
