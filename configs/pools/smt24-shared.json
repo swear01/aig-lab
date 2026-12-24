@@ -2,7 +2,7 @@
   "purpose": "Shared 24-core SMT host: 20 cores for model-free search, 4 cores kept for logins and services.",
   "cpus": "4-23,28-47",
   "forbidden": "0-3,24-27",
-  "jobs": 16,
+  "jobs": 10,
   "memory_mib": 65536,
   "host_free_mib": 65536
 }
