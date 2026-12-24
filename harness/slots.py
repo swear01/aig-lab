@@ -219,29 +219,40 @@ def _open_lock(name):
 
 
 @contextmanager
+def _registry():
+    """Only one process at a time may take CPU locks, so a pool can turn its exclusive locks into shared ones."""
+    fd = _open_lock("registry.lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def lock_cpus(cores):
     """Hold one host lock per logical CPU."""
     with ExitStack() as stack:
-        for cpu in sorted(cores):
-            key = f"cpu-{cpu}"
-            fd = _open_lock(f"{key}.lock")
-            stack.callback(os.close, fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise RuntimeError(f"{key} is reserved") from error
+        with _registry():
+            for cpu in sorted(cores):
+                key = f"cpu-{cpu}"
+                fd = _open_lock(f"{key}.lock")
+                stack.callback(os.close, fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError(f"{key} is reserved") from error
         yield
 
 
 @contextmanager
-def share_cpus(cores, owner):
-    """Hold the same locks together with other batches of one owner; yield whether this batch is the first.
+def share_cpus(cores, owner, admit):
+    """Hold the same locks together with other batches of one owner.
 
-    The first batch writes the owner into the lock files. Dedicated slots and other owners are refused."""
+    The first batch writes the owner into the lock files and must pass admit() before others can join.
+    Dedicated slots and other owners are refused."""
     with ExitStack() as stack:
-        registry = _open_lock("registry.lock")
-        try:
-            fcntl.flock(registry, fcntl.LOCK_EX)
+        with _registry():
             first = True
             for cpu in sorted(cores):
                 fd = _open_lock(f"cpu-{cpu}.lock")
@@ -258,17 +269,23 @@ def share_cpus(cores, owner):
                     raise RuntimeError(f"cpu-{cpu} is reserved") from error
                 if os.pread(fd, 4096, 0).decode() != owner:
                     raise RuntimeError(f"cpu-{cpu} belongs to another pool")
-        finally:
-            os.close(registry)
-        yield first
+            if first:
+                try:
+                    admit()
+                except BaseException:
+                    stack.close()  # Before the registry opens, so nobody joins a refused pool.
+                    raise
+        yield
 
 
-def take_place(owner, count):
-    """Wait for one of `count` places shared by every batch of an owner. Closing the result frees it."""
+def take_place(owner, count, stop):
+    """Wait for one of `count` places shared by every batch of an owner. Closing the result frees it.
+
+    Returns None once the event `stop` is set."""
     fds = [_open_lock(f"place-{owner}-{i}.lock") for i in range(count)]
     taken = None
     try:
-        while taken is None:
+        while not stop.is_set():
             for fd in fds:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -276,7 +293,8 @@ def take_place(owner, count):
                     return fd
                 except BlockingIOError:
                     pass
-            time.sleep(0.1)
+            stop.wait(0.1)
+        return None
     finally:
         for fd in fds:
             if fd != taken:

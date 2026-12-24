@@ -42,14 +42,12 @@ def load(path, profile):
     return pool
 
 
-def check_host(pool, first):
+def check_host(pool):
     """Compare the pool with this machine. The first batch claims the memory for all that join later."""
     cores = slots.cores(pool["cpus"])
     if not cores <= slots.online():
         raise ValueError("pool contains offline CPUs")
     slots.check_whole_cores(pool["cpus"])
-    if not first:
-        return
     free = next(int(row.split()[1]) for row in MEMINFO.read_text().splitlines() if row.startswith("MemAvailable:"))
     if free // 1024 - pool["memory_mib"] < pool["host_free_mib"]:
         raise ValueError(f"{free // 1024} MiB available cannot hold the pool and keep {pool['host_free_mib']} MiB free")
@@ -67,8 +65,7 @@ def owner(pool):
 @contextmanager
 def share(pool):
     """Join the pool. Batches from any checkout may join with an identical pool file."""
-    with slots.share_cpus(slots.cores(pool["cpus"]), owner(pool)) as first:
-        check_host(pool, first)
+    with slots.share_cpus(slots.cores(pool["cpus"]), owner(pool), lambda: check_host(pool)):
         yield
 
 
@@ -88,9 +85,8 @@ def run(pool, work, items):
     futures = []
     with ThreadPoolExecutor(pool["jobs"]) as executor:
         for item in items:
-            fd = slots.take_place(owner(pool), pool["jobs"])
-            if failed.is_set():
-                os.close(fd)
+            fd = slots.take_place(owner(pool), pool["jobs"], failed)
+            if fd is None:
                 break
             futures.append(executor.submit(place, fd, item))
     return [future.result() for future in futures]

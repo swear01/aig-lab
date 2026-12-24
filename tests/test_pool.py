@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -42,14 +43,17 @@ class PoolTest(unittest.TestCase):
         meminfo = self.root / "meminfo"
         with patch.object(pool, "MEMINFO", meminfo):
             meminfo.write_text(f"MemTotal: 1 kB\nMemAvailable: {131072 * 1024} kB\n")
-            pool.check_host(self.pool, True)
+            pool.check_host(self.pool)
             for changes in (dict(cpus="4-23,28-48"), dict(cpus="4-23")):
                 with self.subTest(changes), self.assertRaises(ValueError):
-                    pool.check_host(self.load(**changes), True)
+                    pool.check_host(self.load(**changes))
             meminfo.write_text(f"MemAvailable: {131071 * 1024} kB\n")
             with self.assertRaisesRegex(ValueError, "MiB free"):
-                pool.check_host(self.pool, True)
-            pool.check_host(self.pool, False)
+                pool.check_host(self.pool)
+            with self.assertRaisesRegex(ValueError, "MiB free"), pool.share(self.pool):
+                pass
+            with slots.lock_cpus(slots.cores(self.pool["cpus"])):
+                pass  # The refused pool released everything.
 
     @patch.object(pool, "check_host")
     def test_pool_and_slots_exclude_each_other(self, _):
@@ -119,6 +123,16 @@ class PoolTest(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual((results, most), ([list(range(12))] * 2, 3))
+
+    def test_failure_ends_the_wait_for_a_place(self):
+        """The wait must end although another batch keeps every place."""
+        fd = slots.take_place("pool", 1, threading.Event())
+        self.addCleanup(os.close, fd)
+        stop = threading.Event()
+        timer = threading.Timer(0.2, stop.set)
+        timer.start()
+        self.assertIsNone(slots.take_place("pool", 1, stop))
+        timer.join()
 
     def test_shared_cpuset(self):
         values = {"cpu.max": "400000 100000", "cpuset.cpus.effective": "4-23,28-47",
