@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -14,7 +16,7 @@ from agentq.client import Client, Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = agents.load(ROOT / "configs/agentq/haiku.json")
-STATUS = dict(tasks=2, leases={}, queue=dict(p95=0, oldest=0), admitting=True, free_mib=100, cpu=dict(busy=100, total=1000))
+STATUS = dict(agents=2, tasks=99, leases={}, queue=dict(p95=0, oldest=0), admitting=True, free_mib=100, cpu=dict(busy=100, total=1000))
 
 
 class Broker:
@@ -93,12 +95,12 @@ class FleetTests(unittest.TestCase):
                 self.run_.event(limit)
                 self.assertEqual((self.fleet.target, self.fleet.limited()), (target, True))
             for now, target in ((1240.0, 1), (1242.0, 2)):
-                self.fleet.adapt([STATUS | dict(tasks=1)] * 2)
+                self.fleet.adapt([STATUS | dict(agents=1)] * 2)
                 self.assertEqual(self.fleet.target, target)
             self.assertFalse(self.fleet.limited())
             self.fleet.fixed = self.fleet.target = 7
             self.run_.event(limit)
-            self.fleet.adapt([STATUS | dict(tasks=7, queue=dict(p95=99, oldest=99))] * 2)
+            self.fleet.adapt([STATUS | dict(agents=7, queue=dict(p95=99, oldest=99))] * 2)
             self.assertEqual((self.fleet.target, self.fleet.limited()), (7, True))
         self.assertFalse(self.fleet.stop.is_set())
         self.run_.event(dict(type="result", is_error=True, result="API Error: 429 rate_limit_error"))
@@ -117,15 +119,15 @@ class FleetTests(unittest.TestCase):
             self.assertEqual(agents.resize(agent, scale, calm | dict(agents=agent) | change), target)
 
     def test_load_is_measured_over_the_period(self):
-        waited = STATUS | dict(tasks=4, queue=dict(p95=3, oldest=60), cpu=dict(busy=115, total=1050))
-        later = STATUS | dict(tasks=4, queue=dict(p95=20, oldest=0), cpu=dict(busy=130, total=1100))
+        waited = STATUS | dict(agents=4, queue=dict(p95=3, oldest=60), cpu=dict(busy=115, total=1050))
+        later = STATUS | dict(agents=4, queue=dict(p95=20, oldest=0), cpu=dict(busy=130, total=1100))
         self.fleet.adapt([STATUS])
         self.assertEqual(self.fleet.target, 4)
         self.fleet.adapt([STATUS, waited, later])
         row = json.loads((self.fleet.out / "scale.jsonl").read_text())
         self.assertEqual({name: row[name] for name in ("agents", "queue", "oldest", "cpu", "before", "after")},
                          dict(agents=4, queue=20, oldest=60, cpu=0.3, before=4, after=4))
-        self.fleet.adapt([STATUS | dict(tasks=4), waited])
+        self.fleet.adapt([STATUS | dict(agents=4), waited])
         self.assertEqual((self.fleet.target, self.fleet.settled), (4, False))  # Never below the start.
 
     def test_nothing_opens_while_work_queues_too_long(self):
@@ -199,6 +201,16 @@ class FleetTests(unittest.TestCase):
             with self.subTest(change), self.assertRaises(ValueError):
                 agents.load(path)
 
+    def test_client_that_lingers_after_its_answer_is_ended(self):
+        client = "import json, time; print(json.dumps(dict(type='result', result='ANSWER: 1')), flush=True); time.sleep(60)"
+        self.fleet.client = Broker()
+        wait = subprocess.Popen.wait
+        with unittest.mock.patch("agentq.agents.command", lambda *_: [sys.executable, "-c", client]), \
+                unittest.mock.patch.object(subprocess.Popen, "wait", lambda proc, limit=None: wait(proc, limit and 0.1)):
+            run, code, wall, late = self.fleet.play("p-0", dict(prompt=""))
+        self.assertEqual((run.text, code, late), ("ANSWER: 1", 0, False))
+        self.assertLess(wall, 30)
+
     def test_answer_formats(self):
         spec = dict(name="a", prompt="", answer="724")
         self.fleet.client.call = lambda *_, **__: dict(state="closed", reason="finished")
@@ -252,8 +264,8 @@ class FleetTests(unittest.TestCase):
         with unittest.mock.patch.dict("os.environ", ANTHROPIC_API_KEY="x", CLAUDE_CODE_AUTO_COMPACT_WINDOW="9"):
             env = agents.environment(CFG)
             local = agents.environment(CFG, Path("/local"))
-        self.assertNotIn("CLAUDE_CONFIG_DIR", env)
-        self.assertEqual((local["CLAUDE_CONFIG_DIR"], local["XDG_CACHE_HOME"]), ("/local", "/local/cache"))
+        self.assertNotEqual(env["HOME"], "/local")
+        self.assertEqual((local["HOME"], local["XDG_CACHE_HOME"]), ("/local", "/local/cache"))
         self.assertNotIn("ANTHROPIC_API_KEY", env)
         self.assertEqual(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "100000")
         line = agents.command(CFG, "/s", "t")

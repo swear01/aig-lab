@@ -263,7 +263,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
   --out "$STATE/run1" --prefix run1 --total 40
 ```
 
-每個 client 都會鎖定並改寫設定目錄裡的檔案。家目錄在網路儲存上時，同時執行多個 client 會互相卡住，也會影響其他使用者。此時以 `--client-home` 指定本機目錄，並先在該目錄另行登入一次：`CLAUDE_CONFIG_DIR=目錄 claude auth login`。
+每個 client 都會鎖定並改寫設定目錄裡的檔案。家目錄在網路儲存上時，同時執行多個 client 會互相卡住，也會影響其他使用者。此時以 `--client-home` 指定本機目錄作為 client 的 `HOME`，裡面放一個指向原本 `~/.claude` 的目錄連結即可沿用登入，不要複製憑證。每個 client 輪流鎖定的 `~/.claude.json` 則留在本機。
 
 2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、72 題：途中強制終止 Broker 四次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。
 

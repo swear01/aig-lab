@@ -83,8 +83,8 @@ def environment(cfg, home=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith(("ANTHROPIC_", "CLAUDE_"))}
     # A held call may be silent for as long as the MCP server holds it.
     margin = str(int((cfg["hold_seconds"] + 120) * 1000))
-    if home:  # Each client locks and rewrites files there, which a network home cannot serve to many at once.
-        env |= dict(CLAUDE_CONFIG_DIR=str(home), XDG_CACHE_HOME=str(home / "cache"))
+    if home:  # Clients take turns to lock and rewrite ~/.claude.json, which is slow on a network home.
+        env |= dict(HOME=str(home), XDG_CACHE_HOME=str(home / "cache"))
     return env | dict(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
                       CLAUDE_CODE_AUTO_COMPACT_WINDOW=str(cfg["auto_compact_tokens"]),
                       CLAUDE_CODE_MAX_RETRIES=str(cfg["max_retries"]), CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS="0",
@@ -97,6 +97,7 @@ class Run:
     def __init__(self, fleet):
         self.fleet, self.usage, self.requests, self.text = fleet, {}, set(), ""
         self.error, self.retries, self.peak, self.compactions = None, 0, 0, 0
+        self.ended = False
         self.cached, self.cache = 0, dict(rewrites=0, rewritten_tokens=0, written_5m_tokens=0)
 
     def event(self, obj):
@@ -130,6 +131,7 @@ class Run:
                 self._cache(usage)
             self.requests.add(msg.get("id"))
         elif kind == "result":
+            self.ended = True
             self.text, self.usage = obj.get("result") or "", obj.get("usage") or {}
             if obj.get("is_error"):
                 self.error = f"{obj.get('subtype')}: {self.text[:200]}"
@@ -155,6 +157,7 @@ class Fleet:
         self.reason, self.limits, self.procs, self.rows = None, {}, set(), []
         self.fixed, self.home = fixed, home
         self.target, self.throttles, self.settled = fixed or cfg["scale"]["start"], 0, False
+        self.running = 0  # Agents of this run; the broker may serve others too.
         self.crowded = False  # Whether some work has already queued for too long.
         self.throttled = self.halved = float("-inf")
 
@@ -242,13 +245,28 @@ class Fleet:
                         run.event(json.loads(line))
                     except json.JSONDecodeError:
                         run.error = "unreadable client output"
-                code = proc.wait()
+                    if run.ended:
+                        break
+                code = self.leave(proc) if run.ended else proc.wait()
             finally:
                 timer.cancel()
                 proc.kill()
                 with self.lock:
                     self.procs.discard(proc)
         return run, code, time.monotonic() - start, late.is_set()
+
+    @staticmethod
+    def leave(proc):
+        """The answer is complete. A client that is slow to clean up must not keep its container."""
+        try:
+            return proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.terminate()  # Lets it release its locks; play() kills it if this is not enough.
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        return 0
 
     def run(self):
         start, scale = time.monotonic(), self.cfg["scale"]
@@ -258,6 +276,7 @@ class Fleet:
         while opener.is_alive():
             try:
                 status = self.client.call("GET", f"/status?window={scale['every_seconds']}")
+                status["agents"] = self.running
                 seen.append(status)
                 self.crowded = not self.fixed and status["queue"]["oldest"] > scale["queue_high_seconds"]
             except (OSError, Rejected) as error:
@@ -278,6 +297,7 @@ class Fleet:
         threads, index = [], 0
         while index < self.total and not self.stop.is_set():
             threads = [thread for thread in threads if thread.is_alive()]
+            self.running = len(threads)
             if len(threads) >= self.target or self.crowded or self.limited():
                 self.stop.wait(0.1)
                 continue
@@ -293,7 +313,7 @@ class Fleet:
         if len(seen) < 2:
             return  # The broker did not answer, so nothing is known about the load.
         first, last = seen[0]["cpu"], seen[-1]["cpu"]
-        load = dict(agents=max(status["tasks"] for status in seen),
+        load = dict(agents=max(status["agents"] for status in seen),
                     queue=seen[-1]["queue"]["p95"], oldest=max(status["queue"]["oldest"] for status in seen),
                     cpu=(last["busy"] - first["busy"]) / max(1, last["total"] - first["total"]),
                     room=all(status["admitting"] and status["free_mib"] > 0 for status in seen))
@@ -307,7 +327,8 @@ class Fleet:
 
     @staticmethod
     def _waits(jobs, lane):
-        times = [wait["end"] - wait["start"] for job in jobs for wait in job["waits"] if wait["lane"] == lane and wait["end"]]
+        times = [wait["end"] - wait["start"] for job in jobs for wait in job["waits"]
+                 if wait["lane"] == lane and wait["end"] is not None]
         return dict(count=len(times)) | {f"p{share}": percentile(times, share / 100) for share in (50, 95, 100) if times}
 
     def client_memory(self):
@@ -353,7 +374,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--prefix", required=True, help="unique per run; becomes part of each task id")
     parser.add_argument("--agents", type=int, help="fixed number of agents instead of the configured scaling")
-    parser.add_argument("--client-home", type=Path, help="local directory with its own client login, instead of the user's home")
+    parser.add_argument("--client-home", type=Path, help="local directory to use as the clients' HOME")
     parser.add_argument("--total", required=True, type=int, help="number of tasks to open")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.prefix) or len(f"{args.prefix}-{args.total}") > 64:
