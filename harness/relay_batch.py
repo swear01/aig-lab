@@ -17,7 +17,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import slots
+from harness import containers, slots
 
 
 def import_front(source, starts, truth, case):
@@ -63,12 +63,13 @@ def prepare(cfg, out, source):
         yield name, spec
 
 
-def job(cfg, out, image, resources, cpuset, item):
+def job(cfg, out, image, resources, cpuset, item, container, version, gate):
     name, case, seed, mode = item
     folder = out / name
     target = folder / f"{mode}-{seed}"
     target.mkdir()
-    cmd = ["docker", "run", "--rm", "--network=none", "--read-only",
+    cmd = [*container, "run", "--rm", "--network=none", "--read-only",
+           "-e", f"{containers.GUEST_ENV}={version}",
            "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{ROOT}/{directory}:/repo/{directory}:ro"])
@@ -76,12 +77,13 @@ def job(cfg, out, image, resources, cpuset, item):
                 "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
                 "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m", "harness.relay_guest",
                 "/config.json", mode, str(seed), str(case["depth"])])
+    gate.wait()
     start = time.monotonic()
     with slots.reserve(resources, cpuset):
         data = subprocess.check_output(cmd)
     report = json.loads(data)
     report.update(seed=seed, mode=mode, cpuset=cpuset, elapsed=time.monotonic()-start, gpu=0)
-    slots.validate_cgroup(report["cgroup"], resources, cpuset)
+    containers.validate(report["cgroup"], version, resources, cpuset)
     if report["cgroup"]["memory.events"]["oom"]:
         raise RuntimeError(f"container memory exhaustion: {target}")
     truth = (folder / "truth").read_bytes()
@@ -105,6 +107,11 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--cpusets", nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--container", type=containers.command, default=["docker"],
+                        help="container client command, for example 'podman --root DIR'")
+    parser.add_argument("--cgroup", choices=containers.VERSIONS, default="v2", help="cgroup version of the host")
+    parser.add_argument("--whole-cores", action="store_true", help="require every slot to own all threads of its cores")
+    parser.add_argument("--start-gap", type=float, default=0, help="minimum seconds between container starts")
     args = parser.parse_args()
     out = args.out.resolve()
     if out.is_relative_to(ROOT):
@@ -144,19 +151,27 @@ def main():
         if type(probability) not in (float, int) or not 0 <= probability <= 1 or any(
                 type(cfg.get(k)) is not int or cfg[k] <= 0 for k in ("joint_windows", "joint_literals")):
             parser.error("invalid joint window settings")
+    if not 0 <= args.start_gap < float("inf"):
+        parser.error("expected a finite nonnegative start gap")
     slots.validate_slots(resources, args.cpusets)
-    image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
+    if args.whole_cores:
+        slots.check_whole_cores(resources, args.cpusets)
+    image = containers.image_id(args.container, args.image)
     out.mkdir(mode=0o700, parents=True)
     dump(out / "config.json", cfg)
     dump(out / "batch.json", dict(config=cfg, image=image, resources=resources, cpusets=args.cpusets,
+                                  container=args.container, cgroup=args.cgroup,
+                                  whole_cores=args.whole_cores, start_gap=args.start_gap,
                                   commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
                                   host=platform.node(), source=str(args.source) if args.source else None))
     cases = list(prepare(cfg, out, args.source))
     jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
 
+    gate = containers.StartGate(args.start_gap)
+
     def worker(i):
         for item in jobs[i::len(args.cpusets)]:
-            job(cfg, out, image, resources, args.cpusets[i], item)
+            job(cfg, out, image, resources, args.cpusets[i], item, args.container, args.cgroup, gate)
 
     with ThreadPoolExecutor(len(args.cpusets)) as pool:
         list(pool.map(worker, range(len(args.cpusets))))
