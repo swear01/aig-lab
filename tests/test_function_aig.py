@@ -110,11 +110,11 @@ class FunctionAigTest(unittest.TestCase):
         for source, fields, outputs in (("def f(a, b): return a * b", [7, 7], 14),
                                         ("def f(a, b): return a + b", [8, 8], 9)):
             build = lambda adder: self.graph(source, fields, outputs, adder=adder, multiplier="dadda")
-            fast, slow = build("timed0"), build("timed8")
+            fast, slow = build("timed0"), build("timed6")
             for adder in ("brent_kung", "sklansky", "kogge_stone"):
                 self.assertLessEqual(fast.depth, build(adder).depth)
             self.assertLess(slow.ands, fast.ands)
-            self.assertLessEqual(slow.depth, fast.depth + 8)
+            self.assertLessEqual(slow.depth, fast.depth + 6)
 
     def test_more_digits_at_once_are_shallower(self):
         root = "from math import isqrt\ndef f(a): return isqrt(a)"

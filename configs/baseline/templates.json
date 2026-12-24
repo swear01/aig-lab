@@ -2,7 +2,7 @@
   "purpose": "Compare circuit templates after a short search with equal CPU (issue 88).",
   "resources": "configs/resources/e0-cpu.json",
   "jobs": 4,
-  "checkpoints_cpu_seconds": [60, 300, 1200],
+  "checkpoints_cpu_seconds": [60, 300, 600],
   "wall_seconds": 3600,
   "job_cpu_seconds": 300,
   "slack": 0.02,

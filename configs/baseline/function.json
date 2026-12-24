@@ -1,9 +1,9 @@
 {
-  "adder": ["ripple", "brent_kung", "kogge_stone", "timed0", "timed4", "timed8", "timed16"],
-  "multiplier": ["radix4", "greedy", "dadda", "recoded"],
+  "adder": ["ripple", "brent_kung", "kogge_stone", "timed0", "timed2", "timed6", "timed12"],
+  "multiplier": ["radix4", "greedy", "dadda"],
   "comparator": ["ripple", "tree"],
   "square": ["plain", "pairs"],
-  "quotient_bits": [1, 2],
+  "quotient_bits": [1, 2, 3],
   "root_bits": [1, 2, 4, 8],
   "chain": ["written", "blocks2", "blocks4"],
   "select": ["low", "high"]

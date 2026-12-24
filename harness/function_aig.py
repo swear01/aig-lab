@@ -55,15 +55,15 @@ aigwords = _load()
 
 # timedN is a prefix adder shaped by the arrival of its operands. It may end up to N levels
 # later than the fastest one and spends that time on fewer gates.
-TIMED = {f"timed{n}": n for n in (0, 2, 4, 6, 8, 12, 16)}
+TIMED = {f"timed{n}": n for n in (0, 2, 6, 12)}
 STYLES = {
     "adder": (*aigwords.ADDERS, *TIMED),
-    "multiplier": ("radix4", "greedy", "dadda", "recoded"),
+    "multiplier": ("radix4", "greedy", "dadda"),
     "comparator": aigwords.COMPARATORS,
     "square": ("pairs", "plain"),
     "quotient_bits": (1, 2, 3),
-    "root_bits": (1, "2+1", "3+1", "4+1", "5+1", 2, "4+2", 3, 4, 8),
-    "chain": ("written", "balanced", "blocks2", "blocks4"),
+    "root_bits": (1, 2, 4, 8),
+    "chain": ("written", "blocks2", "blocks4"),
     "select": ("low", "high"),
 }
 
@@ -136,16 +136,14 @@ class Builder(aigwords.Builder):
         return rest, flip
 
     def regrouped_xor(self, a, b, block):
-        """The XOR of all terms below a and b, grouped so that the prefixes of one chain share
-        parts: a chain of blocks of this size, or a balanced tree when block is 0."""
+        """The XOR of all terms below a and b as a chain of blocks of this size. The prefixes
+        of one written chain share these blocks."""
         rest, flip = self.leaves(a, b)
 
         def tree(terms):
             if len(terms) == 1:
                 return 2 * terms[0]
-            half = 1 << (len(terms) - 1).bit_length() - 1
-            if 0 < block < len(terms):
-                half = (len(terms) - 1) // block * block
+            half = (len(terms) - 1) // block * block or 1 << (len(terms) - 1).bit_length() - 1
             return self.xor(tree(terms[:half]), tree(terms[half:]))
         return tree(sorted(rest)) ^ flip if rest else flip
 
@@ -425,8 +423,8 @@ class Circuit:
                 self.lift(product), self.lift(self.shift(x, self.lift(high), False)))
         corners = [i * j for i in (x.low, x.high) for j in (y.low, y.high)]
         low, high = min(corners), max(corners)
-        if self.style["multiplier"] in ("radix4", "recoded"):
-            return self.make(self._radix4(x, y, self.style["multiplier"] == "recoded"), low, high)
+        if self.style["multiplier"] == "radix4":
+            return self.make(self._radix4(x, y), low, high)
         signed = x.low < 0 or y.low < 0
         left = x.word(len(x.bits) + (signed and x.low >= 0))
         right = y.word(len(y.bits) + (signed and y.low >= 0))
@@ -438,37 +436,30 @@ class Circuit:
         constant = (1 << n - 1) + (1 << m - 1) + (1 << n + m - 1) if signed else 0
         return self.make(self._columns(columns, constant), low, high)
 
-    def _radix4(self, x, y, recoded):
+    def _radix4(self, x, y):
         """x * y with one row for two bits of y. A row selects 0, x, 2x or 3x, and all rows
-        share one 3x. That takes fewer adders than two rows of ANDs once y has a few digits.
-        Recoded digits are -1 to 2 instead, where 3 is -1 and a carry into the next digit."""
+        share one 3x. That takes fewer adders than two rows of ANDs once y has a few digits."""
         b = self.b
         if len(x.bits) < len(y.bits):
             x, y = y, x
-        size, width, signed = len(x.bits) + 2, len(x.bits) + len(y.bits), y.low < 0
+        size, width = len(x.bits) + 2, len(x.bits) + len(y.bits)
         once, twice = x.word(size), [0, *x.word(size - 1)]
-        three = None if recoded else b.add(once, twice, arch=self.style["adder"])[0]
-        columns, constant, digits = [[] for _ in range(width + size + 2)], 0, y.word(len(y.bits) + 2)
-        carry = 0
-        for j in range(0, len(y.bits) + (recoded and not signed), 2):
+        three = b.add(once, twice, arch=self.style["adder"])[0]
+        columns, constant, digits = [[] for _ in range(width + size)], 0, y.word(len(y.bits) + 1)
+        for j in range(0, len(y.bits), 2):
             low, high = digits[j:j + 2]
-            top = signed and j + 2 >= len(y.bits)  # this digit is low - 2 high + carry
-            odd, both, none = b.xor(low, carry), b.and_(low, carry), b.and_(low ^ 1, carry ^ 1)
-            rows = [(b.and_(odd, high ^ 1), once)]
-            if top or recoded:  # -v = ~v + 1
-                rows.append((b.and_(odd, high), b.invert(once)))
-                rows.append((b.and_(both, high ^ 1), twice))
-                rows.append((b.and_(none, high), b.invert(twice) if top else twice))
-                columns[j].append(b.any_([rows[1][0], rows[3][0]]) if top else rows[1][0])
-                carry = b.and_(high, none ^ 1)
-            else:
-                rows += [(b.and_(none, high), twice), (b.and_(odd, high), three)]
-            for i in range(size):
+            words = once, twice, three
+            negative = y.low < 0 and j + 2 >= len(y.bits)
+            if negative:  # the top digit is low - 2 high: 1, -2 or -1, where -v = ~v + 1
+                words = once, b.invert(twice), b.invert(once)
+                columns[j].append(high)
+            selects = b.and_(low, high ^ 1), b.and_(high, low ^ 1), b.and_(low, high)
+            for i, bits in enumerate(zip(*words)):
                 shared = {}  # multiples with the same bit here need one gate
-                for select, bits in rows:
-                    shared.setdefault(bits[i], []).append(select)
+                for bit, select in zip(bits, selects):
+                    shared.setdefault(bit, []).append(select)
                 columns[i + j].append(b.any_([b.and_(b.any_(group), bit) for bit, group in shared.items()]))
-            if top or recoded or x.low < 0:  # the top bit s of the row counts as -s = (1 - s) - 1
+            if negative or x.low < 0:  # the top bit s of the row counts as -s = (1 - s) - 1
                 columns[j + size - 1][-1] ^= 1
                 constant -= 1 << j + size - 1
         return self._columns(columns[:width], constant)
@@ -544,9 +535,8 @@ class Circuit:
         if x.low < 0:
             raise Unsupported("isqrt needs an operand that cannot be negative")
         b, adder, n = self.b, self.style["adder"], (len(x.bits) + 1) // 2
-        if self.style["root_bits"] != 1:
-            first, _, step = str(self.style["root_bits"]).partition("+")
-            return self.make(self._isqrt(x, int(first), int(step or first)), math.isqrt(x.low), math.isqrt(x.high))
+        if self.style["root_bits"] > 1:
+            return self.make(self._isqrt(x, self.style["root_bits"]), math.isqrt(x.low), math.isqrt(x.high))
         width, bits = n + 2, [*x.bits, 0]
         rest, root = [0] * width, []  # root is least significant bit first
         for i in reversed(range(n)):
@@ -562,13 +552,12 @@ class Circuit:
             root = [fits, *root]
         return self.make(root, math.isqrt(x.low), math.isqrt(x.high))
 
-    def _isqrt(self, x, first, step):
-        """Root bits of x, first bits at once and then step bits at a time. With root r so far, digit c fits when
+    def _isqrt(self, x, step):
+        """Root bits of x, step bits at a time. With root r so far, digit c fits when
         2^(step + 1) c r + c^2 is at most the rest. The first digit compares with constants."""
         bits, root, rest = [*x.bits, 0][:(len(x.bits) + 1) // 2 * 2], [], []
         while bits:
-            left = len(bits) // 2
-            take = (left - 1) % step + 1 if root or first == step else min(first, left)
+            take = (len(bits) // 2 - 1) % step + 1
             known = self.lift(self.make(root or [0], 0, (1 << len(root)) - 1))
             multiples = []
             for c, m in enumerate(self._multiples(known, 1 << take)):
@@ -589,8 +578,8 @@ class Circuit:
             self.b.merge = False
 
     def xor(self, x, y):
-        block = {"written": None, "balanced": 0, "blocks2": 2, "blocks4": 4}[self.style["chain"]]
-        gate = self.b.xor if block is None else lambda p, q: self.b.regrouped_xor(p, q, block)
+        block = {"written": 0, "blocks2": 2, "blocks4": 4}[self.style["chain"]]
+        gate = (lambda p, q: self.b.regrouped_xor(p, q, block)) if block else self.b.xor
         return self.logic(x, y, gate, "xor")
 
     def logic(self, x, y, gate, name):
