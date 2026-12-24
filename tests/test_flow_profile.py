@@ -1,7 +1,11 @@
+import contextlib
+import io
 import math
+import sys
 import unittest
+from unittest import mock
 
-from harness import flow_profile
+from harness import flow_profile, flow_profile_guest
 from harness.common import ROOT, read
 from harness.front_score import score
 
@@ -33,6 +37,31 @@ class FlowProfileTest(unittest.TestCase):
         mean = {"a": {1: (10, 1), 2: (0, 1)}, "b": {1: (9, 1), 2: (0, 1)}, "c": {1: (0, 1), 2: (1, 1)},
                 "useless": {1: (0, 5), 2: (0, 5)}}
         self.assertEqual(set(flow_profile.portfolio(mean, 4)[-1][1]), {"a", "c"})
+
+    def test_report_without_any_gain(self):
+        row = dict(gain=0, cpu=1.0, status="timeout")
+        table = {"slow": {("x", "case", 0): [row, dict(row, status="done", graph="a"), dict(row, graph="a")]}}
+        states = {("x", "case", 0): dict(stage="late", band="deep")}
+        text = io.StringIO()
+        with mock.patch.object(flow_profile, "load", return_value=(table, states)), contextlib.redirect_stdout(text):
+            flow_profile.report([], 3, (), None)
+        self.assertIn("fresh 0.33", text.getvalue())
+        self.assertTrue(text.getvalue().endswith("[]\n"))
+
+    def test_execute_reports_cpu_and_expiry(self):
+        cpu, expired = flow_profile_guest.execute([sys.executable, "-c", "sum(range(10**6))"], 60)
+        self.assertGreater(cpu, 0)
+        self.assertFalse(expired)
+        self.assertTrue(flow_profile_guest.execute(["sleep", "60"], 0.1)[1])
+
+    def test_key_ignores_only_what_follows_the_ands(self):
+        key = flow_profile_guest.key
+        # The last two deltas spell "c\n", and one delta takes two bytes.
+        body = b"aig 70 68 0 1 2\n140\n" + bytes([0x81, 1]) + b"\x01c\n"
+        self.assertEqual(key(body), key(body + b"c\nmonday\n"))
+        self.assertEqual(key(body), key(body + b"o0 name\nc\nfriday\n"))
+        self.assertNotEqual(key(body), key(body[:-2] + b"b\n"))
+        self.assertNotEqual(key(body), key(body[:-1] + b"\x0b"))
 
     def test_profile_covers_the_current_flows(self):
         flows = read(ROOT / "configs/baseline/flow-profile.json")["flows"]

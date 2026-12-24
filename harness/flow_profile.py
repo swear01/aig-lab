@@ -10,6 +10,7 @@ every flow to them. `report` scores each result the way harness.front_score does
 of the 1/d-weighted log area of that front, 0 if the result is dominated. The portfolio is
 the set of flows whose uniform mix comes closest to the best rate of each state, as a
 geometric mean over states, so a flow is added only if it helps where the others do not.
+`run` needs Docker and cgroup v2.
 """
 
 import argparse
@@ -24,7 +25,7 @@ from statistics import fmean
 
 from bench import resources as limits
 from bench.verify import verify
-from harness import slots
+from harness import containers, slots
 from harness.baseline import git
 from harness.common import ROOT, dump, read
 from harness.front_score import pareto
@@ -62,6 +63,8 @@ def collect(cfg, sources, out):
     cases = {}
     for label, batch in sources:
         record = read(batch / "batch.json")["config"]
+        if len(record["profiles"]) != 1:
+            raise ValueError(f"expected one search mode per batch: {batch}")
         mode, = record["profiles"]
         for name in record["cases"]:
             if name not in cfg["cases"]:
@@ -83,6 +86,8 @@ def collect(cfg, sources, out):
                     (out / name / file).write_bytes(data)
                     states.append(dict(file=file, stage=label, seed=seed, band=band, depth=front[i][0],
                                        ands=front[i][1], front=front))
+            if name not in cases:
+                raise ValueError(f"no front point within the depth limit: {batch} {name}")
             (out / name / "truth").write_bytes((folder / "truth").read_bytes())
     return cases
 
@@ -198,12 +203,13 @@ def report(folders, count, exclude, stages):
         done = [r for r in runs if r["status"] == "done"]
         hits = sum(r["gain"] > 0 for r in runs) / len(runs)
         # Share of different graphs: 1 / repeats means that the flow ignores its seed.
-        fresh = fmean(len({r.get("graph") for r in rows_}) / len(rows_) for rows_ in table[flow].values())
+        fresh = fmean(len({r["graph"] for r in rows_ if "graph" in r}) / len(rows_) for rows_ in table[flow].values())
         rows.append((sum(by), f'{" ".join(f"{x:7.0f}" for x in by)} | cpu {fmean(r["cpu"] for r in runs):6.2f} '
                      f'hit {hits:5.3f} fresh {fresh:4.2f} lost {len(runs) - len(done):4d} | {flow}'))
     for _, line in sorted(rows, reverse=True):
         print(line)
     if count:
+        chosen = []
         for score, chosen in portfolio(mean, count):
             print(f"\nportfolio of {len(chosen)}: {score:.4f}")
         print(json.dumps(chosen, indent=2))
@@ -235,10 +241,13 @@ def main():
     if len(set(cfg["flows"])) != len(cfg["flows"]) or any(
             type(cfg[k]) is not int or cfg[k] <= 0 for k in ("jobs", "repeats", "points", "flow_seconds", "seed_bits")):
         parser.error("expected distinct flows and positive integer settings")
-    sources = [(label, Path(path)) for label, _, path in (item.partition("=") for item in args.states)]
+    pairs = [item.partition("=")[::2] for item in args.states]
+    if not all(label and path for label, path in pairs):
+        parser.error("expected LABEL=DIR states")
+    sources = [(label, Path(path)) for label, path in pairs]
     resources, _ = limits.load(ROOT / cfg["cpu"])
     slots.validate_slots(resources, args.cpusets)
-    image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()
+    image = containers.image_id(["docker"], args.image)
     out.mkdir(mode=0o700, parents=True)
     cases = collect(cfg, sources, out)
     cfg["cases"] = list(cases)

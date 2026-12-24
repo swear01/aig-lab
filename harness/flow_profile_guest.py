@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import random
+import signal
 import subprocess
 import sys
 import threading
@@ -19,9 +20,17 @@ from harness.slots import PROBE
 
 
 def key(graph):
-    """Digest of AIGER bytes without the trailing comment, where ABC writes the time."""
-    end = graph.rfind(b"c\n")
-    return hashlib.sha256(graph if end < 0 else graph[:end]).hexdigest()
+    """Digest of binary AIGER bytes up to the last AND. ABC writes the time in the comment,
+    which can follow the ANDs without a line break, so the end has to be counted."""
+    _, _, _, latches, outputs, ands = graph[:graph.index(b"\n")].split()[:6]
+    end = 0
+    for _ in range(1 + int(latches) + int(outputs)):
+        end = graph.index(b"\n", end) + 1
+    for _ in range(2 * int(ands)):
+        while graph[end] & 0x80:
+            end += 1
+        end += 1
+    return hashlib.sha256(graph[:end]).hexdigest()
 
 
 def execute(command, seconds):
@@ -31,13 +40,16 @@ def execute(command, seconds):
 
     def stop():
         expired.set()
-        process.kill()
+        os.kill(process.pid, signal.SIGKILL)
 
     timer = threading.Timer(seconds, stop)
     timer.start()
+    # Only wait4 reaps the child, after the timer is gone, so stop() cannot hit a reused PID.
+    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+    timer.cancel()
+    timer.join()
     _, status, usage = os.wait4(process.pid, 0)
     process.returncode = os.waitstatus_to_exitcode(status)
-    timer.cancel()
     return usage.ru_utime + usage.ru_stime, expired.is_set()
 
 
