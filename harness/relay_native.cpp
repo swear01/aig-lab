@@ -391,6 +391,7 @@ private:
                 bool improved = false;
                 pairs(lits,off,[&](int x, int y) {
                     if (x < 2 || y < 2 || x/2 == y/2) return false;
+                    // As in singles, bound gain tests to the first legal pair per factor set.
                     int pivot = 2*(count+int(extension >= 0));
                     Move move{u,a.expr(pivot),-1,v,b.expr(pivot),{x,y},extension};
                     int saved = gain(move);

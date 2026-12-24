@@ -181,15 +181,17 @@ def main():
             parser.error("invalid joint window settings")
     if "shared_window" in cfg:
         wide = cfg["shared_window"]
-        if ("native_flags" not in cfg or cfg["profiles"] != ["joint"] or not 0 <= wide["probability"] <= 1
-                or any(type(wide[k]) is not int or wide[k] <= 0 for k in ("sides", "windows"))
+        if ("native_flags" not in cfg or cfg["profiles"] != ["joint"] or not isinstance(wide, dict)
+                or type(wide.get("probability")) not in (float, int) or not 0 <= wide["probability"] <= 1
+                or any(type(wide.get(k)) is not int or wide[k] <= 0 for k in ("sides", "windows"))
                 or wide["windows"] > cfg["joint_windows"]):
             parser.error("invalid shared window settings")
     if "alternatives" in cfg:
         alt = cfg["alternatives"]
-        if ("native_flags" not in cfg or not 0 <= alt["resume_probability"] <= 1
-                or any(type(alt[k]) is not int or alt[k] < 1 for k in ("capacity", "stagnation"))
-                or type(alt["depth_slack"]) is not int or not 0 <= alt["depth_slack"] <= 100000):
+        if ("native_flags" not in cfg or not isinstance(alt, dict)
+                or type(alt.get("resume_probability")) not in (float, int) or not 0 <= alt["resume_probability"] <= 1
+                or any(type(alt.get(k)) is not int or alt[k] < 1 for k in ("capacity", "stagnation"))
+                or type(alt.get("depth_slack")) is not int or not 0 <= alt["depth_slack"] <= 100000):
             parser.error("invalid alternatives settings")
     if "native_flags" in cfg:
         if set(cfg["profiles"]) - {"joint", "spread", "walk"}:
