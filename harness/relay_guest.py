@@ -127,6 +127,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     anchor = trial[1]
                     bucket = trial[2]
                 elif trial[1] <= anchor + cfg["growth"] and trial[2] <= max(current[2], depth):
+                    # Charge off-front steps to the point that funded this walk.
                     current = trial
                 else:
                     current = None

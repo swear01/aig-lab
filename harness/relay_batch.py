@@ -110,7 +110,8 @@ def main():
     if out.is_relative_to(ROOT):
         parser.error("output must be outside repository")
     cfg = json.loads(args.config.read_bytes())
-    if (args.source is None and "source_seed" in cfg) or (args.source is not None and type(cfg.get("source_seed")) is not int):
+    if ((args.source is None and "source_seed" in cfg)
+            or (args.source is not None and type(cfg.get("source_seed")) is not int)):
         parser.error("--source and source_seed must be used together")
     if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
         parser.error("expected positive CPU seconds")
@@ -139,8 +140,9 @@ def main():
     if set(cfg["profiles"]) - {"short", "mixed", "delete", "greedy", "neutral", "walk", "spread", "joint"}:
         parser.error("unknown profile")
     if "joint" in cfg["profiles"]:
-        if not 0 <= cfg["joint_probability"] <= 1 or any(
-                type(cfg[k]) is not int or cfg[k] <= 0 for k in ("joint_windows", "joint_literals")):
+        probability = cfg.get("joint_probability")
+        if type(probability) not in (float, int) or not 0 <= probability <= 1 or any(
+                type(cfg.get(k)) is not int or cfg[k] <= 0 for k in ("joint_windows", "joint_literals")):
             parser.error("invalid joint window settings")
     slots.validate_slots(resources, args.cpusets)
     image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", args.image], text=True).strip()

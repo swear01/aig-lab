@@ -99,7 +99,9 @@ def search(w, cfg, rng, deadline, stats):
                     value &= w.read(args[1])
                 delta = original ^ value ^ (w.mask if phase else 0)
                 must_flip = delta & cu
-                if not must_flip:
+                # A repair is impossible if both v choices fail. The first
+                # care filter already excludes those bits; guard the handoff too.
+                if not must_flip or must_flip & both:
                     continue
                 tried += 1
                 # If u changes, failing the double flip forbids changing v;
@@ -112,5 +114,6 @@ def search(w, cfg, rng, deadline, stats):
                         return trial, "joint_shrink"
                     if neutral is None:
                         neutral = trial, "joint_neutral"
+                    # Bound re-encoding cost: keep only the first repair per first root candidate.
                     break
     return neutral
