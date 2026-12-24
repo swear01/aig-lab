@@ -1,0 +1,1 @@
+15-bit data-dependent rotation mix followed by cyclic chi.
