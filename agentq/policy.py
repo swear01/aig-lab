@@ -31,6 +31,11 @@ def room(leases, capacity):
     return capacity - sum(map(charge, leases))
 
 
+def heavy_slots(running, least, most, spare):
+    """Slots open now. Heavy jobs often use fewer CPUs than they may, so idle CPUs admit one more job at a time."""
+    return max(least, min(most, running + 1)) if spare else least
+
+
 def admit(leases, now, capacity, light_slots, heavy_slots, starve):
     """Return the waiting leases that may run now, as (task, lane)."""
     left = room(leases, capacity)

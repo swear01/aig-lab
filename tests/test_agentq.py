@@ -202,6 +202,32 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual([len(box["starts"]) for box in self.fake.boxes.values()], [1, 1])
         self.assertGreater(self.broker.task(waiting)["queue_seconds"], 0.5)
 
+    def test_idle_cpus_open_extra_heavy_slots_one_per_reading(self):
+        self.cfg["lanes"]["heavy_slots_max"] = 2
+        share, ticks = [0.5], dict(busy=0.0, total=0.0)
+
+        def cpu(_):
+            passed = self.clock.now * 100 - ticks["total"]
+            ticks["busy"] += share[0] * passed
+            ticks["total"] += passed
+            return dict(ticks)
+        self.broker.cpu = cpu
+        self.open("a", "b", "c")
+        self.broker.capacity = 1e6
+        for task in "abc":
+            self.broker.submit(task, "1", ["30"], cpus=2)
+
+        def heavy():
+            return self.broker.status()["leases"].get("heavy", 0)
+        self.step()
+        self.assertEqual(heavy(), 1)
+        self.step(times=25)
+        self.assertEqual((heavy(), self.broker.status()["heavy_slots"]), (2, 2))
+        share[0] = 1.0  # Extra slots close as their turns end; the guaranteed one stays in use.
+        self.until(lambda: heavy() == 1)
+        self.step(times=30)
+        self.assertEqual(heavy(), 1)
+
     def test_calls_for_a_paused_task_are_held(self):
         self.open("a", "b")
         self.broker.submit("a", "1", ["30"])
@@ -679,6 +705,10 @@ class PolicyTests(unittest.TestCase):
 
     def test_light_lane_is_never_blocked_by_heavy_ram(self):
         self.assertEqual(self.admit(Lease("h", "heavy", 900, 100, 900), Lease("l", "wait_light")), [("l", "light")])
+
+    def test_extra_heavy_slots_follow_idle_cpus(self):
+        for running, spare, slots in ((0, True, 2), (2, True, 3), (4, True, 4), (4, False, 2)):
+            self.assertEqual(policy.heavy_slots(running, 2, 4, spare), slots)
 
     def test_slots_and_order(self):
         waiting = [Lease(str(n), "wait_light", since=n) for n in (3, 1, 2)]

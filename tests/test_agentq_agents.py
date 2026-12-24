@@ -82,7 +82,7 @@ class FleetTests(unittest.TestCase):
     def test_unrelated_retries_do_not_stop_the_run(self):
         self.run_.event(dict(type="system", subtype="api_retry", error="failed to generate"))
         self.assertEqual((self.fleet.target, self.fleet.throttles), (4, 0))
-        self.run_.event(dict(type="result", is_error=True, result="API Error: overloaded"))
+        self.run_.event(dict(type="result", is_error=True, result="API Error: overloaded after 4291 tokens"))
         self.assertFalse(self.fleet.stop.is_set())
 
     def test_throttling_halves_once_per_burst_and_blocks_growth(self):
@@ -92,7 +92,7 @@ class FleetTests(unittest.TestCase):
                 self.run_.event(dict(type="system", subtype="api_retry", error="rate_limit"))
                 self.assertEqual(self.fleet.target, target)
             for now, target in ((469.0, 1), (471.0, 2)):
-                self.fleet.adapt([STATUS, STATUS])
+                self.fleet.adapt([STATUS | dict(tasks=1)] * 2)
                 self.assertEqual(self.fleet.target, target)
         self.assertFalse(self.fleet.stop.is_set())
         self.run_.event(dict(type="result", is_error=True, result="API Error: 429 rate_limit_error"))
@@ -102,12 +102,12 @@ class FleetTests(unittest.TestCase):
         scale = dict(CFG["scale"], start=8, max=40, grow=0.5, cpu_busy=0.95)
         calm = dict(agents=20, waiting=0, cpu=0.5, room=True, throttled=False)
         for change, target in ((dict(), 30), (dict(waiting=1.5), 20), (dict(waiting=3), 13), (dict(cpu=0.97), 20),
-                               (dict(room=False), 20), (dict(agents=15), 20), (dict(throttled=True, waiting=3), 20)):
+                               (dict(room=False), 20), (dict(agents=15), 20), (dict(agents=30, waiting=3), 20), (dict(throttled=True, waiting=3), 20)):
             with self.subTest(change):
                 self.assertEqual(agents.resize(20, scale, calm | change), target)
         self.assertEqual(agents.resize(30, scale, calm | dict(agents=30)), 40)
-        self.assertEqual(agents.resize(9, scale, calm | dict(waiting=3)), 8)
-        self.assertEqual(agents.resize(2, scale, calm | dict(waiting=3)), 2)
+        self.assertEqual(agents.resize(9, scale, calm | dict(agents=9, waiting=3)), 8)
+        self.assertEqual(agents.resize(2, scale, calm | dict(agents=2, waiting=3)), 2)
 
     def test_load_is_measured_over_the_period(self):
         later = STATUS | dict(tasks=4, leases=dict(wait_heavy=6), cpu=dict(busy=130, total=1100))

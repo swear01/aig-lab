@@ -21,7 +21,8 @@ from .client import Client, Rejected
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = {"purpose", "client", "model", "effort", "auto_compact_tokens", "system_prompt", "image", "scale",
           "stagger_seconds", "task_seconds", "tool_calls", "hold_seconds", "max_retries", "tools", "tasks"}
-SCALE = {"start": int, "max": int, "every_seconds": int, "grow": float, "cpu_busy": float, "throttle_seconds": int}
+SCALE = {"start": int, "max": int, "every_seconds": int, "grow": (int, float), "cpu_busy": (int, float),
+         "throttle_seconds": int}
 TEXTS = {"shell": str, "wait": str, "wrap_up": str, "closed": str, "grace_calls": int}
 
 
@@ -45,7 +46,7 @@ def load(path):
 
 def _typed(value, fields):
     return isinstance(value, dict) and value.keys() == fields.keys() and \
-        all(type(value[name]) is kind for name, kind in fields.items())
+        all(type(value[name]) in (kind if isinstance(kind, tuple) else (kind,)) for name, kind in fields.items())
 
 
 def resize(target, scale, load):
@@ -55,8 +56,8 @@ def resize(target, scale, load):
     broker kept admitting work and had RAM left), throttled (the provider limited requests recently).
     """
     step = max(1, round(target * scale["grow"]))
-    if load["throttled"]:
-        return target
+    if load["throttled"] or load["agents"] > target:
+        return target  # In the second case an earlier reduction has not taken effect yet.
     if load["waiting"] > 2:
         return max(min(scale["start"], target), round(target / (1 + scale["grow"])))
     if load["waiting"] > 1 or load["cpu"] >= scale["cpu_busy"] or not load["room"] or load["agents"] < target:
@@ -123,7 +124,7 @@ class Run:
             self.text, self.usage = obj.get("result") or "", obj.get("usage") or {}
             if obj.get("is_error"):
                 self.error = f"{obj.get('subtype')}: {self.text[:200]}"
-                if re.search(r"429|(rate|usage|session|weekly).?limit", self.text, re.I):
+                if re.search(r"\b429\b|(rate|usage|session|weekly)[ _]?limit", self.text, re.I):
                     self.fleet.halt("provider limit ended an agent")  # Retries were not enough.
 
 
@@ -272,9 +273,10 @@ class Fleet:
                     room=all(status["admitting"] and status["free_mib"] > 0 for status in seen))
         with self.lock:
             load["throttled"] = time.monotonic() - self.throttled < self.cfg["scale"]["throttle_seconds"]
-            target, self.target = self.target, resize(self.target, self.cfg["scale"], load)
+            before = self.target
+            self.target = after = resize(before, self.cfg["scale"], load)
         with open(self.out / "scale.jsonl", "a") as file:
-            file.write(json.dumps(load | dict(time=time.time(), before=target, after=self.target)) + "\n")
+            file.write(json.dumps(load | dict(time=time.time(), before=before, after=after)) + "\n")
 
     def client_memory(self):
         """Proportional RAM of the model clients, without their children."""
@@ -321,8 +323,10 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.prefix) or len(f"{args.prefix}-{args.total}") > 64:
         parser.error("--prefix must be short and use only letters, digits, dots, dashes and underscores")
+    if args.agents is not None and args.agents < 1:
+        parser.error("--agents must be positive")
     cfg = load(args.config)
-    if args.agents:
+    if args.agents is not None:
         cfg["scale"] |= dict(start=args.agents, max=args.agents)
     os.umask(0o077)
     args.out.mkdir(parents=True)
