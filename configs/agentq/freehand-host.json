@@ -4,7 +4,7 @@
     "freehand": "sha256:1842207da9501757fd704dffdfaa930e4ecd7252f08341da957123fa1fb1dead"
   },
   "container": {
-    "slice": "agentqb.slice",
+    "slice": "agentqc.slice",
     "user": "65534:65534",
     "pids": 1024,
     "cpuset": "2-23,26-47",
@@ -18,7 +18,7 @@
     }
   },
   "lanes": {
-    "light_slots": 24,
+    "light_slots": 16,
     "light_cpus": 2,
     "light_mem_mib": 2048,
     "light_cpu_seconds": 10,
@@ -29,13 +29,13 @@
     "heavy_cpu_busy": 0.9,
     "heavy_cpus": 4,
     "heavy_cpus_max": 8,
-    "heavy_mem_mib": 4096,
+    "heavy_mem_mib": 8192,
     "heavy_weight": 128,
     "heavy_turn_seconds": 600,
     "starve_seconds": 600
   },
   "memory": {
-    "budget_mib": 204800,
+    "budget_mib": 215040,
     "task_reserve_mib": 512,
     "stop_available_mib": 32768,
     "kill_available_mib": 16384,

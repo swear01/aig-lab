@@ -52,7 +52,7 @@ class ChoiceTests(Folder):
         runs = {(name, seed): (False, []) for name in ("ex259", "ex264", "ex269") for seed in OPUS["seeds"]}
         source = self.batch("opus", runs)
         record = json.loads((source / "batch.json").read_text())
-        record |= dict(commit="x", config=OPUS | dict(cases={name: OPUS["cases"][name] for name in ("ex259", "ex264", "ex269")}))
+        record |= dict(commit="x", kit=run.kit.digests(run.kit.files(**OPUS["search"])[0]), config=OPUS | dict(cases={name: OPUS["cases"][name] for name in ("ex259", "ex264", "ex269")}))
         (source / "batch.json").write_text(json.dumps(record))
 
         def finish(name, seed, refused):
@@ -87,6 +87,11 @@ class ChoiceTests(Folder):
             self.assertEqual((list(record["config"]["cases"]), record["choice_ended"]), (["ex264"], False))
             with self.assertRaisesRegex(ValueError, "may still join"):
                 front_score.load(out)
+            text = (source / "batch.json").read_text()
+            (source / "batch.json").write_text(json.dumps(json.loads(text) | dict(kit={})))
+            with self.assertRaises(SystemExit), unittest.mock.patch("sys.stderr"):  # Another search program.
+                run.main(Fake)
+            (source / "batch.json").write_text(text)
             run.main(Fake)  # Goes on with the same batch.
         first, second = ([(code, name, seed) for seed in (101, 102)] for code, name in (("t02", "ex264"), ("t03", "ex269")))
         self.assertEqual((seen[0], seen[-1]), (first, first + second))
@@ -176,6 +181,19 @@ class ClientTests(unittest.TestCase):
         outcome, watched, provider = self.solve(lambda body, number: CALL | dict(served="gpt-6.2-sol"))
         self.assertEqual((outcome, watched.audit()), ("invalid", ["other models: ['gpt-6.2-sol']"]), self.log)
         self.assertLessEqual(len(provider.requests), 2)
+
+    def test_a_failed_start_is_tried_again(self):
+        class Late(dict):  # The account cannot be read at first.
+            asked = 0
+
+            def get(self, path):
+                self.asked += path.endswith("accounts/check")
+                return None if self.asked == 1 and path.endswith("accounts/check") else super().get(path)
+        pages = Late(fake.codex_pages())
+        with unittest.mock.patch.object(fake, "codex_pages", lambda: pages):
+            outcome, watched, provider = self.solve(lambda body, number: fake.say())
+        self.assertGreater(pages.asked, 1)
+        self.assertEqual((outcome, len(provider.requests)), ("complete", 1))
 
     def test_a_full_subscription_opens_no_run_and_uses_no_credits(self):
         for credits, reason in ((False, "limit reached"), (True, "paid overage")):

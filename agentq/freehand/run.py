@@ -41,7 +41,7 @@ FIELDS = {"purpose": str, "authorization": dict, "billing": str, "rules": dict, 
           "scale": dict, "stagger_seconds": (int, float), "task_seconds": int, "hold_seconds": int, "watch_seconds": (int, float),
           "max_retries": int, "tools": dict, "budget": dict, "search": dict, "profiles": list, "seeds": list, "cases": dict}
 # What a batch that solves the refused cases of another one must share with it.
-SAME = "system_prompt", "prompt", "effort", "auto_compact_tokens", "image", "tools", "budget", "search", "profiles", "seeds"
+SAME = "system_prompt", "prompt", "effort", "auto_compact_tokens", "image", "tools", "budget", "profiles", "seeds"
 TEXTS = {"shell": str, "wait": str, "submit": str, "compute": str, "wrap_up": str, "closed": str, "grace_calls": int}
 BUDGET = {"cpu_seconds": int, "output_tokens": int, "requests": int, "solve_seconds": int,
           "grace_seconds": int, "tail_process_seconds": int, "tail_task_seconds": int}
@@ -199,7 +199,7 @@ class Freehand(agents.Fleet):
         super().__init__(cfg, socket, out, prefix, len(jobs), home=home)
         self.choose = choose  # Returns the runs of newly chosen cases, and whether more cases may still follow.
         self.jobs, self.chunk, self.followed = jobs, output_bytes - 64, {}
-        self.kit, self.flags = kit.files(**cfg["search"])
+        self.kit, self.builds = kit.files(**cfg["search"])
         self.codex = cfg["client"] == "codex"
         if self.codex:
             self.tools = "shell", "wait", "submit"
@@ -229,7 +229,7 @@ class Freehand(agents.Fleet):
         spec["attempt"].mkdir(parents=True)
         (spec["attempt"] / "truth").write_bytes(table(ROOT / self.cfg["cases"][spec["name"]]))
         for argv in (["sh", "-c", 'printf %s "$0" | base64 -d | tar xJ -C /', kit.pack(dict(kit=self.kit, task=spec["files"]))],
-                     ["sh", "-c", 'cd /kit && exec g++ "$@" harness/relay_native.cpp -o native.so', "sh", *self.flags]):
+                     *(["sh", "-c", 'cd /kit && exec g++ "$@"', "sh", *args, "-o", name] for name, args in self.builds.items())):
             out = self.client.run(task, uuid.uuid4().hex, argv)
             if out["state"] != "done" or out["exit"]:
                 raise RuntimeError(f"preparation failed: {out['state']} {out['reason']} {out['output']}")
@@ -392,6 +392,7 @@ def main(kind=Freehand):
             parser.error(f"the two batches would work under different conditions: {differ}")
         if args.first:
             parser.error("--first cannot limit a batch that chooses its cases")
+        cfg["search"] = source["config"]["search"]  # Checked below to give the same files.
         numbers = {name: number for number, name in enumerate(source["config"]["cases"], 1)}
         cfg["cases"] = read(out / "batch.json")["config"]["cases"] if (out / "batch.json").exists() else {}
         first = dict(batch=str(first), commit=source["commit"], model=source["config"]["model"])
@@ -406,6 +407,8 @@ def main(kind=Freehand):
     os.umask(0o077)
     out.mkdir(parents=True, exist_ok=True)
     kits, _ = kit.files(**cfg["search"])
+    if first and kit.digests(kits) != source["kit"]:
+        parser.error("the search program differs from that of the first batch")
     digest = lambda folder: kit.digests(kit.case(ROOT / folder)[1])
     record = dict(
         config=cfg, refused_in=first, broker=broker, commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),

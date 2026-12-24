@@ -4,7 +4,8 @@
 It compiles the function into many starting circuits, then improves them with random ABC flows and exact local
 rewriting, and keeps every useful trade-off between size and depth. The current results are always in the --out
 directory, one file per point, named by depth and number of ANDs, so the search may be stopped at any time.
-A longer search, another seed or better starting circuits can each give smaller results.
+Compiling the starting circuits needs up to about 6200 MiB of RAM for some functions, and the search itself little; ask
+for it with the mem parameter of the shell tool. A longer search, another seed or better starting circuits can each give smaller results.
 """
 
 import argparse
@@ -67,15 +68,17 @@ def main():
     relay_native.Native = lambda _: native(KIT / "native.so")
     work = tempfile.mkdtemp(prefix="search-", dir="/tmp")
     relay_guest.Path = lambda *parts: path(*(str(part).replace("/work", work, 1) for part in parts))
-    keep = relay_guest.keep
+    keep, best = relay_guest.keep, []
     args.out.mkdir(parents=True, exist_ok=True)
     mine = set()
 
     def save(front, graph):
-        """Runs under the lock of the search, or before its workers start."""
+        """Runs under the lock of the search, or before its workers start. Each stage begins with an empty front."""
         if not keep(front, graph):
             return False
-        names = {f"depth{depth:02d}-ands{ands:05d}.aig": data for data, ands, depth in front if depth <= case["depth"]}
+        if not keep(best, graph):
+            return True
+        names = {f"depth{depth:02d}-ands{ands:05d}.aig": data for data, ands, depth in best if depth <= case["depth"]}
         for name in names.keys() - mine:
             (args.out / f".{name}").write_bytes(names[name])
             os.replace(args.out / f".{name}", args.out / name)
@@ -90,7 +93,12 @@ def main():
     cfg |= dict(jobs=args.jobs, abc_workers=min(max(1, round(share * args.jobs)), max(1, args.jobs - 1)),
                 cpu_seconds=args.seconds, wall_seconds=float("inf"))
     starts = [*args.start, *([] if args.only_start else sorted(compiled(case).glob("*.aig")))]
-    front, report = relay_guest.run(cfg, cfg["mode"], args.seed, starts, case["depth"])
+    if "shallow" in cfg:  # Alternate with the engine for low depths.
+        from harness import relay_shallow
+        relay_shallow.ENGINE = KIT / "shallow"
+        front, report = relay_shallow.run(cfg, cfg["mode"], args.seed, starts, case["depth"], path(work))
+    else:
+        front, report = relay_guest.run(cfg, cfg["mode"], args.seed, starts, case["depth"])
     print(f"used {report['cpu']:.0f} CPU seconds in {report['wall']:.0f} s")
     for _, ands, depth in sorted(front, key=lambda graph: graph[2]):
         print(f"depth {depth}: {ands} ANDs")
