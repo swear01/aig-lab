@@ -46,3 +46,21 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 其餘模式留下 `abc_workers` 個執行緒跑混合流程，其餘做精修。`delete` 只刪節點；`greedy` 可用一或兩個新 AND 但必須淨縮小；`neutral` 也可等大；`walk` 還可暫時增大。後兩者僅在本次視窗未找到縮小操作時採用備選改寫。
 - 對每個目標，在全部輸入樣式上翻轉訊號並重算扇出。只有影響任一輸出的樣式需要符合原值。要合成 `a & b`，先篩出覆蓋所有必須為 1 的樣式的正反相訊號，再配對檢查兩者不可同時涵蓋任何必須為 0 的樣式。`c & ~(a & b)` 則在 c 為 1 的樣式上反相求解。依新增層數限制因子深度，避免迴圈且不加深原圖。這不是全域窮舉：`targets`、`divisors`、`outer_literals` 限制每步候選數。
 - 前緣可以保留超深的取捨點，但主機逐圖完整驗證，僅深度合格者可計入該上限。`python3 -m harness.relay_summary NEW_DIR --depths 32 48 64` 輸出各深度的每個種子、範圍與中位數。缺任何種子就不報中位數。CPU、搜尋牆鐘和含容器啟停的時間各自加總，不含主機建圖及驗證；並行批次的總歷時不能直接用加總值代替。跨深度列不要重複加計。同種子仍受排程順序影響。
+
+### 從長跑前緣接力
+
+在 repo 根目錄執行，`SOURCE` 是先前完成的 `baseline_batch` 函數起點批次，`OUT` 要是 repo 外的新目錄。下列各設定請分開執行、分開存檔。
+
+```sh
+python3 -m harness.relay_batch --config configs/baseline/relay/front-dev.json \
+  --source "$SOURCE" --image "$IMAGE" --cpusets "$SLOT" --out "$OUT"
+python3 -m harness.relay_front "$OUT" --limit 64
+python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
+```
+
+- `continue.json` 用混合 ABC 與原本的 `walk` 做對照；`front-dev.json` 用 `spread` 和 `joint`。兩者都從 `source_seed` 指定的最後一個檢查點開始，重驗檔案雜湊、完整真值表、面積、深度，保留所有取捨點。輸入 seed 和接力 seed 分開。各組 CPU 額度相同；`front-check.json` 另以較長額度複查部分開發題。
+- 從函數起點直接長跑：使用 `front-long.json`，省略 `--source`。這是尚未校準的長跑設定，同一個容器內持續交替短、長 ABC 與精修，不必先完成一整批 ABC。若要改從既有 ABC 批次接力，請在設定中加入整數 `source_seed` 並傳入 `--source`。
+- `cpu_seconds` 以容器整體 CPU 用量為準。過線後完成的工作不加入前緣；清理和在途工作可能使實際用量略高。先碰到牆鐘上限則標為未完成，不納入比較。保存圖之前的主機建圖與最後主機驗證不計入容器額度。
+- `spread` 分別記錄 ABC、精修在各深度起點上花的工作執行緒秒數，重啟時優先選累計時間最短的合格點，平手取較淺者。沒有合格點時從最淺點嘗試。仍有部分重啟直接抽原始架構。這是排程用的時間估計，不是逐深度 CPU 帳單。
+- `joint` 在同樣排程下抽樣共同輸入或共同下游的兩個獨立根節點。比較原圖、只翻第一根、只翻第二根、同時翻兩根對所有主輸出的影響。在第一根單獨改動會破壞輸出的位置，第二根必須同時修復；其餘位置依兩根共同翻轉或第二根單獨翻轉的可觀察性決定。每根可改成現有訊號或一個帶反相的 AND，兩個新訊號同時接回，均不加深。沒找到共同改寫就退回單根搜尋。
+- `relay_front` 只在起點可達的整數深度上限上算 `gain`：每個 seed 先對各上限計算「原最少 AND − 續跑最少 AND」，再取平均，越大越好。另列最淺深度 `shallow` 與指定上限的最小面積 `area`。三者格式均為 [中位數, 最小, 最大]。沒有合格起點時不算增益；未全部達標時不報面積統計。不同深度的點不是獨立試驗。
