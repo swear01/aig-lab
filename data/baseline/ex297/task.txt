@@ -1,0 +1,1 @@
+Fourteen rounds on a cyclic array of seven two-bit cells.

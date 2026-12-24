@@ -1,0 +1,1 @@
+Full product of two unsigned 7-bit fields.

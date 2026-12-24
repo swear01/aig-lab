@@ -1,0 +1,1 @@
+Full product of two signed 6-bit fields.
