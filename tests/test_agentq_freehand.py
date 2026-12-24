@@ -13,6 +13,7 @@ import unittest.mock
 from agentq import agents
 from agentq.freehand import kit, run, tools
 from harness import front_score
+from harness.baseline import settings
 from harness.baseline_batch import table
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,45 @@ class KitTests(unittest.TestCase):
         self.assertEqual(second.keys() - first.keys(), {"harness/relay_shallow.py", "harness/relay_shallow.cpp"})
         self.assertIn("shallow", json.loads(second["search.json"]))
         self.assertNotIn("shallow", json.loads(first["search.json"]))
+
+    def test_the_kit_searches_as_method_a_does(self):
+        """With the budget and jobs of method A, the kit enters the same module with the same settings, seed and depth."""
+        path = ROOT / "configs/baseline/relay/extended-1800.json"
+        own = json.loads(path.read_text())  # As harness/relay_batch.py completes it.
+        own["short_flows"] = settings(ROOT / own["short"])["flows"]
+        own["extra_flows"] = [flow for flow in settings(ROOT / own["long"])["flows"] if flow not in own["short_flows"]]
+        found, _ = kit.files(**EXTENDED["search"])
+        for name in found.keys() & {str(file.relative_to(ROOT)) for file in (ROOT / "harness").glob("relay_*")}:
+            self.assertEqual(found[name], (ROOT / name).read_bytes())
+        with tempfile.TemporaryDirectory() as temp:
+            for name, data in found.items():
+                file = Path(temp, "kit", name)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(data)
+            (Path(temp) / "case.json").write_text(json.dumps(CASE))
+            (Path(temp) / "check.py").write_text("""
+import json, pathlib, runpy, sys, types
+kit, task = pathlib.Path("kit").resolve(), pathlib.Path(".").resolve()
+sys.path.insert(0, str(kit))
+sys.modules["harness.containers"] = types.SimpleNamespace(cpu=None, read=None)
+from harness import relay_shallow
+def run(cfg, mode, seed, starts, depth, work):
+    print(json.dumps(dict(cfg=cfg | dict(wall_seconds=None), mode=mode, seed=seed, depth=depth,
+                          module=relay_shallow.__file__, engine=str(relay_shallow.ENGINE))))
+    sys.exit()
+relay_shallow.run = run
+source = (kit / "search.py").read_text().replace('Path("/task")', f'Path({str(task)!r})')
+exec(compile(source, str(kit / "search.py"), "exec"), dict(__name__="__main__", __file__=str(kit / "search.py")))
+""")
+            out = subprocess.run([sys.executable, "-B", "check.py", "--out", "out", "--seconds", str(own["cpu_seconds"]), "--jobs", str(own["jobs"]),
+                                  "--seed", "101", "--start", "x.aig", "--only-start"], cwd=temp, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            seen = json.loads(out.stdout)
+            self.assertEqual((seen["seed"], seen["depth"], seen["mode"]), (101, CASE["depth"], own["profiles"][0]))
+            self.assertEqual((seen["module"], seen["engine"]), tuple(str(Path(temp).resolve() / "kit" / name) for name in ("harness/relay_shallow.py", "shallow")))
+        batch = {"purpose", "cases", "seeds", "profiles", "cpu", "short", "long", "wall_seconds"}
+        self.assertEqual({name: value for name, value in seen["cfg"].items() if name not in ("mode", "wall_seconds")},
+                         {name: value for name, value in own.items() if name not in batch})
 
     def test_every_case_is_neutral(self):
         self.assertEqual(len(CFG["cases"]), 15)
