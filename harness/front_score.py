@@ -47,7 +47,10 @@ def score(front, best, cap):
         found, target = area(front, depth), area(best, depth)
         if found is not None and found < target:
             raise ValueError(f"run beats the virtual best at depth {depth}; rebuild it")
-        ratio = cap if found is None else min(found / target, cap)
+        if found == target:
+            ratio = 1
+        else:
+            ratio = cap if not (found and target) else min(found / target, cap)
         total += math.log(ratio) / depth
         weights += 1 / depth
     return math.exp(total / weights) - 1
@@ -62,6 +65,8 @@ def load(folder):
     if len(modes) != 1:
         raise ValueError(f"expected one search mode per batch: {folder}")
     mode, = modes
+    if any(len(set(cfg[k])) != len(cfg[k]) for k in ("cases", "seeds")):
+        raise ValueError(f"repeated cases or seeds: {folder}")
     runs = {}
     for case in cfg["cases"]:
         for seed in cfg["seeds"]:
@@ -121,7 +126,11 @@ def evaluate(batches, best, cfg):
     for label, runs in batches.items():
         if {case: set(seeds) for case, seeds in runs.items()} != grid:
             raise ValueError(f"cases or seeds differ: {label}")
-    empty = [case for case in grid if not best.get(case)]
+    if not grid.keys() <= best.keys():
+        raise ValueError(f"cases missing from the virtual best: {sorted(grid.keys() - best.keys())}")
+    empty = [case for case in grid if not best[case]]
+    if len(empty) == len(grid):
+        raise ValueError("no case has a qualified circuit")
     scored = {label: {case: {seed: score(pareto(front, cfg["depth_limit"]), best[case], cfg["cap"])
                              for seed, front in seeds.items()}
                       for case, seeds in runs.items() if case not in empty}

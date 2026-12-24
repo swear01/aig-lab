@@ -27,6 +27,10 @@ class FrontScoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             score([[2, 99]], best, 2)
 
+    def test_zero_area_target(self):
+        self.assertEqual(score([[1, 0]], [[1, 0]], 2), 0)
+        self.assertAlmostEqual(score([[1, 3]], [[1, 0]], 2), 1)
+
     def test_evaluate_pairs_seeds_and_reports_unscored_cases(self):
         old = {"a": {1: [(2, 20)], 2: [(2, 15)]}, "b": {1: [(99, 3)], 2: [(99, 3)]}}
         new = {"a": {1: [(2, 10)], 2: [(2, 15)]}, "b": {1: [(99, 3)], 2: [(99, 3)]}}
@@ -35,6 +39,10 @@ class FrontScoreTest(unittest.TestCase):
         report = evaluate(dict(old=old, new=new), best, CFG)
         self.assertEqual(report["unscored"], ["b"])
         self.assertLess(report["differences"]["new"]["mean"], 0)
+        with self.assertRaises(ValueError):
+            evaluate(dict(old=old), {"a": best["a"]}, CFG)
+        with self.assertRaises(ValueError):
+            evaluate(dict(old={"b": old["b"]}), best, CFG)
         del new["a"][2]
         with self.assertRaises(ValueError):
             evaluate(dict(old=old, new=new), best, CFG)
