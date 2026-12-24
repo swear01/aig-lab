@@ -78,7 +78,8 @@ def load(folder):
                 run = read(folder / case / f"{mode}-{seed}/run.json")
                 front = run["front"]
                 # A model may finish without a circuit, which scores the cap; a search always has one.
-                valid = (run["mode"] == mode and (front or run.get("outcome") == "complete")
+                # A run is not tried after refusals of the same case (agentq/freehand/untried.py).
+                valid = (run["mode"] == mode and (front or run.get("outcome") in ("complete", "not tried"))
                          and all(g["equivalent"] for g in front))
             else:
                 run = read(folder / f"{case}-{mode}-{seed}/baseline.json")
