@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from harness.codex import request, send, usage_delta
 
@@ -65,7 +66,7 @@ class Conversation:
             self.response("refusal", dict(output_tokens=0))
         raise Ended(f"{'usage limit: ' if info in LIMITS else ''}{info}: {error.get('message')}")
 
-    def start(self, prompt):
+    def start(self):
         s, ask = self.settings, lambda *args, **params: request(self.proc, self.retry, *args, **params)
         ask(1, "initialize", clientInfo=dict(name="aig_lab", version="1"), capabilities=dict(experimentalApi=True))
         send(self.proc, method="initialized")
@@ -87,6 +88,9 @@ class Conversation:
                 or self.full():
             raise Ended("usage limit: the subscription cannot be used")
         self.thread = thread["thread"]["id"]
+
+    def begin(self, prompt):
+        s, ask = self.settings, lambda *args, **params: request(self.proc, self.retry, *args, **params)
         self.turn = ask(5, "turn/start", threadId=self.thread, effort=s["effort"], input=[dict(type="text", text=prompt)])["turn"]["id"]
 
     def follow(self):
@@ -168,21 +172,31 @@ def main():
     for name, value in options.items():
         command += ["-c", f"{name}={json.dumps(value)}"]
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-    error = None
     blank(command, own, env)
-    with subprocess.Popen(command, cwd=own, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        run = Conversation(s, tools, proc)
-        try:
-            run.start(prompt)
-            run.follow()
-        except Exception as problem:
-            error = str(problem) if isinstance(problem, Ended) else repr(problem)
-        run.result(error)
-        proc.stdin.close()  # The client leaves when its input ends.
-        try:
-            proc.wait(5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    for attempt in range(s["max_retries"] + 1):
+        ready, error = False, None
+        with subprocess.Popen(command, cwd=own, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            run = Conversation(s, tools, proc)
+            try:
+                run.start()
+                ready = True
+                run.begin(prompt)
+                run.follow()
+            except Exception as problem:
+                error = str(problem) if isinstance(problem, Ended) else repr(problem)
+            # When many clients start at once, reading the account may time out. The model has seen nothing yet.
+            again = not ready and error.startswith("RuntimeError") and attempt < s["max_retries"]
+            if not again:
+                run.result(error)
+            proc.stdin.close()  # The client leaves when its input ends.
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if not again:
+            break
+        print(f"start {attempt + 1}: {error}", file=sys.stderr, flush=True)
+        time.sleep(min(30, 2 ** attempt))
     sys.exit(bool(error))
 
 
