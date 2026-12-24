@@ -1,0 +1,6 @@
+{
+  "purpose": "Issue #88 front score: harmonic depth weights over the frozen virtual best front, with a capped area ratio.",
+  "depth_limit": 64,
+  "cap": 2,
+  "bootstrap": {"samples": 10000, "seed": 1, "confidence": 0.95}
+}
