@@ -28,7 +28,7 @@ from pathlib import Path
 import re
 import sys
 
-from bench.verify import MAX_INPUTS, verify
+from bench.verify import MAX_INPUTS, truth_rows, verify
 
 
 def _load():
@@ -1083,6 +1083,82 @@ def near(records, margin):
         o["ands"] for o in records if o["depth"] <= r["depth"])]
 
 
+def orbit_start(case, truth):
+    """Factor a rotation-equivariant table through the least rotation of each input."""
+    n = case["inputs"]
+    if n != case["outputs"]:
+        return None
+    rows = [r[::-1] for r in truth_rows(truth, n, n)]
+    size = 1 << n
+
+    def rotate(x, k):
+        return (x >> k) | ((x << (n - k)) & (size - 1))
+
+    def matches(step):
+        pairs = tuple(zip(rows, rows[step:] + rows[:step]))
+        for x in range(size):
+            rotated = rotate(x, step)
+            if any(row[rotated] != shifted[x] for row, shifted in pairs):
+                return False
+        return True
+
+    for step in range(1, n):
+        if n % step == 0 and matches(step):
+            break
+    else:
+        return None
+
+    b = aigwords.Builder(n)
+    shifts = range(0, n, step)
+    inputs = b.words[0]
+    words = [inputs[k:] + inputs[:k] for k in shifts]
+    # Ties need no priority logic. Equal rotations also give equal rotated outputs.
+    enables = [b.all_(b.less(v, w, arch="tree") ^ 1 for v in words if v != w) for w in words]
+    bits = [b.any_(b.and_(e, w[i]) for e, w in zip(enables, words)) for i in range(n)]
+    care = bytes(all(x <= rotate(x, k) for k in shifts) for x in range(size))
+
+    class TooLarge(Exception):
+        pass
+
+    def grouped(row, start, width):
+        if len(b._gates) > aigwords.MAX_ANDS:
+            raise TooLarge
+        # Skip empty subcubes and merge equivalent children before building each selector.
+        if not care.count(1, start, start + width):
+            return None
+        if width == 1:
+            return row[start] - ord("0")
+        count = min(width, 4)
+        stride = width // count
+        index = stride.bit_length() - 1
+        groups = {}
+        for k in range(count):
+            child = grouped(row, start + k * stride, stride)
+            if child is not None:
+                groups.setdefault(child, []).append(k)
+        if len(groups) == 1:
+            return next(iter(groups))
+        selectors = bits[index:width.bit_length() - 1]
+        # Use the complemented sum when a constant-one branch can drop out.
+        inv = int(1 in groups)
+        terms = []
+        for value, codes in groups.items():
+            if value == inv:
+                continue
+            enable = b.any_(b.all_(bit ^ 1 ^ (k >> j & 1) for j, bit in enumerate(selectors))
+                            for k in codes)
+            terms.append(b.and_(enable, value ^ inv))
+        return b.any_(terms) ^ inv
+
+    try:
+        result = [grouped(row, 0, size) for row in rows]
+    except TooLarge:
+        return None
+    for i in range(n):
+        b.output(b.any_(b.and_(e, result[(i - k) % n]) for e, k in zip(enables, shifts)))
+    return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
+
+
 def compile_case(case_dir, truth, config, out):
     """Write each distinct graph once. Return the records with the Pareto front first, in an
     order that gives the first few search workers starts far apart."""
@@ -1090,26 +1166,35 @@ def compile_case(case_dir, truth, config, out):
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
     graphs, built = {}, {}
-    for style in map(Style, styles(config)):
-        # Choices that a build never looked up cannot change it.
-        if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
-            continue
-        graph = build(source, case, style)
-        built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
+
+    def candidates():
+        for style in map(Style, styles(config)):
+            # Choices that a build never looked up cannot change it.
+            if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
+                continue
+            graph = build(source, case, style)
+            built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
+            yield graph, style.used
+        if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
+            graph = orbit_start(case, truth)
+            if graph is not None and graph.depth <= case["depth"]:
+                yield graph, {"truth": "orbit"}
+
+    for graph, style in candidates():
         temporary = out / "new.aig"
         graph.write(temporary)
         data = temporary.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if digest in graphs:
             temporary.unlink()
-            graphs[digest]["styles"].append(style.used)
+            graphs[digest]["styles"].append(style)
             continue
         report = verify(data, truth, dimensions=(case["inputs"], case["outputs"]))
         if not report["equivalent"]:
             raise ValueError(f"style {style} differs from the truth table: {report['counterexample']}")
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
-        graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style.used])
+        graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
     records = near(list(graphs.values()), config["margin"])
     for record in graphs.values():
         if record not in records:

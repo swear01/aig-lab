@@ -36,6 +36,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 短預算可另選 `configs/baseline/fast.json`（開發批次 `fast-dev.json`）。改用短流程、提高從前緣重啟的機率，讓搜尋多走幾步；偏重淺層，不取代原設定，深度寬鬆時可能反而較差。
 - 選用的 CPU 精修：`python3 -m harness.baseline_polish --case CASE_JSON --truth TRUTH --graph GRAPH --max-ands LIMIT --out NEW_DIR`。只給已通過深度限制的單張圖。逐一翻轉 AND，用所有輸入找出會影響任一輸出的樣式；只在這些樣式上比對相同或反相的訊號。替代訊號不能更深。每次成功後用主機驗收器重驗，從頭搜尋直到沒有可替換的節點。這只能刪節點，不能合成新邏輯。每輪時間最壞與節點數平方及輸入樣式數成正比，請先依容量限制 AND 數。輸出 `result.aiger` 和 `run.json`（每步結果、耗時）；時間另計，不能回填原 CPU 檢查點。
 - `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM、亂數或搜尋。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。建圖時每個節點都帶著完整真值表，等於常數或既有節點的 gate 不會重建，因此多餘位寬與恆成立的條件會自動消失。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
+  - 所有樣板都超過題目深度上限時，若輸入、輸出等寬，另從完整真值表檢查循環移位對稱性。若存在非平凡的同步旋轉，電路先選最小旋轉代表，再以每次至多兩位的 Shannon 分解合成代表上的多輸出函數，最後把輸出轉回原方向。只有達到深度限制且在驗收器面積範圍內的圖才加入起點（`truth: orbit`）。面積可能大幅增加，原有樣板仍保留。
 - 樣板都不看題目名稱，也不限位寬。`function.json` 的每個鍵是一種結構選擇，沒用到的選擇不會重複建圖：
   - `adder`：漣波、固定前綴樹，以及 `timedN`。`timedN` 依各位元到達時間決定括號順序，最深可比最快做法多 N 層，用來省 gate。
   - `multiplier`：基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda。`square` 決定是否先合併 xᵢ 與 xᵢxᵢ₋₁。`timed`、`timed5` 先只算每個訊號的到達時間，用進位早一層、多一個 AND 的全加器求出最短時限，再把不影響時限的換回省 AND 的全加器；兩者差在每層允許的欄高。乘上最多兩個 1 位元的常數只用移位和一次加法。

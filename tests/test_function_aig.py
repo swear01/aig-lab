@@ -75,6 +75,38 @@ class FunctionAigTest(unittest.TestCase):
             dict(inputs=sum(fields), outputs=outputs, depth=64, fields=fields)))
         return case
 
+    def test_rotation_orbits(self):
+        # Nontrivial stabilizers (including ties) and two-bit rather than one-bit symmetry.
+        source = "def f(a): return (a ^ ((a >> 2) | (a << 4))) & 21"
+        truth = rows([6], 6, source)
+        with tempfile.TemporaryDirectory() as directory:
+            case = self.write(directory, [6], 6, source)
+            spec = json.loads((case / "case.json").read_text())
+            with mock.patch.object(fa.aigwords, "MAX_ANDS", 1):
+                self.assertIsNone(fa.orbit_start(spec, truth))
+            graph = fa.orbit_start(spec, truth.replace(b"\n", b"\r\n"))
+            path = Path(directory) / "orbit.aig"
+            graph.write(path)
+            self.assertTrue(fa.verify(path.read_bytes(), truth)["equivalent"])
+            self.assertIsNone(fa.orbit_start(spec, rows([6], 6, "def f(a): return a >> 1")))
+            self.assertIsNone(fa.orbit_start(dict(inputs=6, outputs=1), rows([6], 1, source)))
+
+    def test_orbit_only_when_templates_miss_limit(self):
+        source = "def f(a): return a ^ ((a >> 1) | ((a & 1) << 4))"
+        truth = rows([5], 5, source)
+        with tempfile.TemporaryDirectory() as directory:
+            case = self.write(directory, [5], 5, source)
+            config = KEEP_ALL | {key: [value] for key, value in BASE.items()}
+            with mock.patch.object(fa, "orbit_start", wraps=fa.orbit_start) as orbit:
+                fa.compile_case(case, truth, config, Path(directory) / "a")
+                orbit.assert_not_called()
+                spec = json.loads((case / "case.json").read_text())
+                spec["depth"] = 1
+                (case / "case.json").write_text(json.dumps(spec))
+                records = fa.compile_case(case, truth, config, Path(directory) / "b")
+                orbit.assert_called_once_with(spec, truth)
+                self.assertFalse(any({"truth": "orbit"} in r["styles"] for r in records))
+
     def test_every_template_matches_python(self):
         # Every pair of a choice and an adder, since the adder is part of most templates.
         for name, (fields, outputs, source) in FUNCTIONS.items():
