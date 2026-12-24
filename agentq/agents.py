@@ -89,6 +89,10 @@ def environment(cfg, home=None):
     margin = str(int((cfg["hold_seconds"] + 120) * 1000))
     if home:  # Clients take turns to lock and rewrite ~/.claude.json, which is slow on a network home.
         env |= dict(HOME=str(home), XDG_CACHE_HOME=str(home / "cache"))
+    # The client must never go on with another model: not after a refusal, not when the model is overloaded or
+    # unavailable, and not for work in the background. tests/test_agentq_model.py checks this with the real client.
+    env |= dict(CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK="1", CLAUDE_CODE_NO_MODEL_FALLBACK="1")
+    env |= {f"ANTHROPIC_DEFAULT_{family}_MODEL": cfg["model"] for family in ("HAIKU", "SONNET", "OPUS", "FABLE")}
     return env | dict(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
                       CLAUDE_CODE_AUTO_COMPACT_WINDOW=str(cfg["auto_compact_tokens"]),
                       CLAUDE_CODE_MAX_RETRIES=str(cfg["max_retries"]), CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS="0",

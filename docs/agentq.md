@@ -283,7 +283,7 @@ common="--config configs/agentq/freehand.json --broker-config configs/agentq/fre
 python3 -m agentq.freehand.isolation $common --out CHECK --prefix check --seeds 101 --first 1
 python3 -m agentq.freehand.isolation ${common/freehand.json/freehand-check.json} --out CHECK2 --prefix check2 --seeds 1 --first 1
 python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101
-python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101 102 103
+python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101 102 103 104 105
 ```
 
 第 8 節的額度已在這裡實作，只有兩點不同：助手不開放；CPU 到額時直接終止執行中的工作，而不是降為撿剩。

@@ -148,7 +148,7 @@ class RunTests(Folder):
         return watched
 
     def ask(self, watched, name, tokens):
-        for event in (dict(type="message_start", message=dict(id=name)), dict(type="message_delta", usage=dict(output_tokens=tokens))):
+        for event in (dict(type="message_start", message=dict(id=name, model=CFG["model"])), dict(type="message_delta", usage=dict(output_tokens=tokens))):
             watched.event(dict(type="stream_event", event=event))
 
     def until(self, check):
@@ -158,14 +158,14 @@ class RunTests(Folder):
         self.assertTrue(check())
 
     def test_tokens_and_requests_are_counted_live(self):
-        watched = self.follow()
+        watched, limit = self.follow(), CFG["budget"]["output_tokens"]
         self.ask(watched, "a", 20000)
-        self.ask(watched, "b", 39999)
+        self.ask(watched, "b", limit - 20001)
         self.assertIsNone(watched.stop)
         self.ask(watched, "c", 5)
         self.assertEqual(watched.stop["reason"], "output_tokens")
         self.assertEqual(json.loads((self.out / "budget.json").read_text())["stop"], "output_tokens")
-        self.assertEqual((watched.spent()["requests"], watched.spent()["output_tokens"]), (3, 60004))
+        self.assertEqual((watched.spent()["requests"], watched.spent()["output_tokens"]), (3, limit + 4))
 
     def test_cpu_limit_stops_the_work_but_not_the_model(self):
         watched = self.follow()
@@ -181,7 +181,7 @@ class RunTests(Folder):
 
     def test_only_a_client_that_ignores_the_limit_is_ended(self):
         watched = self.follow()
-        self.broker.state["solve_seconds"] = 5 + 7200
+        self.broker.state["solve_seconds"] = 5 + CFG["budget"]["solve_seconds"]
         self.until(lambda: watched.stop)
         watched.proc.kill.assert_not_called()
         self.broker.state["solve_seconds"] += CFG["budget"]["grace_seconds"]
@@ -225,7 +225,7 @@ class RunTests(Folder):
     def test_refusals_are_counted_and_an_invalid_run_is_not_repeated(self):
         watched = self.follow()
         for reason in ("refusal", "end_turn"):
-            watched.event(dict(type="stream_event", event=dict(type="message_start", message=dict(id=reason))))
+            watched.event(dict(type="stream_event", event=dict(type="message_start", message=dict(id=reason, model=CFG["model"]))))
             watched.event(dict(type="stream_event", event=dict(type="message_delta", delta=dict(stop_reason=reason))))
         self.assertEqual(watched.refusals, 1)
         folder = self.out / "case"
@@ -233,6 +233,24 @@ class RunTests(Folder):
             (folder / f"attempt-{number}").mkdir(parents=True)
             (folder / f"attempt-{number}/run.json").write_text(json.dumps(dict(outcome=outcome)))
             self.assertEqual(run.settled(folder), settled)
+
+    def test_a_refusal_that_ends_the_client_is_a_result(self):
+        watched = self.follow()
+        watched.checked = True
+        for reason, expected in (("refusal", "complete"), ("end_turn", "infrastructure")):  # Both clients end with an error.
+            watched.event(dict(type="stream_event", event=dict(type="message_start", message=dict(id=reason, model=CFG["model"]))))
+            watched.event(dict(type="stream_event", event=dict(type="message_delta", delta=dict(stop_reason=reason))))
+            self.assertEqual(self.fleet.outcome({}, watched, 1, False), expected)
+        watched.proc.kill.assert_not_called()
+
+    def test_a_client_that_changes_its_model_is_ended(self):
+        for event in (dict(type="system", subtype="model_refusal_fallback", fallback_model="other"),
+                      dict(type="stream_event", event=dict(type="message_start", message=dict(id="a", model="other")))):
+            watched = self.follow()
+            watched.checked = True
+            watched.event(event)
+            watched.proc.kill.assert_called()
+            self.assertEqual(self.fleet.outcome({}, watched, -9, False), "invalid")
 
     def test_a_wrong_stored_circuit_stops_the_batch(self):
         task, spec = self.fleet.pick(0)
@@ -288,7 +306,7 @@ class RunTests(Folder):
 
     def test_shipped_configurations(self):
         run.load(ROOT / "configs/agentq/freehand-check.json")
-        self.assertEqual((CFG["model"], CFG["effort"], len(CFG["cases"]) * len(CFG["seeds"])), ("claude-opus-5-6", "high", 45))
+        self.assertEqual((CFG["model"], CFG["effort"], len(CFG["cases"]) * len(CFG["seeds"])), ("claude-opus-5-6", "high", 75))
 
 
 if __name__ == "__main__":

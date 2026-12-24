@@ -71,7 +71,8 @@ class Watched(agents.Run):
         self.tokens, self.last, self.models, self.report = {}, None, set(), {}
         self.lock, self.ending = threading.Lock(), threading.Event()
         self.stop, self.compute, self.cut, self.lost = None, None, False, None
-        self.checked, self.refusals = False, 0  # Whether direct() has run; answers that the provider's safeguards stopped.
+        self.checked = False  # Whether direct() has run.
+        self.refusals, self.refused = 0, False  # Answers that the provider's safeguards stopped; whether the last one was.
         first = fleet.client.call("GET", f"/tasks/{task}")
         self.base = {name: first[name] for name in ("cpu_seconds", "solve_seconds")}
         self.used = dict(cpu_seconds=0, solve_seconds=0)
@@ -83,11 +84,13 @@ class Watched(agents.Run):
         if obj.get("type") == "stream_event":
             event = obj["event"]
             if event["type"] == "message_start":
+                self.served(event["message"].get("model"))
                 with self.lock:  # The watcher adds these numbers up.
                     self.last = event["message"]["id"]
                     self.tokens[self.last] = 0
             elif event["type"] == "message_delta" and self.last:
-                self.refusals += (event.get("delta") or {}).get("stop_reason") == "refusal"
+                self.refused = (event.get("delta") or {}).get("stop_reason") == "refusal"
+                self.refusals += self.refused
                 with self.lock:
                     self.tokens[self.last] = (event.get("usage") or {}).get("output_tokens") or 0
             else:
@@ -96,12 +99,22 @@ class Watched(agents.Run):
             return
         if obj.get("type") == "system" and obj.get("subtype") == "init":
             self.direct()
+        elif obj.get("type") == "system" and obj.get("subtype") == "model_refusal_fallback":
+            self.served(obj.get("fallback_model"))
         elif obj.get("type") == "assistant":
-            self.models |= {obj["message"].get("model")} - {"<synthetic>"}  # The client's own error messages.
+            self.served(obj["message"].get("model"))
         elif obj.get("type") == "result":
             self.report = {name: obj.get(name) for name in ("modelUsage", "usage", "subagent_stats", "permission_denials",
                                                             "total_cost_usd", "duration_ms", "num_turns", "subtype")}
         super().event(obj)
+
+    def served(self, model):
+        """The client is set up never to change its model. If it does all the same, end it at once.
+        An answer without a model name counts as a change, since nothing shows that it came from the right one."""
+        if model != "<synthetic>":  # The client's own error messages.
+            self.models.add(model)
+            if model != self.fleet.cfg["model"] and self.proc:
+                self.proc.kill()
 
     def direct(self):
         """Look at the environment that the client really runs with, after any wrapper."""
@@ -243,7 +256,7 @@ class Freehand(agents.Fleet):
         if run.audit() and (run.checked or not (code or run.error)):  # A client may fail before it can be checked.
             return "invalid"
         run.cut |= late
-        if run.cut:
+        if run.cut or run.refused:  # The client ends with an error after a refusal.
             return "complete"
         return "infrastructure" if code or run.error else "complete"
 
@@ -262,7 +275,7 @@ class Freehand(agents.Fleet):
         run = self.followed[task]
         row |= dict(seed=spec["seed"], mode=MODE, attempt=spec["attempt"].name, spent=run.spent(), limits=run.limits,
                     address_hidden=self.hidden(task), stopped=run.stop, compute_spent=run.compute, cut=run.cut, audit=run.audit(), lost=run.lost,
-                    refusals=run.refusals, client=run.report, final_text=run.text)
+                    refusals=run.refusals, refused=run.refused, client=run.report, final_text=run.text)
         row["front"] = self.front(spec)
         dump(spec["attempt"] / "run.json", row)
         if row["outcome"] == "complete":
@@ -300,6 +313,7 @@ def totals(out, cfg):
         stopped={reason: reasons.count(reason) for reason in sorted(set(reasons))}, cut=sum(run["cut"] for run in runs),
         compute_spent=sum(bool(run["compute_spent"]) for run in runs),
         invalid=[run["task"] for run in attempts if run["outcome"] == "invalid"],
+        refused=[run["task"] for run in runs if run["refused"]],
         refusals={run["task"]: run["refusals"] for run in attempts if run["refusals"]},
         **{name: dict(sum=sum(values), max=max(values)) for name in ("output_tokens", "requests", "cpu_seconds", "solve_seconds")
            if (values := [run["spent"][name] for run in runs])},
