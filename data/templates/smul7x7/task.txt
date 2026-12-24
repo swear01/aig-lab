@@ -1,0 +1,1 @@
+Product of two signed 7-bit fields.

@@ -1,0 +1,1 @@
+A 15-bit, two-stage transform controlled by inclusive prefix parity.
