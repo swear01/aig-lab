@@ -75,3 +75,12 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 4. 篩選勝出的版本用 `screen-confirm.json` 的新種子重驗，避免從多個改法中挑到運氣好的。短跑勝出不代表長跑也勝出，採用前再長跑確認。
 
 信賴區間只反映種子的隨機性，不代表對其他題目的推論。virtual best 與報告可能含私有參考面積，只能放在 repo 外。
+
+### 原生 relay 加速
+
+以 `configs/baseline/relay/screen-native.json` 取代 `screen.json` 可跑相同題單、種子與額度的原生版。這是另一個搜尋版本，請勿混入同一輪。另有兩題五種子的 `speed-control.json`、`speed-native.json`，兩者都沿用長跑版的單次 ABC 上限。
+
+- 指定 `native_flags` 時，批次在第一組核心上，用相同映像內的 g++ 編譯一次。輸出目錄保存原始碼、標頭與共享庫，`batch.json` 記錄映像、命令和三個 SHA-256。編譯不計入每次搜尋額度，使用本機指令集的二進位檔不可跨機沿用。原生版支援 `walk`、`spread`、`joint`。
+- `relay_native.cpp` 透過 ctypes 在 GIL 外解碼、模擬、篩選因子、配對、估算可刪節點與重新編碼。AND 真值以 64 位元字分段，未滿一字時重複輸入樣式。只重算翻轉後受影響的扇出。每個工作執行緒獨立持有記憶體和亂數狀態，前緣仍由 Python 共享。候選順序與 Python 不同；相同種子不保證走相同路徑。
+- `abc_workers` 決定 ABC 的核心數，其餘做重合成。指定 `abc_session_flows` 時，每個 ABC worker 在有限次數內重用一個 ABC 行程。若直接沿用剛產出的網路，省去下一次讀入；切換起點則重讀。逾時、出錯或到達次數上限會重新啟動。沒有這兩項加速設定的舊設定檔維持原有執行方式。
+- 主機仍以 `bench/verify.py` 核對所有輸出。可在同一映像內指定 `AIG_RELAY_LIBRARY` 為編出的共享庫路徑，再跑 `python3 -B -m unittest discover -s tests -p 'test_relay*.py'`，對照隨機小圖的可觀察性、深度及配對判斷。每 CPU 秒吞吐量以 `run.json` 各 worker 的 `targets`、`short + long` 分別加總再除以 `cpu`；`windows` 是額外雙根視窗，不計入單根 target。
