@@ -1135,6 +1135,7 @@ def compile_case(case_dir, truth, config, out):
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
     graphs, built = {}, {}
+
     def candidates():
         for style in map(Style, styles(config)):
             # Choices that a build never looked up cannot change it.
