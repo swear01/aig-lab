@@ -5,6 +5,6 @@
   "square": ["plain", "pairs"],
   "quotient_bits": [1, 2, 3],
   "root_bits": [1, 2, 4, 8],
-  "chain": ["written", "blocks2", "blocks4"],
+  "chain": ["written", "blocks2", "blocks4", "timed"],
   "select": ["low", "high"]
 }

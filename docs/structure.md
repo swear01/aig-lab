@@ -40,7 +40,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
   - `adder`：漣波、固定前綴樹，以及 `timedN`。`timedN` 依各位元到達時間決定括號順序，最深可比最快做法多 N 層，用來省 gate。
   - `multiplier`：基數 4（每兩位元一列，共用一個 3x）、greedy 與 dadda。`square` 決定是否先合併 xᵢ 與 xᵢxᵢ₋₁。乘上最多兩個 1 位元的常數只用移位和一次加法。
   - `quotient_bits`、`root_bits`：除法與開根號一次決定幾個位元，所有倍數同時比較再選。1 是逐位元做法。位元越多越淺也越大；`root_bits` 不小於根的位寬時，直接和各個平方數比較。
-  - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用。`select`：查表與移位先看最低或最高位元。
+  - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用；`timed` 依各項到達時間排出最早完成的樹，同樣早時保留最長的共用前綴。`select`：查表與移位先看最低或最高位元。
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
 - 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推。
