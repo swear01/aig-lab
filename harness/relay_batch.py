@@ -149,6 +149,11 @@ def main():
         parser.error("--source and source_seed must be used together")
     if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
         parser.error("expected positive CPU seconds")
+    required = {"cpu", "short", "long", "cases", "seeds", "profiles", "restart", "headline_probability",
+                "template_probability", "long_probability", "targets", "divisors", "outer_literals", "growth",
+                "walk_steps", "abc_workers", "jobs", "seed_bits", "wall_seconds", "flow_seconds"}
+    if missing := required.difference(cfg):
+        parser.error(f"missing relay settings: {sorted(missing)}")
     resources, _ = limits.load(ROOT / cfg["cpu"])
     cfg["short_flows"] = settings(ROOT / cfg["short"])["flows"]
     cfg["extra_flows"] = [f for f in settings(ROOT / cfg["long"])["flows"] if f not in cfg["short_flows"]]
@@ -178,6 +183,20 @@ def main():
         if type(probability) not in (float, int) or not 0 <= probability <= 1 or any(
                 type(cfg.get(k)) is not int or cfg[k] <= 0 for k in ("joint_windows", "joint_literals")):
             parser.error("invalid joint window settings")
+    if "shared_window" in cfg:
+        wide = cfg["shared_window"]
+        if ("native_flags" not in cfg or cfg["profiles"] != ["joint"] or not isinstance(wide, dict)
+                or type(wide.get("probability")) not in (float, int) or not 0 <= wide["probability"] <= 1
+                or any(type(wide.get(k)) is not int or wide[k] <= 0 for k in ("sides", "windows", "gain_checks"))
+                or wide["windows"] > cfg["joint_windows"]):
+            parser.error("invalid shared window settings")
+    if "alternatives" in cfg:
+        alt = cfg["alternatives"]
+        if ("native_flags" not in cfg or not isinstance(alt, dict)
+                or type(alt.get("resume_probability")) not in (float, int) or not 0 <= alt["resume_probability"] <= 1
+                or any(type(alt.get(k)) is not int or alt[k] < 1 for k in ("capacity", "stagnation"))
+                or type(alt.get("depth_slack")) is not int or not 0 <= alt["depth_slack"] <= 100000):
+            parser.error("invalid alternatives settings")
     if "native_flags" in cfg:
         if set(cfg["profiles"]) - {"joint", "spread", "walk"}:
             parser.error("native backend supports joint, spread and walk only")

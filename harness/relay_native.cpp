@@ -14,10 +14,10 @@
 namespace {
 using Word = uint64_t;
 using Bits = std::vector<Word>;
-struct Limits { int targets, divisors, outer, windows, repairs; };
+struct Limits { int targets, divisors, outer, windows, repairs, wide, sides, slack, checks; };
 struct Result {
     Move move;
-    uint64_t targets = 0, pairs = 0, windows = 0;
+    uint64_t targets = 0, pairs = 0, windows = 0, wide = 0, constraints = 0;
 };
 Word neg(int lit) { return Word(0) - (lit & 1); }
 bool any(const Bits& bits) {
@@ -157,9 +157,14 @@ private:
         Ids refs = users;
         int saved = 0;
         auto protect = [&](Expr e) {
-            ++refs[e.x/2];
-            if (e.y >= 0) { ++refs[e.y/2]; --saved; }
+            if (e.x/2 < count) ++refs[e.x/2];
+            if (e.y >= 0) {
+                if (e.y/2 < count) ++refs[e.y/2];
+                --saved;
+            }
         };
+        if (move.product.y >= 0) protect(move.product);
+        if (move.extension >= 0) { ++refs[move.extension/2]; --saved; }
         protect(move.first);
         Ids stack{move.u};
         if (move.outer >= 0) { ++refs[move.outer/2]; --saved; }
@@ -323,6 +328,101 @@ private:
         return true;
     }
 
+    struct Side {
+        int lit, phase, invert;
+        int cost() const { return lit != 1; }
+        Expr expr(int pivot) const {
+            return cost() ? Expr{lit,pivot^invert,phase} : Expr{pivot^invert,-1,phase};
+        }
+    };
+
+    // Each root becomes ((P xor invert) & lit) xor phase. lit=1 taps
+    // the new shared signal directly. Filter side inputs on the assignments
+    // where no choice of the other output can mask a wrong root.
+    std::vector<Side> sides(int u, const Ids& pool, const Bits& cu, const Bits& both) {
+        std::vector<Side> out;
+        Bits required(words);
+        for (int phase : {0,1}) {
+            for (int i = 0; i < words; ++i)
+                required[i] = cu[i] & both[i] & (values[u][i] ^ neg(phase));
+            auto cover = factors(pool,required,level[u]+limits.slack-1);
+            int taken = 0;
+            for (int x : cover) {
+                if (x < 2) continue;
+                out.push_back({x,phase,0});
+                out.push_back({x,phase,1});
+                if (++taken == limits.sides) break;
+            }
+            out.push_back({1,phase,0});
+        }
+        std::shuffle(out.begin(),out.end(),rng);
+        return out;
+    }
+
+    bool shared(int u, int v, const Bits& cu, const Bits& cv, const Bits& both) {
+        // Even in a depth-relaxed walk, never admit descendants as divisors.
+        auto pool = pool_for(u,v);
+        std::stable_partition(pool.begin(),pool.end(),[&](int k) {
+            return k == gate[u].a/2 || k == gate[u].b/2 || k == gate[v].a/2 || k == gate[v].b/2;
+        });
+        auto left = sides(u,pool,cu,both), right = sides(v,pool,cv,both);
+        Bits ones(words), zeros(words), inner(words);
+        for (auto a : left) for (auto b : right) {
+            if (expired()) return false;
+            if (!a.cost() && !b.cost()) continue;
+            int cap = std::min(level[u]-a.cost(),level[v]-b.cost()) + limits.slack;
+            if (cap < 1) continue;
+            ++result.constraints;
+            // Evaluate both possible values of P. A failing P=0 forces
+            // a one, and vice versa. Neither failure means a don't-care.
+            int i = 0;
+            for (; i < words; ++i) {
+                auto fail = [&](int p) {
+                    Word du = values[u][i] ^ neg(a.phase) ^ (neg(p^a.invert) & read(a.lit,i));
+                    Word dv = values[v][i] ^ neg(b.phase) ^ (neg(p^b.invert) & read(b.lit,i));
+                    return (du & ~dv & cu[i]) | (~du & dv & cv[i]) | (du & dv & both[i]);
+                };
+                ones[i] = fail(0);
+                zeros[i] = fail(1);
+                if (ones[i] & zeros[i]) break;
+            }
+            if (i != words || !any(ones) || !any(zeros)) continue;
+            auto try_pairs = [&](const Ids& lits, const Bits& off, int extension) {
+                bool improved = false;
+                int checks = 0;
+                pairs(lits,off,[&](int x, int y) {
+                    if (x < 2 || y < 2 || x/2 == y/2) return false;
+                    // gain copies the full reference vector. Keep the first fallback,
+                    // but try later legal pairs up to the configured cost per factor set.
+                    int pivot = 2*(count+int(extension >= 0));
+                    Move move{u,a.expr(pivot),-1,v,b.expr(pivot),{x,y},extension};
+                    int saved = gain(move);
+                    if (saved > 0) {
+                        result.move = move;
+                        improved = true;
+                    } else if (!result.move.u) {
+                        result.move = move;
+                    }
+                    return improved || ++checks >= limits.checks;
+                });
+                return improved;
+            };
+            auto f = factors(pool,ones,cap-1);
+            if (try_pairs(f,zeros,-1)) return true;
+            if (cap < 2) continue;
+            // P = z & ~(x & y). Only required zeros covered by z
+            // need to be covered by the inner conjunction.
+            int tried = 0;
+            for (int z : f) {
+                if (z < 2) continue;
+                if (tried++ >= limits.outer || expired()) break;
+                for (int j = 0; j < words; ++j) inner[j] = read(z,j) & zeros[j];
+                if (any(inner) && try_pairs(factors(pool,inner,cap-2),ones,z)) return true;
+            }
+        }
+        return false;
+    }
+
     void joints() {
         std::vector<std::pair<int,int>> roots;
         for (int k = 1; k < count; ++k) {
@@ -333,12 +433,30 @@ private:
                 for (int j = std::max(0,i-limits.windows); j < i; ++j)
                     roots.emplace_back(f[i],f[j]);
         }
+        if (limits.wide) {
+            // Reconvergent cones with a grandchild in common can share
+            // more than an immediate fanin. Sample one pair per signal.
+            for (int k = 1; k < count; ++k) {
+                auto& f = children[k];
+                if (f.size() < 2) continue;
+                auto pick = [&](const Ids& s) {
+                    return s[std::uniform_int_distribution<int>(0,int(s.size())-1)(rng)];
+                };
+                int x = pick(f), y = pick(f);
+                if (x != y && !children[x].empty() && !children[y].empty())
+                    roots.emplace_back(pick(children[x]),pick(children[y]));
+            }
+        }
         std::shuffle(roots.begin(),roots.end(),rng);
         for (auto [a,b] : roots) {
             if (result.windows >= unsigned(limits.windows) || expired()) return;
             if (!independent(a,b)) continue;
             ++result.windows;
             auto ca = care(a), cb = care(b), both = care(a,b);
+            if (result.wide < unsigned(limits.wide)) {
+                ++result.wide;
+                if (shared(a,b,ca,cb,both)) return;
+            }
             if (repair(a,b,ca,cb,both) || repair(b,a,cb,ca,both)) return;
         }
     }
@@ -346,32 +464,38 @@ private:
 public:
     void run() {
         if (limits.windows) joints();
-        if (!result.move.u) singles();
+        // A more expensive bridge is a fallback, not a reason to skip
+        // a profitable ordinary substitution in this same window.
+        if (!result.move.u || (result.move.product.y >= 0 && gain(result.move) <= 0)) singles();
     }
 };
 } // namespace
 
-// Python owns both buffers. The output capacity accounts for two new gates,
+// Python owns both buffers. The output capacity accounts for four new gates,
 // renumbering all deltas to three bytes and longer decimal PO literals.
-extern "C" int search(const char* data, size_t size, const int* args, uint32_t seed,
+extern "C" int search_v3(const char* data, size_t size, const int* args, uint32_t seed,
                       double seconds, uint64_t* stats, char* output, size_t capacity) {
     try {
         Circuit c(data,size);
-        Limits limits{args[0],args[1],args[2],args[3],args[4]};
+        Limits limits{args[0],args[1],args[2],args[3],args[4],args[5],args[6],args[7],args[8]};
         Result result;
         Scan(c.inputs,c.gates.size(),c.gates.data(),c.roots.data(),c.roots.size(),
              limits,seed,seconds,result).run();
         stats[0] = result.targets;
         stats[1] = result.pairs;
         stats[2] = result.windows;
+        stats[8] = result.wide;
+        stats[9] = result.constraints;
         auto& move = result.move;
+        stats[10] = move.product.y < 0 ? 0 : 1 + int(move.extension >= 0)
+            + int(move.first.y >= 0) + int(move.second.y >= 0);
         if (!move.u) return 0;
         int area, depth;
         stats[3] = c.gates.size() - c.inputs - 1;
         stats[4] = move.v != 0;
         stats[5] = move.first.y < 0;
         c.replace(move);
-        auto graph = c.encode(area,depth);
+        auto graph = c.encode(area,depth,move.product.y >= 0);
         if (graph.size() > capacity) return -1;
         stats[6] = area;
         stats[7] = depth;
@@ -399,4 +523,25 @@ extern "C" int probe(const char* data, size_t size, int u, int v, int x, int y,
         for (auto& bits : care) bits = ~bits;
         return ok && scan.disjoint(x,y,care);
     } catch (...) { return -1; }
+}
+
+// Stable under renumbering and swapping AND inputs. Used only to avoid
+// redundant off-front seeds; collisions cannot approve an invalid circuit.
+extern "C" uint64_t structure_key(const char* data, size_t size) {
+    try {
+        Circuit c(data,size);
+        auto mix = [](Word x, Word y) {
+            return x ^ (y + 0x9e3779b97f4a7c15ULL + (x<<6) + (x>>2));
+        };
+        std::vector<Word> ids(c.gates.size());
+        std::iota(ids.begin(),ids.begin()+c.inputs+1,0);
+        auto lit = [&](int x){ return ids[x/2] ^ neg(x); };
+        for (int k = c.inputs+1; k < int(ids.size()); ++k) {
+            Word x = lit(c.gates[k].a), y = lit(c.gates[k].b);
+            ids[k] = mix(std::min(x,y),std::max(x,y));
+        }
+        Word key = c.inputs;
+        for (int x : c.roots) key = mix(key,lit(x));
+        return key;
+    } catch (...) { return 0; }
 }
