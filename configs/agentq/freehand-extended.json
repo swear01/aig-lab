@@ -57,7 +57,7 @@
     "tail_task_seconds": 30
   },
   "search": {
-    "settings": "configs/baseline/relay/pilot-1800.json",
+    "settings": "configs/baseline/relay/extended-1800.json",
     "function": "configs/baseline/function.json"
   },
   "profiles": [

@@ -66,5 +66,43 @@
     "-fPIC",
     "-shared"
   ],
-  "abc_session_flows": 128
+  "abc_session_flows": 128,
+  "shallow": {
+    "flags": [
+      "-std=c++17",
+      "-O3",
+      "-march=native",
+      "-pthread"
+    ],
+    "schedule": [
+      ["relay", 0.25],
+      ["shallow", 0.5],
+      ["relay", 0.75],
+      ["shallow", 1]
+    ],
+    "search": {
+      "pair_factors": 200,
+      "divisors": 1024,
+      "outer_factors": 6,
+      "xor_checks": 16,
+      "selectors": 3,
+      "balance_leaves": 24,
+      "expand_levels": 8,
+      "cut_leaves": 10,
+      "cubes": 40,
+      "critical_samples": 6,
+      "reach": 3,
+      "cleanup": 20,
+      "patience": 600,
+      "uphill": 2,
+      "start_probability": 0.1,
+      "dive_probability": 0.3,
+      "uphill_probability": 0.1,
+      "exchange_low": 0.3,
+      "exchange_high": 5,
+      "growth": 1.8,
+      "depth_bias": 1,
+      "stride": 0.1
+    }
+  }
 }

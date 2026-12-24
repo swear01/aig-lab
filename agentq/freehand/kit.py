@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import tarfile
 
+from harness import relay_shallow
 from harness.baseline import settings as profile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +16,7 @@ SOURCES = ("bench/__init__.py", "bench/verify.py", "harness/__init__.py", "harne
            "harness/function_aig.py", "harness/relay_guest.py", "harness/relay_joint.py", "harness/relay_logic.py",
            "harness/relay_escape.py", "harness/relay_abc.py", "harness/relay_native.py", "harness/relay_native.cpp",
            "harness/relay_aiger.h", "harness/images/aigtools.py", "harness/images/aigwords.py")
+SHALLOW = "harness/relay_shallow.py", "harness/relay_shallow.cpp"  # Only for settings that use this engine.
 # The batch that these settings come from, which the search itself does not read.
 BATCH = {"purpose", "cases", "seeds", "profiles", "cpu", "short", "long", "native_flags", "cpu_seconds", "wall_seconds",
          "jobs", "source_seed"}
@@ -23,14 +25,18 @@ LEAK = re.compile(r"\bex\d+|iwls|issue|#\d\d|virtual.best|baseline/", re.I)
 
 
 def files(settings, function):
-    """{path: bytes} below /kit, and the compiler flags of the native part."""
+    """{path: bytes} below /kit, and {program: compiler arguments} for its native parts."""
     cfg = json.loads((ROOT / settings).read_text())
     mode, = cfg["profiles"]
     short = profile(ROOT / cfg["short"])["flows"]
     search = {name: value for name, value in cfg.items() if name not in BATCH} | dict(
         mode=mode, jobs=cfg["jobs"], native_flags=cfg["native_flags"], short_flows=short,
         extra_flows=[flow for flow in profile(ROOT / cfg["long"])["flows"] if flow not in short])
-    found = {name: (ROOT / name).read_bytes() for name in SOURCES}
+    builds = {"native.so": [*cfg["native_flags"], "harness/relay_native.cpp"]}
+    if "shallow" in cfg:
+        relay_shallow.check(cfg)
+        builds["shallow"] = [*cfg["shallow"]["flags"], "harness/relay_shallow.cpp"]
+    found = {name: (ROOT / name).read_bytes() for name in SOURCES + (SHALLOW if "shallow" in cfg else ())}
     text = found["harness/function_aig.py"].decode()
     found["harness/function_aig.py"] = re.sub(r"data/baseline/ex\d+", "/task", text).replace("configs/baseline/", "/kit/").encode()
     found |= {"search.py": Path(__file__).with_name("search.py").read_bytes(),
@@ -38,7 +44,7 @@ def files(settings, function):
     for name, data in found.items():
         if match := LEAK.search(data.decode()):
             raise ValueError(f"{name} would tell the model about {match.group()!r}")
-    return found, cfg["native_flags"]
+    return found, builds
 
 
 def case(folder):

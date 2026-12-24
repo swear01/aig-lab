@@ -17,6 +17,7 @@ from harness.baseline_batch import table
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = run.load(ROOT / "configs/agentq/freehand.json")
+EXTENDED = run.load(ROOT / "configs/agentq/freehand-extended.json")
 CASE = dict(inputs=2, outputs=1, depth=64)
 TRUTH = b"1000\n"  # AND of two inputs, highest input first.
 AND = b"aag 3 2 0 1 1\n2\n4\n6\n6 4 2\n"
@@ -54,23 +55,30 @@ class Folder(unittest.TestCase):
 
 class KitTests(unittest.TestCase):
     def test_the_kit_names_no_benchmark_or_result(self):
-        found, flags = kit.files(**CFG["search"])
+        found, builds = kit.files(**EXTENDED["search"])
         text = b"\n".join(found.values()).decode()
-        for name in CFG["cases"]:
+        for name in CFG["cases"] | EXTENDED["cases"]:
             self.assertNotIn(name, text)
         for word in ("IWLS", "virtual best", "issue"):
             self.assertNotIn(word, text)
         self.assertFalse({"purpose", "cases", "seeds"} & json.loads(found["search.json"]).keys())
-        self.assertIn("-O3", flags)
+        self.assertEqual(builds.keys(), {"native.so", "shallow"})
+        self.assertTrue(all("-O3" in args and args[-1] in found for args in builds.values()))
         self.assertFalse([name for name in found if name.endswith((".aig", ".v", ".md"))])
         self.assertLess(len(kit.pack(dict(kit=found))), 128 << 10)  # The limit of one argument.
 
     def test_the_kit_holds_every_module_that_it_imports(self):
-        found, _ = kit.files(**CFG["search"])
-        for name in ("harness/relay_guest.py", "harness/relay_native.py", "harness/relay_escape.py"):
+        found, _ = kit.files(**EXTENDED["search"])
+        for name in ("harness/relay_shallow.py", "harness/relay_guest.py", "harness/relay_native.py", "harness/relay_escape.py"):
             for module in re.findall(r"^from harness\.(\w+) import", found[name].decode(), re.M):
                 if module != "containers":  # search.py stands in for it.
                     self.assertIn(f"harness/{module}.py", found)
+
+    def test_only_settings_with_the_shallow_engine_add_it(self):
+        first, second = (kit.files(**cfg["search"])[0] for cfg in (CFG, EXTENDED))
+        self.assertEqual(second.keys() - first.keys(), {"harness/relay_shallow.py", "harness/relay_shallow.cpp"})
+        self.assertIn("shallow", json.loads(second["search.json"]))
+        self.assertNotIn("shallow", json.loads(first["search.json"]))
 
     def test_every_case_is_neutral(self):
         self.assertEqual(len(CFG["cases"]), 15)

@@ -8,5 +8,5 @@ def rol15(x: int, count: int) -> int:
 
 def f(x: int) -> int:
     lo, hi = x & 15, x >> 11
-    mixed = (rol15(x, lo) ^ rol15(x, -hi)) | rol15(x, lo ^ hi)
-    return mixed ^ (~rol15(mixed, -1) & rol15(mixed, -2))
+    mixed = (rol15(x, lo) ^ rol15(x, 15 - hi)) | rol15(x, lo ^ hi)
+    return mixed ^ (~rol15(mixed, 14) & rol15(mixed, 13))
