@@ -63,7 +63,7 @@ STYLES = {
     "square": ("pairs", "plain"),
     "quotient_bits": (1, 2, 3),
     "root_bits": (1, "2+1", "3+1", "4+1", "5+1", 2, "4+2", 3, 4, 8),
-    "chain": ("written", "balanced"),
+    "chain": ("written", "balanced", "blocks2", "blocks4"),
     "select": ("low", "high"),
 }
 
@@ -135,14 +135,17 @@ class Builder(aigwords.Builder):
             rest, flip = rest ^ more, flip ^ turned ^ lit & 1
         return rest, flip
 
-    def balanced_xor(self, a, b):
-        """The XOR of all terms below a and b as a tree that prefixes of one chain share."""
+    def regrouped_xor(self, a, b, block):
+        """The XOR of all terms below a and b, grouped so that the prefixes of one chain share
+        parts: a chain of blocks of this size, or a balanced tree when block is 0."""
         rest, flip = self.leaves(a, b)
 
         def tree(terms):
             if len(terms) == 1:
                 return 2 * terms[0]
             half = 1 << (len(terms) - 1).bit_length() - 1
+            if 0 < block < len(terms):
+                half = (len(terms) - 1) // block * block
             return self.xor(tree(terms[:half]), tree(terms[half:]))
         return tree(sorted(rest)) ^ flip if rest else flip
 
@@ -158,7 +161,8 @@ class Builder(aigwords.Builder):
                         other = pair[x >> 1 == pair[0] >> 1]
                         other ^= (pair[0] ^ pair[1] ^ other ^ x ^ g ^ 1) & 1  # x whenever g is 1
                         for same in (x, other):
-                            if len(self.leaves(h, same)[0]) <= 2:
+                            size = len(self.leaves(h, same)[0])
+                            if size <= 2 and size < len(self.leaves(h)[0]):
                                 return self.mux(g, self.xor(h, same), x) ^ y & 1
                     z = self.find(self.table(h) ^ self.table(x))
                     if z is not None and found is None:
@@ -218,6 +222,9 @@ class Builder(aigwords.Builder):
         half = [self.xor(x, y) for x, y in zip(a, b)]
         gen = [carry_in, *(self.and_(x, y) for x, y in zip(a, b))]  # position 0 is the carry in
         prop = [0, *(self.or_(x, y) for x, y in zip(a, b))]
+        end = 0
+        if carry_in < 2:  # a constant needs no position of its own
+            end, gen[1] = 1, self.or_(gen[1], self.and_(prop[1], carry_in))
         # best[i][j]: earliest levels of (generate, propagate) for positions j to i
         best = [[None] * (i + 1) for i in range(n + 1)]
         for i in range(n + 1):
@@ -250,10 +257,10 @@ class Builder(aigwords.Builder):
             built[i, j, propagate] = lit
             return lit
 
-        last = max(max(best[i][0][0], self.level(half[i]) if i < n else 0) + 2 for i in range(n)) + slack
+        last = max(max(best[i][min(i, end)][0], self.level(half[i]) if i < n else 0) + 2 for i in range(n)) + slack
         carries = [carry_in] * (n + 1)
         for i in reversed(range(1, n + 1)):
-            carries[i] = group(i, 0, last - 2, 0)
+            carries[i] = group(i, end, last - 2, 0)
         return [self.xor(h, c) for h, c in zip(half, carries)], carries[n]
 
     def less(self, a, b, signed=False, arch="ripple", borrow=0):
@@ -283,6 +290,9 @@ class Builder(aigwords.Builder):
             if low >> 1 in (p >> 1, y >> 1):
                 flip = low ^ (p if low >> 1 == p >> 1 else y)
                 return self.or_(self.and_(p ^ flip, y ^ flip), self.and_(self.or_(p ^ flip, y ^ flip), high))
+        x, y = self._split(then), self._split(other)
+        if x and y and x == (y[0], y[2], y[1]):  # one swap instead of two in a row
+            return self.mux(self.xor(select, x[0]), x[2], x[1])
         new = len(self._tables)
         lit = self.gate(self.gate(select, then) ^ 1, self.gate(select ^ 1, other) ^ 1) ^ 1
         if lit >> 1 >= new:
@@ -406,6 +416,13 @@ class Circuit:
                 for j in range(i + near, n):
                     columns[i + j + 1].append(b.and_(x.bits[i], x.bits[j]))
             return self.make(self._columns(columns), x.low ** 2, x.high ** 2)
+        if x.low == x.high:
+            x, y = y, x
+        if y.low == y.high and y.low > 0 and y.low.bit_count() <= 2:  # at most one addition
+            low, high = (y.low & -y.low).bit_length() - 1, y.low.bit_length() - 1
+            product = self.shift(x, self.lift(low), False)
+            return product if low == high else self.add(
+                self.lift(product), self.lift(self.shift(x, self.lift(high), False)))
         corners = [i * j for i in (x.low, x.high) for j in (y.low, y.high)]
         low, high = min(corners), max(corners)
         if self.style["multiplier"] in ("radix4", "recoded"):
@@ -571,6 +588,11 @@ class Circuit:
         finally:
             self.b.merge = False
 
+    def xor(self, x, y):
+        block = {"written": None, "balanced": 0, "blocks2": 2, "blocks4": 4}[self.style["chain"]]
+        gate = self.b.xor if block is None else lambda p, q: self.b.regrouped_xor(p, q, block)
+        return self.logic(x, y, gate, "xor")
+
     def logic(self, x, y, gate, name):
         if x.low >= 0 and y.low >= 0:
             low, high = 0, min(x.high, y.high) if name == "and" else (1 << _width(0, max(x.high, y.high))) - 1
@@ -694,7 +716,7 @@ def _operators():
         "lshift": lambda c, x, y: c.shift(x, y, False), "rshift": lambda c, x, y: c.shift(x, y, True),
         "and": lambda c, x, y: c.logic(x, y, c.b.and_, "and"),
         "or": lambda c, x, y: c.logic(x, y, c.b.or_, "or"),
-        "xor": lambda c, x, y: c.logic(x, y, c.b.balanced_xor if c.style["chain"] == "balanced" else c.b.xor, "xor"),
+        "xor": Circuit.xor,
     }.items():
         forward, reverse = binary(function, getattr(operator, f"__{name}__", None))
         setattr(Int, f"__{name}__", forward)
@@ -856,8 +878,19 @@ def styles(config):
     return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
 
 
+def spread(items):
+    """The first item, the last one, the middle and so on, so that any few are far apart."""
+    order, gaps = [0, len(items) - 1], [(0, len(items) - 1)]
+    for low, high in gaps:
+        if high - low > 1:
+            order.append((low + high) // 2)
+            gaps += [(low, order[-1]), (order[-1], high)]
+    return [items[i] for i in dict.fromkeys(order)] if items else []
+
+
 def compile_case(case_dir, truth, config, out):
-    """Write each distinct graph once and return the records, smallest first."""
+    """Write each distinct graph once. Return the records with the Pareto front first, in an
+    order that gives the first few search workers starts far apart."""
     source = (case_dir / "function.py").read_text()
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
@@ -887,6 +920,7 @@ def compile_case(case_dir, truth, config, out):
     for record in records:
         record["pareto"] = record["depth"] < shallowest
         shallowest = min(shallowest, record["depth"])
+    records = spread([r for r in records if r["pareto"]]) + [r for r in records if not r["pareto"]]
     (out / "starts.json").write_text(json.dumps(records, indent=2) + "\n")
     return records
 
