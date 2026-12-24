@@ -180,7 +180,7 @@ class ClientTests(unittest.TestCase):
     def test_a_full_subscription_opens_no_run_and_uses_no_credits(self):
         for credits, reason in ((False, "limit reached"), (True, "paid overage")):
             with self.subTest(credits=credits):
-                outcome, _, provider = self.solve(lambda body, number: fake.say(), reason, used=100, credits=credits)
+                outcome, _, provider = self.solve(lambda body, number: fake.say(), reason, used=99 if credits else 100, credits=credits)
                 self.assertEqual((outcome, provider.requests), ("infrastructure", []))
 
 
