@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -39,6 +40,8 @@ FIELDS = {"purpose": str, "authorization": dict, "billing": str, "rules": dict, 
           "auto_compact_tokens": int, "system_prompt": str, "prompt": str, "isolation_prompt": str, "image": str,
           "scale": dict, "stagger_seconds": (int, float), "task_seconds": int, "hold_seconds": int, "watch_seconds": (int, float),
           "max_retries": int, "tools": dict, "budget": dict, "search": dict, "profiles": list, "seeds": list, "cases": dict}
+# What a batch that solves the refused cases of another one must share with it.
+SAME = "system_prompt", "prompt", "effort", "auto_compact_tokens", "image", "tools", "budget", "search", "profiles", "seeds"
 TEXTS = {"shell": str, "wait": str, "submit": str, "compute": str, "wrap_up": str, "closed": str, "grace_calls": int}
 BUDGET = {"cpu_seconds": int, "output_tokens": int, "requests": int, "solve_seconds": int,
           "grace_seconds": int, "tail_process_seconds": int, "tail_task_seconds": int}
@@ -57,6 +60,8 @@ def load(path):
     if not cfg["cases"] or any(not re.fullmatch(r"[A-Za-z0-9_-]+", name) or type(folder) is not str
                                for name, folder in cfg["cases"].items()):
         raise ValueError("cases must map names to folders")
+    if cfg["client"] not in ("claude", "codex"):
+        raise ValueError("unknown client")
     if "fable" in cfg["model"].lower():
         raise ValueError("disallowed model")
     return cfg
@@ -105,7 +110,7 @@ class Watched(agents.Run):
             self.served(obj["message"].get("model"))
         elif obj.get("type") == "result":
             self.report = {name: obj.get(name) for name in ("modelUsage", "usage", "subagent_stats", "permission_denials",
-                                                            "total_cost_usd", "duration_ms", "num_turns", "subtype")}
+                                                            "total_cost_usd", "duration_ms", "num_turns", "subtype", "address_seen")}
         super().event(obj)
 
     def served(self, model):
@@ -194,6 +199,9 @@ class Freehand(agents.Fleet):
         super().__init__(cfg, socket, out, prefix, len(jobs), home=home)
         self.jobs, self.chunk, self.followed = jobs, output_bytes - 64, {}
         self.kit, self.flags = kit.files(**cfg["search"])
+        self.codex = cfg["client"] == "codex"
+        if self.codex:
+            self.tools = "shell", "wait", "submit"
 
     def pick(self, index):
         code, name, seed = self.jobs[index]
@@ -216,6 +224,12 @@ class Freehand(agents.Fleet):
                 raise RuntimeError(f"preparation failed: {out['state']} {out['reason']} {out['output']}")
 
     def command(self, task, spec):
+        if self.codex:
+            names = "model", "effort", "system_prompt", "auto_compact_tokens", "max_retries", "tools", "hold_seconds"
+            settings = {name: self.cfg[name] for name in names} | dict(
+                socket=str(self.socket), task=task, case=spec["case"], chunk=self.chunk, folder=str(self.out / "homes" / task),
+                tail_process_seconds=self.cfg["budget"]["tail_process_seconds"])
+            return [sys.executable, "-B", "-m", "agentq.freehand.codex", json.dumps(settings), str(spec["attempt"])]
         return agents.command(
             self.cfg, "agentq.freehand.tools", self.tools, AGENTQ_SOCKET=str(self.socket), AGENTQ_TASK=task,
             AGENTQ_TOOLS=json.dumps(self.cfg["tools"]), AGENTQ_HOLD=str(self.cfg["hold_seconds"]),
@@ -225,7 +239,13 @@ class Freehand(agents.Fleet):
     def environment(self, task):
         """Give each client its own copy of the home. The client tells the model the account's address, the working
         directory, the platform and the date; the first becomes a placeholder and the others can be switched off. Without the last switch
-        the client fetches the account at its start, and then the model sees the real address in some runs."""
+        the client fetches the account at its start, and then the model sees the real address in some runs.
+
+        Codex gets few variables, so none can bill an API key. It keeps the user's login, which it renews in place, and
+        is told to start without the user's instructions."""
+        if self.codex:
+            return {name: os.environ[name] for name in ("PATH", "LANG", "USER") if name in os.environ} | dict(
+                HOME=str(self.home), PYTHONPATH=str(ROOT))
         home = self.out / "homes" / task
         home.mkdir(parents=True)
         for path in self.home.iterdir():
@@ -239,7 +259,10 @@ class Freehand(agents.Fleet):
                                                          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
 
     def hidden(self, task):
-        """Whether the client still has the placeholder at its end. A model that knows the address may not say so."""
+        """Whether the client still has the placeholder at its end. A model that knows the address may not say so.
+        Codex does not give it to the model; there the whole conversation is searched for it."""
+        if self.codex:
+            return self.followed[task].report.get("address_seen") is False
         try:
             return read(self.out / "homes" / task / ".claude.json")["oauthAccount"]["emailAddress"] == ADDRESS
         except (OSError, ValueError, KeyError, TypeError):
@@ -303,6 +326,19 @@ def settled(folder):
     return (folder / "run.json").exists() or any(read(path)["outcome"] == "invalid" for path in folder.glob("attempt-*/run.json"))
 
 
+def refused(batch):
+    """The cases of a batch in which any run ended with a refusal, whatever its result. All runs of a case
+    must have ended, so that the choice cannot depend on when it is made."""
+    cfg, found = read(batch / "batch.json")["config"], {}
+    for name, folder in cfg["cases"].items():
+        runs = [batch / name / f"{MODE}-{seed}/run.json" for seed in cfg["seeds"]]
+        if any(path.exists() and read(path)["refused"] for path in runs):
+            if missing := [str(path) for path in runs if not path.exists()]:
+                raise ValueError(f"unfinished runs: {missing}")
+            found[name] = folder
+    return found
+
+
 def totals(out, cfg):
     """What the whole batch has used so far."""
     runs = [read(path) for path in sorted(out.glob(f"*/{MODE}-*/run.json"))]
@@ -331,9 +367,22 @@ def main(kind=Freehand):
     parser.add_argument("--out", required=True, type=Path, help="batch directory outside the repository")
     parser.add_argument("--prefix", required=True, help="start of each task id; neutral, since the container shows it")
     parser.add_argument("--seeds", required=True, type=int, nargs="+", help="the repeats to run now")
+    parser.add_argument("--refused-in", type=Path, help="run only the cases with a refusal in this batch")
     parser.add_argument("--first", type=int, help="open only this many runs")
     args = parser.parse_args()
     cfg, broker, out = load(args.config), config.load(args.broker_config), args.out.resolve()
+    first = None
+    if "choice" in cfg["rules"] and kind is Freehand and not args.refused_in:
+        parser.error("this batch needs --refused-in to choose its cases")
+    if args.refused_in:
+        first = args.refused_in.resolve()
+        source, chosen = read(first / "batch.json"), refused(first)
+        if differ := [name for name in SAME if cfg[name] != source["config"][name]]:
+            parser.error(f"the two batches would work under different conditions: {differ}")
+        if not chosen:
+            parser.error("no case was refused")
+        cfg["cases"] = chosen
+        first = dict(batch=str(first), commit=source["commit"], model=source["config"]["model"])
     if out.is_relative_to(ROOT):
         parser.error("--out must be outside the repository")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,19}", args.prefix):
@@ -346,7 +395,7 @@ def main(kind=Freehand):
     out.mkdir(parents=True, exist_ok=True)
     kits, _ = kit.files(**cfg["search"])
     record = dict(
-        config=cfg, broker=broker, commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
+        config=cfg, refused_in=first, broker=broker, commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
         client_host=platform.node(), client_version=subprocess.check_output([cfg["client"], "--version"], text=True).strip(),
         execution_host=read(args.host), kit=kit.digests(kits),
         cases={name: kit.digests(kit.case(ROOT / folder)[1]) for name, folder in cfg["cases"].items()})

@@ -286,6 +286,13 @@ python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101
 python3 -m agentq.freehand.run $common --out BATCH --prefix b1 --seeds 101 102 103 104 105
 ```
 
+Opus 拒答的題由 Astra 補跑，`--client-home` 指向已登入 Codex 的 HOME；選題後 `batch.json` 記下來源批次。合併計分時，後面的批次整題取代前面的：
+
+```bash
+python3 -m agentq.freehand.run ${common/freehand.json/freehand-astra.json} --refused-in BATCH --out BATCH2 --prefix a1 --seeds 101 102 103 104 105
+python3 -m harness.front_score score --config configs/baseline/score.json --best BEST.json --runs opus=BATCH both=BATCH+BATCH2 --out REPORT.json
+```
+
 第 8 節的額度已在這裡實作，只有兩點不同：助手不開放；CPU 到額時直接終止執行中的工作，而不是降為撿剩。
 
 ## 15. 執行 adapter
