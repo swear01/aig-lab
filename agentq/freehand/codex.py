@@ -51,9 +51,13 @@ class Conversation:
                 self.windows[name] = found[name]
         if found.get("credits"):
             self.credits = bool(found["credits"].get("hasCredits") or found["credits"].get("unlimited"))
-        full = any(window["usedPercent"] >= 100 for window in self.windows.values())
+        full = self.full()
         self.emit(type="rate_limit_event", rate_limit_info=dict(
             rateLimitType="codex", status="rejected" if full else "allowed", isUsingOverage=full and self.credits, windows=self.windows))
+
+    def full(self):
+        """Percentages are whole numbers. With credits stop one earlier, since answers under way would be paid."""
+        return any(window["usedPercent"] >= (99 if self.credits else 100) for window in self.windows.values())
 
     def fail(self, error):
         info = error.get("codexErrorInfo")
@@ -80,7 +84,7 @@ class Conversation:
                   effort=thread["reasoningEffort"], address_known=bool(self.email))
         self.limits(quota["rateLimits"])
         if account.get("type") != "chatgpt" or quota.get("ordinaryUsageAllowed") is False \
-                or any(window["usedPercent"] >= 100 for window in self.windows.values()):
+                or self.full():
             raise Ended("usage limit: the subscription cannot be used")
         self.thread = thread["thread"]["id"]
         self.turn = ask(5, "turn/start", threadId=self.thread, effort=s["effort"], input=[dict(type="text", text=prompt)])["turn"]["id"]
@@ -134,6 +138,21 @@ class Conversation:
                              cache_read_input_tokens=total["cachedInputTokens"], output_tokens=total["outputTokens"]))
 
 
+def blank(command, own, env):
+    """Create the client's database against an empty home. Otherwise a new one first imports all the user's old
+    conversations, which takes minutes and has no place here."""
+    (own / "blank").mkdir(exist_ok=True)
+    with subprocess.Popen(command, cwd=own, env=env | dict(CODEX_HOME=str(own / "blank")),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        request(proc, dict(provider_retry=dict(max_retries=0), provider_retries=[]), 1, "initialize",
+                clientInfo=dict(name="aig_lab", version="1"))
+        proc.stdin.close()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def main():
     s, prompt, out = json.loads(sys.argv[1]), sys.stdin.read(), Path(sys.argv[2])
     (out / "circuits").mkdir(exist_ok=True)
@@ -150,6 +169,7 @@ def main():
         command += ["-c", f"{name}={json.dumps(value)}"]
     env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
     error = None
+    blank(command, own, env)
     with subprocess.Popen(command, cwd=own, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         run = Conversation(s, tools, proc)
         try:
