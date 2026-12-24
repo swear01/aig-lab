@@ -1,0 +1,43 @@
+{
+  "purpose": "Model-free development #88; docs/proposal.md research question, docs/protocol.md verification, docs/environment.md common limits. No models or billing.",
+  "cases": [
+    "ex274",
+    "ex279",
+    "ex269",
+    "ex284",
+    "ex289",
+    "ex259",
+    "ex264",
+    "ex294",
+    "ex299"
+  ],
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "profiles": [
+    "joint"
+  ],
+  "cpu": "configs/resources/e0-cpu.json",
+  "short": "configs/baseline/fast.json",
+  "long": "configs/baseline/cpu.json",
+  "long_probability": 0.005,
+  "flow_seconds": 60,
+  "wall_seconds": 21600,
+  "jobs": 4,
+  "abc_workers": 3,
+  "template_probability": 0.15,
+  "restart": 0.25,
+  "targets": 48,
+  "divisors": 1024,
+  "outer_literals": 4,
+  "growth": 2,
+  "walk_steps": 4,
+  "headline_probability": 0.5,
+  "seed_bits": 30,
+  "cpu_seconds": 14400,
+  "joint_windows": 16,
+  "joint_literals": 6,
+  "joint_probability": 0.5
+}

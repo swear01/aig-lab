@@ -26,7 +26,8 @@ def import_front(source, starts, truth, case):
     if report["status"] != "complete" or report["case"] != case:
         raise ValueError(f"incomplete or mismatched source: {source}")
     point = report["checkpoints"][-1]
-    if not point["front"] or point["budget"] != report["config"]["checkpoints_cpu_seconds"][-1]:
+    if (not point["front"] or point.get("stopped") == "wall"
+            or point["budget"] != report["config"]["checkpoints_cpu_seconds"][-1]):
         raise ValueError("missing final checkpoint")
     starts.mkdir()
     for row in point["front"]:
@@ -89,6 +90,9 @@ def job(cfg, out, image, resources, cpuset, item):
         if not result["equivalent"] or any(result[k] != row[k] for k in ("ands", "depth")):
             raise ValueError((target, row, result))
         row.update(result, qualified=row["depth"] <= case["depth"])
+    if "cpu_seconds" in cfg and report["cpu"] < cfg["cpu_seconds"]:
+        dump(target / "incomplete.json", report)
+        raise RuntimeError(f"wall cutoff before CPU budget: {target}")
     dump(target / "run.json", report)
     print(name, seed, mode, min((r["ands"] for r in report["front"] if r["depth"] <= case["depth"]), default=None),
           flush=True)
@@ -106,7 +110,7 @@ def main():
     if out.is_relative_to(ROOT):
         parser.error("output must be outside repository")
     cfg = json.loads(args.config.read_bytes())
-    if (args.source is None) != ("source_seed" not in cfg):
+    if (args.source is None and "source_seed" in cfg) or (args.source is not None and type(cfg.get("source_seed")) is not int):
         parser.error("--source and source_seed must be used together")
     if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
         parser.error("expected positive CPU seconds")

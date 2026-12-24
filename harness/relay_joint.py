@@ -6,7 +6,7 @@ import time
 from harness.relay_logic import cpu_pairs, encode
 
 
-def root_pairs(w):
+def root_pairs(w, width):
     """Nearby, independent roots: siblings or consumers of a common signal."""
     support = {}
     consumers = defaultdict(list)
@@ -18,7 +18,8 @@ def root_pairs(w):
             pairs.add((a, b))
         for child in (a, b):
             if child:
-                for sibling in consumers[child]:
+                # Do not materialize a quadratic clique for a high-fanout signal.
+                for sibling in consumers[child][-width:]:
                     pairs.add((node, sibling))
                 consumers[child].append(node)
     return [(a, b) for a, b in sorted(pairs) if a != b and
@@ -66,7 +67,7 @@ def candidates(w, pool, node, target, care, deadline, stats):
 
 def search(w, cfg, rng, deadline, stats):
     """Find a correlated move that cannot be made one root at a time."""
-    pairs = root_pairs(w)
+    pairs = root_pairs(w, cfg["joint_windows"])
     rng.shuffle(pairs)
     neutral = None
     for a, b in pairs[:cfg["joint_windows"]]:
