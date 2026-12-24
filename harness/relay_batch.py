@@ -184,9 +184,7 @@ def main():
             slots.check_whole_cores(cpuset)
     image = containers.image_id(args.container, args.image)
     batches = {out / label: root for label, root in versions.items()} or {out: ROOT}
-    with slots.lock_cpus(slots.cores(pool["cpus"])) if pool else nullcontext():
-        if pool:
-            pools.check_host(pool)
+    with pools.share(pool) if pool else nullcontext():
         out.mkdir(mode=0o700, parents=True)
         for folder, root in batches.items():
             folder.mkdir(exist_ok=True)
@@ -212,7 +210,7 @@ def main():
 
         start = time.monotonic()
         if pool:
-            reports = pools.run(pool["jobs"], pooled, pools.interleave(jobs, list(batches.items())))
+            reports = pools.run(pool, pooled, pools.interleave(jobs, list(batches.items())))
         else:
             with ThreadPoolExecutor(len(args.cpusets)) as executor:
                 reports = sum(executor.map(pinned, range(len(args.cpusets))), [])

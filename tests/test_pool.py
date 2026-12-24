@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -41,24 +42,30 @@ class PoolTest(unittest.TestCase):
         meminfo = self.root / "meminfo"
         with patch.object(pool, "MEMINFO", meminfo):
             meminfo.write_text(f"MemTotal: 1 kB\nMemAvailable: {131072 * 1024} kB\n")
-            pool.check_host(self.pool)
+            pool.check_host(self.pool, True)
             for changes in (dict(cpus="4-23,28-48"), dict(cpus="4-23")):
                 with self.subTest(changes), self.assertRaises(ValueError):
-                    pool.check_host(self.load(**changes))
+                    pool.check_host(self.load(**changes), True)
             meminfo.write_text(f"MemAvailable: {131071 * 1024} kB\n")
             with self.assertRaisesRegex(ValueError, "MiB free"):
-                pool.check_host(self.pool)
+                pool.check_host(self.pool, True)
+            pool.check_host(self.pool, False)
 
-    def test_pool_and_slots_exclude_each_other(self):
+    @patch.object(pool, "check_host")
+    def test_pool_and_slots_exclude_each_other(self, _):
         slot = {**PROFILE, "gpus": []}
-        with slots.lock_cpus(slots.cores(self.pool["cpus"])):
+        with pool.share(self.pool), pool.share(self.pool):
+            with self.assertRaisesRegex(RuntimeError, "another pool"), pool.share({**self.pool, "jobs": 15}):
+                pass
             for other in (lambda: slots.lock_cpus({23, 47}), lambda: slots.reserve(slot, "4-5,28-29")):
                 with self.assertRaisesRegex(RuntimeError, "reserved"), other():
                     pass
             with slots.reserve(slot, "0-3"):
                 pass
-        with slots.reserve(slot, "4-5,28-29"), self.assertRaises(RuntimeError), \
-                slots.lock_cpus(slots.cores(self.pool["cpus"])):
+        with slots.reserve(slot, "4-5,28-29"), self.assertRaisesRegex(RuntimeError, "reserved"), \
+                pool.share(self.pool):
+            pass
+        with pool.share({**self.pool, "jobs": 15}):
             pass
 
     def test_versions_alternate(self):
@@ -79,7 +86,7 @@ class PoolTest(unittest.TestCase):
                 active -= 1
             return item
 
-        self.assertEqual(pool.run(3, work, range(9)), list(range(9)))
+        self.assertEqual(pool.run({"jobs": 3}, work, range(9)), list(range(9)))
         self.assertEqual(most, 3)
 
         def fail(item):
@@ -87,8 +94,31 @@ class PoolTest(unittest.TestCase):
             raise RuntimeError("stop")
 
         with self.assertRaisesRegex(RuntimeError, "stop"):
-            pool.run(1, fail, range(500))
+            pool.run({"jobs": 1}, fail, range(500))
         self.assertLess(len(started), 500)
+
+    def test_batches_share_the_places(self):
+        """Two batches together never exceed the pool, and both make progress."""
+        lock, active, most = threading.Lock(), 0, 0
+
+        def work(item):
+            nonlocal active, most
+            with lock:
+                active += 1
+                most = max(most, active)
+            time.sleep(0.02)
+            with lock:
+                active -= 1
+            return item
+
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(pool.run({"jobs": 3}, work, range(12))))
+                   for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual((results, most), ([list(range(12))] * 2, 3))
 
     def test_shared_cpuset(self):
         values = {"cpu.max": "400000 100000", "cpuset.cpus.effective": "4-23,28-47",

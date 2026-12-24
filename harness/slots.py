@@ -213,20 +213,74 @@ def reserve(profile, cpuset, cpu_layout=None):
         yield
 
 
+def _open_lock(name):
+    LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.open(LOCK_ROOT / name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+
+
 @contextmanager
 def lock_cpus(cores):
-    """Hold one host lock per logical CPU, shared by slots and pools."""
-    LOCK_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    """Hold one host lock per logical CPU."""
     with ExitStack() as stack:
         for cpu in sorted(cores):
             key = f"cpu-{cpu}"
-            fd = os.open(LOCK_ROOT / f"{key}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            fd = _open_lock(f"{key}.lock")
             stack.callback(os.close, fd)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise RuntimeError(f"{key} is reserved") from error
         yield
+
+
+@contextmanager
+def share_cpus(cores, owner):
+    """Hold the same locks together with other batches of one owner; yield whether this batch is the first.
+
+    The first batch writes the owner into the lock files. Dedicated slots and other owners are refused."""
+    with ExitStack() as stack:
+        registry = _open_lock("registry.lock")
+        try:
+            fcntl.flock(registry, fcntl.LOCK_EX)
+            first = True
+            for cpu in sorted(cores):
+                fd = _open_lock(f"cpu-{cpu}.lock")
+                stack.callback(os.close, fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    os.ftruncate(fd, 0)
+                    os.pwrite(fd, owner.encode(), 0)
+                except BlockingIOError:
+                    first = False
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError(f"cpu-{cpu} is reserved") from error
+                if os.pread(fd, 4096, 0).decode() != owner:
+                    raise RuntimeError(f"cpu-{cpu} belongs to another pool")
+        finally:
+            os.close(registry)
+        yield first
+
+
+def take_place(owner, count):
+    """Wait for one of `count` places shared by every batch of an owner. Closing the result frees it."""
+    fds = [_open_lock(f"place-{owner}-{i}.lock") for i in range(count)]
+    taken = None
+    try:
+        while taken is None:
+            for fd in fds:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    taken = fd
+                    return fd
+                except BlockingIOError:
+                    pass
+            time.sleep(0.1)
+    finally:
+        for fd in fds:
+            if fd != taken:
+                os.close(fd)
 
 
 MEMORY_EVENTS = ("oom", "oom_kill", "max")
