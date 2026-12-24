@@ -1,0 +1,1 @@
+Integer square root of a 12-bit input and what is left over.

@@ -25,6 +25,7 @@ import json
 import math
 import operator
 from pathlib import Path
+import re
 import sys
 
 from bench.verify import MAX_INPUTS, verify
@@ -56,14 +57,18 @@ aigwords = _load()
 
 # timedN is a prefix adder shaped by the arrival of its operands. It may end up to N levels
 # later than the fastest one and spends that time on fewer gates.
-TIMED = {f"timed{n}": n for n in (0, 2, 6, 12)}
+TIMED = {f"timed{n}": n for n in (0, 1, 2, 4, 6, 12)}
+DIGITS = re.compile("[1-8](-[1-8])*")  # see _plan
+# Column heights that end the stages of a timed sum, by the name of the multiplier.
+HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
 STYLES = {
     "adder": (*aigwords.ADDERS, *TIMED),
-    "multiplier": ("radix4", "greedy", "dadda"),
-    "comparator": aigwords.COMPARATORS,
+    "multiplier": ("radix4", "greedy", "dadda", *HEIGHTS),
+    "comparator": (*aigwords.COMPARATORS, "timed"),
     "square": ("pairs", "plain"),
-    "quotient_bits": (1, 2, 3),
-    "root_bits": (1, 2, 4, 8),
+    "quotient_bits": DIGITS,
+    "root_bits": DIGITS,
+    "multiples": ("shared", "direct"),
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
 }
@@ -81,6 +86,7 @@ class Builder(aigwords.Builder):
     shifts into rotations, but inside adders it would build both cases of every carry."""
 
     merge = False
+    early = False  # build a gate again when the one with the same function is deeper
 
     def __init__(self, *widths):
         super().__init__(*widths)
@@ -116,15 +122,16 @@ class Builder(aigwords.Builder):
             x, y = self._split(a), self._split(b)
             if x and y and x[0] == y[0]:  # one multiplexer instead of two
                 return self.mux(x[0], self.and_(x[1], y[1]), self.and_(x[2], y[2]))
-        return self.gate(a, b) if lit is None else lit
+        return self.gate(a, b) if lit is None or self.early else lit
 
     def gate(self, a, b):
         """An AND that stays as it is."""
         table = self.table(a) & self.table(b)
         lit = self.find(table)
-        if lit is None:
+        if lit is None or self.early and self.level(lit) > 1 + max(self.level(a), self.level(b)):
             lit = super().and_(a, b)
-            self._tables.append(table)
+            if lit >> 1 == len(self._tables):
+                self._tables.append(table)
             flip = table & 1
             self._known[table ^ self._all if flip else table] = lit ^ flip
         return lit
@@ -235,7 +242,21 @@ class Builder(aigwords.Builder):
                     join(i, i - d)
         return [self.xor(h, c) for h, c in zip(half, [carry_in, *gen])], gen[-1]
 
-    def _timed(self, a, b, carry_in, slack):
+    @staticmethod
+    def earliest(gen, prop):
+        """best[i][j]: earliest levels of (generate, propagate) for positions j to i, from the
+        levels of the single positions."""
+        n = len(gen)
+        best = [[None] * (i + 1) for i in range(n)]
+        for i in range(n):
+            best[i][i] = gen[i], prop[i]
+            for j in reversed(range(i)):
+                best[i][j] = (
+                    min(max(best[i][k][0], best[i][k][1] + 1, best[k - 1][j][0] + 1) + 1 for k in range(j + 1, i + 1)),
+                    min(max(best[i][k][1], best[k - 1][j][1]) + 1 for k in range(j + 1, i + 1)) if j else 0)
+        return best
+
+    def _timed(self, a, b, carry_in, slack, total=True, limit=0):
         """Prefix adder. Every carry takes the smallest upper group that still meets the
         time limit, so late bits get a fast tree and early bits ripple."""
         n = len(a)
@@ -245,14 +266,7 @@ class Builder(aigwords.Builder):
         end = 0
         if carry_in < 2:  # a constant needs no position of its own
             end, gen[1] = 1, self.or_(gen[1], self.and_(prop[1], carry_in))
-        # best[i][j]: earliest levels of (generate, propagate) for positions j to i
-        best = [[None] * (i + 1) for i in range(n + 1)]
-        for i in range(n + 1):
-            best[i][i] = self.level(gen[i]), self.level(prop[i])
-            for j in reversed(range(i)):
-                best[i][j] = (
-                    min(max(best[i][k][0], best[i][k][1] + 1, best[k - 1][j][0] + 1) + 1 for k in range(j + 1, i + 1)),
-                    min(max(best[i][k][1], best[k - 1][j][1]) + 1 for k in range(j + 1, i + 1)) if j else 0)
+        best = self.earliest([self.level(g) for g in gen], [self.level(p) for p in prop])
         built = {}
 
         def group(i, j, limit, propagate):
@@ -279,13 +293,24 @@ class Builder(aigwords.Builder):
 
         # The sum bits set the limit. A carry out that needs longer gets its own earliest level.
         last = max(max(best[i][min(i, end)][0], self.level(half[i])) + 2 for i in range(n)) + slack
+        last = max(last, limit)
         carries = [carry_in] * (n + 1)
+        if not total:
+            return None, group(n, end, 0, 0)
         for i in reversed(range(1, n + 1)):
             carries[i] = group(i, end, last - 2, 0)
         return [self.xor(h, c) for h, c in zip(half, carries)], carries[n]
 
+    def carry(self, a, b, carry_in=0):
+        """The carry out of a + b + carry_in as early as the levels of the operands allow."""
+        return self._timed(a, b, carry_in, 0, False)[1]
+
     def less(self, a, b, signed=False, arch="ripple", borrow=0):
         """1 when a < b + borrow. Only the ripple comparator takes a borrow."""
+        if arch == "timed":
+            if signed:
+                a, b = [*a[:-1], a[-1] ^ 1], [*b[:-1], b[-1] ^ 1]
+            return self.carry(a, self.invert(b), 1) ^ 1
         if arch != "ripple":
             return super().less(a, b, signed, arch)
         if signed:
@@ -340,6 +365,55 @@ class Int:
 
     def word(self, width):
         return self.c.b.extend(self.bits, width, self.low < 0)
+
+
+def _plan(choice, count):
+    """Digit sizes for count result bits. "3-2" is a first digit of 3 bits and then 2 bits each;
+    a plain number leaves what does not divide evenly to the first digit."""
+    if isinstance(choice, int):
+        first, *rest = [(count - 1) % choice + 1, choice]
+    else:
+        first, *rest = map(int, choice.split("-"))
+        rest = rest or [first]
+    plan = [min(first, count)]
+    while sum(plan) < count:
+        plan.append(min(rest[min(len(plan), len(rest)) - 1], count - sum(plan)))
+    return plan
+
+
+def _signed_digits(value):
+    """(position, sign) of the fewest signed powers of two that add up to value."""
+    digits, k = [], 0
+    while value:
+        if value & 1:
+            sign = 2 - (value & 3)
+            digits.append((k, sign))
+            value -= sign
+        value, k = value >> 1, k + 1
+    return digits
+
+
+def _reduce(columns, heights, slow, level, cell):
+    """Add up the bits of equal weight until two rows are left, over stages that end at these
+    heights. cell(x, y, z, fast) gives sum and carry of two or three bits, the earliest first.
+    Return (rows, number of cells)."""
+    columns, count = [list(column) for column in columns], 0
+    heights = [*heights, *range(heights[-1] + 1, 1 + max(map(len, columns)))]
+    while (tallest := max(map(len, columns))) > 2:
+        target = max(h for h in heights if h < tallest)
+        after = [[] for _ in range(len(columns) + 1)]
+        for i, column in enumerate(columns):
+            column.sort(key=level, reverse=True)
+            while len(column) > 1 and (excess := len(column) + len(after[i]) - target) > 0:
+                x, y = column.pop(), column.pop()
+                z = column.pop() if excess > 1 and column else None
+                total, carry = cell(x, y, z, count not in slow)
+                count += 1
+                after[i].append(total)
+                after[i + 1].append(carry)
+            after[i].extend(column)
+        columns = after[:-1]
+    return [[column[k] if len(column) > k else None for column in columns] for k in (0, 1)], count
 
 
 def _width(low, high):
@@ -405,21 +479,80 @@ class Circuit:
         """Sum bits by weight plus a constant, modulo 2^len(columns)."""
         b, adder = self.b, self.style["adder"]
         columns = [[t for t in column if t] + [1] * (constant >> i & 1) for i, column in enumerate(columns)]
-        if self.style["multiplier"] == "dadda":
+        kind = self.style["multiplier"]
+        if kind in HEIGHTS and adder in TIMED:
+            return self._timed_columns(columns, HEIGHTS[kind], TIMED[adder])
+        if kind == "dadda" or kind in HEIGHTS:
             return b._reduce(columns, "dadda", adder)
-        keep, rows = 1 if adder == "ripple" else 2, ([], [])
+        if adder == "ripple":
+            return self._greedy(columns, 1)[0]
+        return b.add(*self._greedy(columns, 2), arch=adder)[0]
+
+    def _greedy(self, columns, keep):
+        """Two rows with the sum of the columns, at most keep bits high. Full adders take the
+        three earliest bits of a column first."""
+        b, rows = self.b, ([], [])
         for i, column in enumerate(columns):  # add the three earliest bits first
             while len(column) > keep:
                 column.sort(key=b.level, reverse=True)
-                x, y, z = column.pop(), column.pop(), column.pop() if column else 0
-                half = b.xor(x, y)
-                column.append(b.xor(half, z))
-                carry = b.or_(b.and_(x, y), b.and_(half, z))
+                total, carry = self._cell(column.pop(), column.pop(), column.pop() if column else 0, False)
+                column.append(total)
                 if carry and i + 1 < len(columns):
                     columns[i + 1].append(carry)
             for row in rows:
                 row.append(column.pop() if column else 0)
-        return rows[0] if keep == 1 else b.add(*rows, arch=adder)[0]
+        return rows
+
+    def _cell(self, x, y, z, fast):
+        """Sum and carry of two or three bits. x and y should be the earliest.
+        The fast carry costs nothing more when x is the constant 1."""
+        b = self.b
+        half, z = b.xor(x, y), z or 0
+        return b.xor(half, z), b.or_(b.and_(x, y), b.and_(b.or_(x, y) if fast or x == 1 else half, z))
+
+    def _timed_columns(self, columns, heights, slack):
+        """Dadda's reduction, planned on levels alone before a gate is built. All full adders
+        start with the fast carry, which costs one gate more. Each one that the time limit of
+        the whole sum does not need goes back. The adder gets the time that is left."""
+        b = self.b
+        levels = [[-1 if t == 1 else b.level(t) for t in column] for column in columns]
+
+        def cell(x, y, z, fast):  # -1 stands for the constant 1
+            if x < 0:
+                return (y, y) if z is None else (max(y, z) + 2, max(y, z) + 1)
+            half = max(x, y) + 2
+            if z is None:
+                return half, half - 1
+            return max(half, z) + 2, max(max(x, y) + 1 if fast else half, z) + 2
+
+        def end(slow):
+            rows, count = _reduce(levels, heights, slow, lambda t: t, cell)
+            gen, prop, half = [0], [0], []
+            for x, y in zip(*rows):
+                both = x is not None and y is not None
+                late = max(x or 0, y or 0)
+                gen.append(late + 1 if both else 0)
+                prop.append(late + both)
+                half.append(late + 2 * both)
+            best = b.earliest(gen, prop)
+            return max(max(best[i][min(i, 1)][0], h) + 2 for i, h in enumerate(half)), count
+
+        limit, count = end(())
+        limit, plans = limit + slack, []
+        for order in range(count), reversed(range(count)):
+            slow = set()
+            for i in order:
+                slow.add(i)
+                if end(slow)[0] > limit:
+                    slow.remove(i)
+            plans.append(slow)
+        slow = max(plans, key=len)
+
+        b.early = True
+        rows = _reduce(columns, heights, slow, lambda t: -1 if t == 1 else b.level(t), self._cell)[0]
+        total = b._timed(*([t or 0 for t in row] for row in rows), 0, 0, limit=limit)[0]
+        b.early = False
+        return total
 
     def mul(self, x, y):
         b = self.b
@@ -503,6 +636,10 @@ class Circuit:
                 less, borrow = b.sub(rest, b.extend(m, size), adder)
                 fits.append(borrow ^ 1)
                 left.append(less)
+        return self._pick(fits, left, last)
+
+    def _pick(self, fits, left, last):
+        b = self.b
 
         def pick(low, high):  # low <= m < high, so fits[middle] is the next bit of m
             if high - low == 1:
@@ -511,7 +648,7 @@ class Circuit:
             (bits0, left0), (bits1, left1) = pick(low, middle), pick(middle, high)
             bits = b.mux_word(fits[middle], bits1, bits0) if bits0 else []
             return [*bits, fits[middle]], None if last else b.mux_word(fits[middle], left1, left0)
-        return pick(0, len(multiples))
+        return pick(0, len(fits))
 
     def _multiples(self, x, count):
         """The words 0, x, 2x, ... as Ints."""
@@ -542,12 +679,16 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
-        bits, step, quotient, rest = x.bits, self.style["quotient_bits"], [], [0] * len(y.bits)
-        multiples = [m.bits for m in self._multiples(y, 1 << min(step, len(bits)))]
-        while bits:  # the first digit takes what the others leave
-            take = (len(bits) - 1) % step + 1
-            digit, rest = self._digit([*bits[-take:], *rest], multiples[:1 << take],
-                                      take == len(bits) and not remainder)
+        bits, quotient, rest = x.bits, [], [0] * len(y.bits)
+        plan = _plan(self.style["quotient_bits"], len(bits))
+        direct = self.style["multiples"] == "direct"
+        multiples = [y] * (1 << max(plan)) if direct else self._multiples(y, 1 << max(plan))
+        for take in plan:
+            last = take == len(bits) and not remainder
+            if direct and take > 1:
+                digit, rest = self._direct([*bits[-take:], *rest], y, take, 0, lambda c: 0, last)
+            else:
+                digit, rest = self._digit([*bits[-take:], *rest], [m.bits if k else [0] for k, m in enumerate(multiples[:1 << take])], last)
             bits, quotient, rest = bits[:-take], [*digit, *quotient], (rest or [])[:len(y.bits)]
         # Division by zero has no Python value. Its bits only survive if the function lets them.
         return (self.make(quotient, 0, x.high // max(1, y.low)),
@@ -557,7 +698,7 @@ class Circuit:
         if x.low < 0:
             raise Unsupported("isqrt needs an operand that cannot be negative")
         b, adder, n = self.b, self.style["adder"], (len(x.bits) + 1) // 2
-        if self.style["root_bits"] > 1:
+        if self.style["root_bits"] != 1:
             return self.make(self._isqrt(x, self.style["root_bits"]), math.isqrt(x.low), math.isqrt(x.high))
         width, bits = n + 2, [*x.bits, 0]
         rest, root = [0] * width, []  # root is least significant bit first
@@ -574,13 +715,40 @@ class Circuit:
             root = [fits, *root]
         return self.make(root, math.isqrt(x.low), math.isqrt(x.high))
 
+    def _direct(self, rest, x, take, up, square, last):
+        """_digit for the multiples (c x << up) + square(c). Each is taken from the rest in one
+        carry-save sum with one adder, so x may arrive late."""
+        b = self.b
+        size = max(len(rest), len(x.bits) + up + take)
+        rest = b.extend(rest, size)
+        fits, left = [1], [rest]
+        for c in range(1, 1 << take):
+            columns, constant = [[t] for t in rest] + [[]], -square(c)
+            for k, sign in _signed_digits(c):
+                word = b.extend([0] * (k + up) + x.bits, size + 1)
+                if sign > 0:  # -w = ~w + 1 modulo 2^(size + 1)
+                    word, constant = b.invert(word), constant + 1
+                for column, bit in zip(columns, word):
+                    column.append(bit)
+            # The top bit is the borrow: a multiple never exceeds 2^size.
+            for i in range(size + 1):
+                columns[i] = [t for t in columns[i] if t] + [1] * (constant >> i & 1)
+            total, _ = b.add(*self._greedy(columns, 2), arch=self.style["adder"])
+            fits.append(total[-1] ^ 1)
+            left.append(total[:size])
+        return self._pick(fits, left, last)
+
     def _isqrt(self, x, step):
         """Root bits of x, step bits at a time. With root r so far, digit c fits when
         2^(step + 1) c r + c^2 is at most the rest. The first digit compares with constants."""
         bits, root, rest = [*x.bits, 0][:(len(x.bits) + 1) // 2 * 2], [], []
-        while bits:
-            take = (len(bits) // 2 - 1) % step + 1
+        for take in _plan(step, len(bits) // 2):
             known = self.lift(self.make(root or [0], 0, (1 << len(root)) - 1))
+            if root and take > 1 and self.style["multiples"] == "direct":
+                digit, rest = self._direct([*bits[-2 * take:], *rest], known, take, take + 1, lambda c: c * c, 2 * take == len(bits))
+                bits, root = bits[:-2 * take], [*digit, *root]
+                rest = (rest or [])[:len(root) + 1]
+                continue
             multiples = []
             for c, m in enumerate(self._multiples(known, 1 << take)):
                 shifted = self.shift(m, self.lift(take + 1), False)
@@ -854,7 +1022,7 @@ def _helpers(circuit):
 
 def build(source, case, style):
     """Return the aigtools.Aig of function f in source. A Style notes the choices it used."""
-    if set(style) != set(STYLES) or any(choice not in STYLES[k] for k, choice in style.items()):
+    if set(style) != set(STYLES) or not all(_known(*item) for item in style.items()):
         raise ValueError(f"style needs one of the known choices for each of {', '.join(STYLES)}: {style}")
     if case["inputs"] > MAX_INPUTS:  # every node keeps a table of 2^inputs bits
         raise ValueError(f"{case['inputs']} inputs, the limit is {MAX_INPUTS}")
@@ -883,12 +1051,17 @@ def build(source, case, style):
     return graph
 
 
+def _known(name, choice):
+    known = STYLES[name]
+    return re.fullmatch(known, str(choice)) if known is DIGITS else choice in known
+
+
 def styles(config):
     """Every combination of the listed choices, in a fixed order."""
-    if set(config) != set(STYLES):
-        raise ValueError(f"config needs exactly these lists: {', '.join(STYLES)}")
-    for name, choices in config.items():  # a choice that no graph uses is never built
-        if any(choice not in STYLES[name] for choice in choices):
+    if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+        raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
+        if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
     return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
 
@@ -904,19 +1077,25 @@ def spread(items):
     return [items[i] for i in dict.fromkeys(order)] if items else []
 
 
+def near(records, margin):
+    """The graphs with at most margin more ANDs than the best one that is no deeper."""
+    return [r for r in records if r["ands"] <= (1 + margin) * min(
+        o["ands"] for o in records if o["depth"] <= r["depth"])]
+
+
 def compile_case(case_dir, truth, config, out):
     """Write each distinct graph once. Return the records with the Pareto front first, in an
     order that gives the first few search workers starts far apart."""
     source = (case_dir / "function.py").read_text()
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
-    graphs, built = {}, []
+    graphs, built = {}, {}
     for style in map(Style, styles(config)):
         # Choices that a build never looked up cannot change it.
-        if any(used.items() <= style.items() for used in built):
+        if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
             continue
         graph = build(source, case, style)
-        built.append(style.used)
+        built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
         temporary = out / "new.aig"
         graph.write(temporary)
         data = temporary.read_bytes()
@@ -931,7 +1110,11 @@ def compile_case(case_dir, truth, config, out):
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
         graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style.used])
-    records = sorted(graphs.values(), key=lambda r: (r["ands"], r["depth"], r["sha256"]))
+    records = near(list(graphs.values()), config["margin"])
+    for record in graphs.values():
+        if record not in records:
+            (out / record["file"]).unlink()
+    records = sorted(records, key=lambda r: (r["ands"], r["depth"], r["sha256"]))
     shallowest = math.inf
     for record in records:
         record["pareto"] = record["depth"] < shallowest

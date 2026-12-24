@@ -1,0 +1,1 @@
+Quotient of an 11-bit by a 5-bit field, all ones for a zero divisor.
