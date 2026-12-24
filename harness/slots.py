@@ -282,9 +282,10 @@ def take_place(owner, count, stop):
     """Wait for one of `count` places shared by every batch of an owner. Closing the result frees it.
 
     Returns None once the event `stop` is set."""
-    fds = [_open_lock(f"place-{owner}-{i}.lock") for i in range(count)]
-    taken = None
+    fds, taken = [], None
     try:
+        for i in range(count):
+            fds.append(_open_lock(f"place-{owner}-{i}.lock"))
         while not stop.is_set():
             for fd in fds:
                 try:

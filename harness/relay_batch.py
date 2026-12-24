@@ -174,8 +174,13 @@ def main():
             if not re.fullmatch(r"[a-zA-Z0-9_-]+", label) or label in versions or not path:
                 parser.error("expected distinct LABEL=CHECKOUT versions")
             versions[label] = Path(path).resolve()
-            if not (versions[label] / "harness/relay_guest.py").is_file():
-                parser.error(f"no search code in {path}")
+            try:
+                top = git("rev-parse", "--show-toplevel", root=versions[label])
+            except subprocess.CalledProcessError:
+                top = None
+            # Inside another repository the recorded commit would be the wrong one.
+            if top != str(versions[label]) or not (versions[label] / "harness/relay_guest.py").is_file():
+                parser.error(f"expected the top of a git checkout: {path}")
     else:
         if args.versions:
             parser.error("--versions needs --pool")

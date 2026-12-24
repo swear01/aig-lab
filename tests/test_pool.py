@@ -162,9 +162,13 @@ class PoolTest(unittest.TestCase):
                 str(self.root / "out"), "--versions", f"old={checkout}", f"new={ROOT}"]
         with patch.object(sys, "argv", argv), patch.object(relay_batch, "job", job), \
                 patch.object(relay_batch, "prepare", return_value=[("ex279", {"depth": 9})]), \
-                patch.object(relay_batch, "git", return_value=""), patch.object(pool, "check_host"), \
+                patch.object(relay_batch, "git", side_effect=lambda *args, root=ROOT: str(root)), \
+                patch.object(pool, "check_host"), \
                 patch.object(containers, "image_id", return_value="sha256:x"), patch("builtins.print"):
             relay_batch.main()
+            with patch.object(relay_batch, "git", return_value=str(self.root)), \
+                    patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+                relay_batch.main()  # A folder inside another repository.
         self.assertEqual(sorted(calls), sorted((label, root, self.pool["cpus"], seed, True) for seed in (1, 2)
                                                for label, root in (("old", checkout), ("new", ROOT))))
         for label in ("old", "new"):
