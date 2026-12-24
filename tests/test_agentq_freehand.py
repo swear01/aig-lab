@@ -222,6 +222,18 @@ class RunTests(Folder):
         record.write_text(json.dumps(json.loads(record.read_text()) | dict(front=[])))
         self.assertEqual(front_score.load(self.out), dict(mix12={101: []}))  # Counts as a complete run.
 
+    def test_refusals_are_counted_and_an_invalid_run_is_not_repeated(self):
+        watched = self.follow()
+        for reason in ("refusal", "end_turn"):
+            watched.event(dict(type="stream_event", event=dict(type="message_start", message=dict(id=reason))))
+            watched.event(dict(type="stream_event", event=dict(type="message_delta", delta=dict(stop_reason=reason))))
+        self.assertEqual(watched.refusals, 1)
+        folder = self.out / "case"
+        for number, (outcome, settled) in enumerate((("infrastructure", False), ("invalid", True)), 1):
+            (folder / f"attempt-{number}").mkdir(parents=True)
+            (folder / f"attempt-{number}/run.json").write_text(json.dumps(dict(outcome=outcome)))
+            self.assertEqual(run.settled(folder), settled)
+
     def test_a_wrong_stored_circuit_stops_the_batch(self):
         task, spec = self.fleet.pick(0)
 
