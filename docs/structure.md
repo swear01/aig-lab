@@ -110,3 +110,10 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 - `relay_native.cpp` 透過 ctypes 在 GIL 外解碼、模擬、篩選因子、配對、估算可刪節點與重新編碼。AND 真值以 64 位元字分段，未滿一字時重複輸入樣式。只重算翻轉後受影響的扇出。每個工作執行緒獨立持有記憶體和亂數狀態；n 個輸入時，真值表及暫存每節點合計最多約 16 × ⌈2ⁿ / 64⌉ bytes，20 輸入的大圖可能先耗盡記憶體，請勿把驗收器的格式上限當作可用容量。前緣仍由 Python 共享。候選順序與 Python 不同；相同種子不保證走相同路徑。
 - `abc_workers` 決定 ABC 的核心數，其餘做重合成。指定 `abc_session_flows` 時，每個 ABC worker 在有限次數內重用一個 ABC 行程。若直接沿用剛產出的網路，省去下一次讀入；切換起點則重讀。逾時、出錯或到達次數上限會重新啟動。沒有這兩項加速設定的舊設定檔維持原有執行方式。
 - 主機仍以 `bench/verify.py` 核對所有輸出。可在同一映像內指定 `AIG_RELAY_LIBRARY` 為編出的共享庫路徑，再跑 `python3 -B -m unittest discover -s tests -p 'test_relay*.py'`，對照隨機小圖的可觀察性、深度及配對判斷。每 CPU 秒吞吐量以 `run.json` 各 worker 的 `targets`、`short + long` 分別加總再除以 `cpu`；`windows` 是額外雙根視窗，不計入單根 target。
+
+### 停滯前緣：雙根共享子運算（選配）
+
+- `configs/baseline/relay/stalled-control.json` 和 `stalled-shared.json` 用同一份已完成的 `--source` 從最後前緣續跑；`transfer-control.json` 和 `transfer-shared.json` 不傳 `--source`，從自訂函數起跑。兩組各自用 `front_score` 建立兩版本聯集並配對。這些設定取自 `screen-native.json` 的前五個種子。既有篩選設定不開啟此操作。
+- `shared_window` 只用於原生 joint 搜尋。選兩個無祖先關係的根，嘗試讓兩個新輸出共用一個訊號 P。每個輸出可以直接取 P，也可以再和另一個訊號取 AND，允許各處反相。分別令 P 為 0 和 1，利用單根及雙根翻轉的完整觀察性，找出哪些輸入強制 P 為 1 或 0；兩者衝突就跳過。以一或兩個 AND 合成 P，合計提出 2–4 個新 AND。合併相同的乘積後才評估最終大小。這是抽樣式搜尋，不是完整視窗枚舉。
+- `alternatives` 是精修 worker 的有界候選庫，依結構指紋去重。連續 `stagnation` 步沒有加入前緣後，才試共享視窗並以 `resume_probability` 抽回先前的替代結構。每次抽回沿用原起點的面積與深度限制，不能反覆累計 `growth` 或 `depth_slack`。不支配既有圖的替代狀態不會直接取代前緣。最終仍由主機驗證，超過題目深度不計分。
+- `wide_tests` 是嘗試的根對數，`wide_2/3/4` 是原生核心回傳時、結構合併前的新增 AND 數分類，`wide_shrink_front` 才是其中縮小並直接進入前緣的次數。原生 ABI 有變動，測試時要用本版批次建出的共享庫。
