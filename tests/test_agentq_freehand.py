@@ -213,12 +213,14 @@ class RunTests(Folder):
         for name, stops in (("PATH", False), ("ANTHROPIC_MODEL", False), ("ANTHROPIC_API_KEY", True), ("ANTHROPIC_BASE_URL", True),
                             ("CLAUDE_CODE_USE_BEDROCK", True), ("https_proxy", True)):
             watched, self.fleet.reason = self.follow(), None
-            watched.proc = subprocess.Popen(["/usr/bin/sleep", "30"], env={name: "secret", "HOME": "/"})
+            watched.proc = subprocess.Popen(["/bin/sh", "-c", "echo; read x"], env={name: "secret", "HOME": "/"},
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            watched.proc.stdout.readline()  # Before this it may still show the environment of its parent.
             try:
                 watched.direct()
             finally:
                 watched.proc.kill()
-                watched.proc.wait()
+                watched.proc.communicate()
             with self.subTest(name):
                 self.assertEqual(bool(self.fleet.reason), stops)
                 self.assertNotIn("secret", str(self.fleet.reason))
