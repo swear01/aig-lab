@@ -162,16 +162,18 @@ class Broker:
                           cpu_seconds=row["cpu"], memory_mib=row["usage"], peak_mib=row["peak"],
                           oom_kills=row["oom"], waits=[dict(wait) for wait in waits])
 
-    def status(self):
+    def status(self, window=0):
+        """The present state, with the queue times of waits that were open during the last `window` seconds."""
         with self.store.lock:
             leases = self._leases()
             jobs = dict(self.store.all("SELECT state, count(*) FROM jobs GROUP BY state"))
+            now = self.clock()
+            waits = self.store.all("SELECT lane, start, end FROM waits WHERE end IS NULL OR end >= ?", now - window)
         count = {}
         for lease in leases:
             count[lease.state] = count.get(lease.state, 0) + 1
-        slots = max(self.cfg["lanes"]["heavy_slots"], count.get("heavy", 0))
         return dict(instance=self.instance, tasks=len(leases), leases=count, jobs=jobs, host=self.memory,
-                    cpu=self.cpu(self.cfg["container"]["cpuset"]), heavy_slots=slots,
+                    cpu=self.cpu(self.cfg["container"]["cpuset"]), queue=policy.queue(waits, now),
                     free_mib=policy.room(leases, self.capacity), admitting=not self._pressed())
 
     # Scheduling
@@ -401,10 +403,10 @@ class Broker:
                                    lanes["starve_seconds"])
             for task, lane in granted:
                 if task not in self.busy:  # Otherwise its slot is kept for the next round.
+                    if lane == "heavy":
+                        self.spare = False  # Measure its effect on the CPUs before another extra slot opens.
                     row = rows[task]
                     self._move(row, lane, outcome="granted", base=row["usage"], mark=row["cpu"])
-            if any(lane == "heavy" for _, lane in granted):
-                self.spare = False  # Its effect on the CPUs must be measured before another extra slot opens.
             if granted:
                 self.stuck = None  # Work moves again, even if it ends before the next look.
                 return

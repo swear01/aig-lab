@@ -11,8 +11,11 @@
     "max": 20,
     "every_seconds": 30,
     "grow": 0.5,
+    "grow_settled": 0.1,
+    "queue_low_seconds": 10,
+    "queue_high_seconds": 45,
     "cpu_busy": 0.95,
-    "throttle_seconds": 300
+    "throttle_seconds": 120
   },
   "stagger_seconds": 1,
   "task_seconds": 1200,

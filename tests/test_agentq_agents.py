@@ -14,7 +14,7 @@ from agentq.client import Client, Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = agents.load(ROOT / "configs/agentq/haiku.json")
-STATUS = dict(tasks=2, leases={}, heavy_slots=2, admitting=True, free_mib=100, cpu=dict(busy=100, total=1000))
+STATUS = dict(tasks=2, leases={}, queue=dict(p95=0, oldest=0), admitting=True, free_mib=100, cpu=dict(busy=100, total=1000))
 
 
 class Broker:
@@ -85,37 +85,73 @@ class FleetTests(unittest.TestCase):
         self.run_.event(dict(type="result", is_error=True, result="API Error: overloaded after 4291 tokens"))
         self.assertFalse(self.fleet.stop.is_set())
 
-    def test_throttling_halves_once_per_burst_and_blocks_growth(self):
-        now = 100.0
+    def test_throttling_pauses_opening_and_halves_once_per_burst(self):
+        now, limit = 1000.0, dict(type="system", subtype="api_retry", error="rate_limit")
         with unittest.mock.patch("time.monotonic", lambda: now):
-            for now, target in ((100.0, 2), (101.0, 2), (120.0, 2), (131.0, 1), (170.0, 1)):
-                self.run_.event(dict(type="system", subtype="api_retry", error="rate_limit"))
-                self.assertEqual(self.fleet.target, target)
-            for now, target in ((469.0, 1), (471.0, 2)):
+            self.assertFalse(self.fleet.limited())
+            for now, target in ((1000.0, 2), (1001.0, 2), (1119.0, 2), (1121.0, 1)):
+                self.run_.event(limit)
+                self.assertEqual((self.fleet.target, self.fleet.limited()), (target, True))
+            for now, target in ((1240.0, 1), (1242.0, 2)):
                 self.fleet.adapt([STATUS | dict(tasks=1)] * 2)
                 self.assertEqual(self.fleet.target, target)
+            self.assertFalse(self.fleet.limited())
+            self.fleet.fixed = self.fleet.target = 7
+            self.run_.event(limit)
+            self.fleet.adapt([STATUS | dict(tasks=7, queue=dict(p95=99, oldest=99))] * 2)
+            self.assertEqual((self.fleet.target, self.fleet.limited()), (7, True))
         self.assertFalse(self.fleet.stop.is_set())
         self.run_.event(dict(type="result", is_error=True, result="API Error: 429 rate_limit_error"))
         self.assertTrue(self.fleet.stop.is_set())
 
-    def test_target_follows_the_load(self):
-        scale = dict(CFG["scale"], start=8, max=40, grow=0.5, cpu_busy=0.95)
-        calm = dict(agents=20, waiting=0, cpu=0.5, room=True, throttled=False)
-        for change, target in ((dict(), 30), (dict(waiting=1.5), 20), (dict(waiting=3), 13), (dict(cpu=0.97), 20),
-                               (dict(room=False), 20), (dict(agents=15), 20), (dict(agents=30, waiting=3), 20), (dict(throttled=True, waiting=3), 20)):
+    def test_target_follows_the_queue_time(self):
+        scale = dict(CFG["scale"], start=8, max=40, grow=0.5, grow_settled=0.1, queue_low_seconds=10,
+                     queue_high_seconds=45, cpu_busy=0.95)
+        calm = dict(agents=20, queue=0, oldest=0, cpu=0.5, room=True, throttled=False, settled=False)
+        for change, target in ((dict(), 30), (dict(settled=True), 22), (dict(queue=20), 20), (dict(oldest=20), 30),
+                               (dict(queue=50), 13), (dict(oldest=50), 13), (dict(cpu=0.97), 20), (dict(room=False), 20),
+                               (dict(agents=15), 20), (dict(agents=30, queue=50), 20), (dict(throttled=True, queue=50), 20)):
             with self.subTest(change):
                 self.assertEqual(agents.resize(20, scale, calm | change), target)
-        self.assertEqual(agents.resize(30, scale, calm | dict(agents=30)), 40)
-        self.assertEqual(agents.resize(9, scale, calm | dict(agents=9, waiting=3)), 8)
-        self.assertEqual(agents.resize(2, scale, calm | dict(agents=2, waiting=3)), 2)
+        for agent, change, target in ((30, dict(), 40), (9, dict(queue=50), 8), (2, dict(queue=50), 2), (4, dict(settled=True), 5)):
+            self.assertEqual(agents.resize(agent, scale, calm | dict(agents=agent) | change), target)
 
     def test_load_is_measured_over_the_period(self):
-        later = STATUS | dict(tasks=4, leases=dict(wait_heavy=6), cpu=dict(busy=130, total=1100))
+        waited = STATUS | dict(tasks=4, queue=dict(p95=3, oldest=60), cpu=dict(busy=115, total=1050))
+        later = STATUS | dict(tasks=4, queue=dict(p95=20, oldest=0), cpu=dict(busy=130, total=1100))
         self.fleet.adapt([STATUS])
         self.assertEqual(self.fleet.target, 4)
-        self.fleet.adapt([STATUS, later])
+        self.fleet.adapt([STATUS, waited, later])
         row = json.loads((self.fleet.out / "scale.jsonl").read_text())
-        self.assertEqual((row["agents"], row["waiting"], row["cpu"], row["before"], row["after"]), (4, 1.5, 0.3, 4, 4))
+        self.assertEqual({name: row[name] for name in ("agents", "queue", "oldest", "cpu", "before", "after")},
+                         dict(agents=4, queue=20, oldest=60, cpu=0.3, before=4, after=4))
+        self.fleet.adapt([STATUS | dict(tasks=4), waited])
+        self.assertEqual((self.fleet.target, self.fleet.settled), (4, False))  # Never below the start.
+
+    def test_nothing_opens_while_work_queues_too_long(self):
+        self.fleet.cfg, self.fleet.crowded, opened = CFG | dict(stagger_seconds=0), True, threading.Event()
+        self.fleet.worker = lambda _: opened.set()
+        thread = threading.Thread(target=self.fleet.open)
+        thread.start()
+        self.assertFalse(opened.wait(0.3))
+        self.fleet.crowded = False
+        self.assertTrue(opened.wait(5))
+        thread.join()
+
+    def test_expired_cache_is_counted_once(self):
+        def ask(number, read, written, short=0):
+            usage = dict(cache_read_input_tokens=read, cache_creation_input_tokens=written,
+                         cache_creation=dict(ephemeral_5m_input_tokens=short))
+            for _ in range(2):  # Several events may carry the same request.
+                self.run_.event(dict(type="assistant", message=dict(id=number, usage=usage)))
+        ask(1, 0, 1000)
+        ask(2, 1000, 200)
+        self.assertEqual(self.run_.cache, dict(rewrites=0, rewritten_tokens=0, written_5m_tokens=0))
+        ask(3, 0, 1300, 1300)
+        self.assertEqual(self.run_.cache, dict(rewrites=1, rewritten_tokens=1200, written_5m_tokens=1300))
+        self.run_.event(dict(type="system", subtype="compact_boundary"))
+        ask(4, 100, 300)
+        self.assertEqual(self.run_.cache["rewrites"], 1)
 
     def test_never_more_agents_than_the_target(self):
         self.fleet.cfg = CFG | dict(stagger_seconds=0)
@@ -215,6 +251,9 @@ class FleetTests(unittest.TestCase):
     def test_environment_and_command(self):
         with unittest.mock.patch.dict("os.environ", ANTHROPIC_API_KEY="x", CLAUDE_CODE_AUTO_COMPACT_WINDOW="9"):
             env = agents.environment(CFG)
+            local = agents.environment(CFG, Path("/local"))
+        self.assertNotIn("CLAUDE_CONFIG_DIR", env)
+        self.assertEqual((local["CLAUDE_CONFIG_DIR"], local["XDG_CACHE_HOME"]), ("/local", "/local/cache"))
         self.assertNotIn("ANTHROPIC_API_KEY", env)
         self.assertEqual(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "100000")
         line = agents.command(CFG, "/s", "t")

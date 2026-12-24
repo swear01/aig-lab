@@ -160,12 +160,16 @@ LLM 走訂閱。名目 API 價只作紀錄，不觸發任何動作。
 
 已在小模型壓測的 runner（`agentq/agents.py`）實作。數值取自設定檔的 `scale`，`--agents` 改為固定數量。
 
-- 從 `start` 個 agent 起步，每 `every_seconds` 檢查一次，依 `grow` 的比例增加，不超過 `max`。
-- 加人需同時符合：現有名額已用滿、CPU 使用率低於 `cpu_busy`、每個重名額平均不超過 1 個工作在排隊、RAM 帳本有空間、`throttle_seconds` 內沒有模型限流。
-- 每個重名額平均超過 2 個工作在排隊時，依同樣比例減少，不低於 `start`。前一次減少生效後才再判斷。
-- 遇到限流時目標併發減半，同一波只減一次。訂閱額度用盡，或重試後仍因限流失敗時，不再開題。
+目標是讓工作很快拿到資源，不是讓完成速度最大。因此依**排隊時間**控制，不看排了幾件：同樣排一件，前面可能是 10 秒或 10 分鐘的工作。排隊時間只算等車道、CPU 或 RAM，不含工作自己的執行時間。Broker 的 `GET /status?window=秒` 回報這段時間內的 p95（輕重車道分開算，取較長者）和目前等最久的一件。
+
+- 從 `start` 個 agent 起步，每 `every_seconds` 檢查一次，不超過 `max`。第一次遇到上限前依 `grow` 的比例增加，之後改用較慢的 `grow_settled`。
+- 加人需同時符合：現有名額已用滿、排隊 p95 不超過 `queue_low_seconds`、CPU 使用率低於 `cpu_busy`、RAM 帳本有空間、近期沒有限流。
+- 有工作等超過 `queue_high_seconds` 時立即停止開題，直到它拿到資源；同時依 `grow` 的比例減少目標，不低於 `start`。前一次減少生效後才再判斷。
+- 遇到限流時停止開題 `throttle_seconds`，目標減半，同一波只減一次。訂閱額度用盡，或重試後仍因限流失敗時，不再開題。
 - 減少只影響開題，不終止現有 agent。每次判斷的依據寫入 `scale.jsonl`。
-- 助手計入 LLM 併發，並共用母題錢包。
+- 摘要列出兩個車道的排隊 p50、p95 和最長值，以及快取重寫的次數和 tokens。
+
+快取期限從上次模型請求開始計，所以執行和排隊都會消耗。每次工具等待不超過 `hold_seconds`，到時模型會被叫回並更新快取，因此只要它小於期限，再長的工作也不會讓快取過期。Claude 訂閱實測寫入的都是 1 小時快取。
 
 ## 10. 復原與清理
 
@@ -193,7 +197,7 @@ HTTP over Unix socket，檔案權限 0600。能連上 socket 就能控制 Broker
 | `POST /jobs/{id}/cancel` | 取消 |
 | `POST /tasks/{id}/usage` `{active}` | 回報模型請求開始或結束。tokens 屬 M2 |
 | `POST /tasks/{id}/finish` | 結算並移除容器 |
-| `GET /status` | 車道、重名額數、RAM、CPU 累積時間與是否放行 |
+| `GET /status?window=秒` | 車道、排隊時間、RAM、CPU 累積時間與是否放行 |
 
 `progress` 屬 M2。
 
@@ -258,6 +262,8 @@ python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-s
 python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/sock" \
   --out "$STATE/run1" --prefix run1 --total 40
 ```
+
+每個 client 都會鎖定並改寫設定目錄裡的檔案。家目錄在網路儲存上時，同時執行多個 client 會互相卡住，也會影響其他使用者。此時以 `--client-home` 指定本機目錄，並先在該目錄另行登入一次：`CLAUDE_CONFIG_DIR=目錄 claude auth login`。
 
 2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、72 題：途中強制終止 Broker 四次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。
 

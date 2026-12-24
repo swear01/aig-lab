@@ -222,7 +222,8 @@ class BrokerTests(unittest.TestCase):
         self.step()
         self.assertEqual(heavy(), 1)
         self.step(times=25)
-        self.assertEqual((heavy(), self.broker.status()["heavy_slots"]), (2, 2))
+        self.assertEqual(heavy(), 2)
+        self.assertGreater(self.broker.status()["queue"]["oldest"], 0)
         share[0] = 1.0  # Extra slots close as their turns end; the guaranteed one stays in use.
         self.until(lambda: heavy() == 1)
         self.step(times=30)
@@ -705,6 +706,12 @@ class PolicyTests(unittest.TestCase):
 
     def test_light_lane_is_never_blocked_by_heavy_ram(self):
         self.assertEqual(self.admit(Lease("h", "heavy", 900, 100, 900), Lease("l", "wait_light")), [("l", "light")])
+
+    def test_queue_time_keeps_lanes_apart(self):
+        light = [("light", 100, 100)] * 50
+        self.assertEqual(policy.queue([], 200), dict(p95=0, oldest=0))
+        self.assertEqual(policy.queue(light + [("heavy", 100, 130), ("heavy", 190, None)], 200), dict(p95=30, oldest=10))
+        self.assertEqual(policy.percentile(range(1, 101), 0.95), 95)
 
     def test_extra_heavy_slots_follow_idle_cpus(self):
         for running, spare, slots in ((0, True, 2), (2, True, 3), (4, True, 4), (4, False, 2)):
