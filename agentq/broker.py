@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import config, policy
-from .docker import BackendError, Gone, host
+from .docker import BackendError, Gone, cpu_time, host
 
 OPEN = ("creating", "open")
 LIVE = ("queued", "starting", "running")
@@ -27,8 +27,8 @@ class Refused(Exception):
 
 
 class Broker:
-    def __init__(self, cfg, store, backend, root, clock=time.time, probe=host):
-        self.cfg, self.store, self.root, self.clock, self.probe = cfg, store, root, clock, probe
+    def __init__(self, cfg, store, backend, root, clock=time.time, probe=host, cpu=cpu_time):
+        self.cfg, self.store, self.root, self.clock, self.probe, self.cpu = cfg, store, root, clock, probe, cpu
         self.changed, self.wake = threading.Condition(), threading.Event()  # For waiting callers and for the scheduler.
         self.run = lambda work, *args: work(*args)  # serve() replaces this with a thread pool.
         self.busy = set()  # Tasks with a worker. The scheduler leaves their leases alone.
@@ -38,6 +38,7 @@ class Broker:
         self.leftover = set()  # Closed tasks whose container could not be removed yet.
         self.capacity = config.heavy_room(cfg)
         self.memory = dict(available=0.0, psi=None, disk=0.0)  # Closed until the first probe.
+        self.cpu_seen, self.spare = None, False  # The last CPU reading, and whether CPUs were idle since the one before.
         self.instance = store.meta("instance", uuid.uuid4().hex[:8])
         self.backend = backend(cfg, self.instance)
 
@@ -161,14 +162,18 @@ class Broker:
                           cpu_seconds=row["cpu"], memory_mib=row["usage"], peak_mib=row["peak"],
                           oom_kills=row["oom"], waits=[dict(wait) for wait in waits])
 
-    def status(self):
+    def status(self, window=0):
+        """The present state, with the queue times of waits that were open during the last `window` seconds."""
         with self.store.lock:
             leases = self._leases()
             jobs = dict(self.store.all("SELECT state, count(*) FROM jobs GROUP BY state"))
+            now = self.clock()
+            waits = self.store.all("SELECT lane, start, end FROM waits WHERE end IS NULL OR end >= ?", now - window)
         count = {}
         for lease in leases:
             count[lease.state] = count.get(lease.state, 0) + 1
         return dict(instance=self.instance, tasks=len(leases), leases=count, jobs=jobs, host=self.memory,
+                    cpu=self.cpu(self.cfg["container"]["cpuset"]), queue=policy.queue(waits, now),
                     free_mib=policy.room(leases, self.capacity), admitting=not self._pressed())
 
     # Scheduling
@@ -194,6 +199,7 @@ class Broker:
 
     def tick(self):
         self.memory = self.probe(self.root)
+        self._measure()
         self._relieve()
         self._schedule()
         for task in list(self.leftover):
@@ -201,6 +207,17 @@ class Broker:
         for row in self._rows("creating", "open", "closing"):
             if row["state"] != "open" or row["lease"] != "idle" or self._jobs(row["id"], "queued"):
                 self._send(row["id"], self._guard, self._step)  # An idle task without jobs cannot change.
+
+    def _measure(self):
+        """Look once a second whether the container CPUs have time to spare."""
+        now, last = self.clock(), self.cpu_seen
+        if last and 0 <= now - last[0] < 1:
+            return
+        seen = self.cpu(self.cfg["container"]["cpuset"])
+        self.cpu_seen = now, seen
+        if last and seen["total"] > last[1]["total"]:
+            busy = (seen["busy"] - last[1]["busy"]) / (seen["total"] - last[1]["total"])
+            self.spare = busy < self.cfg["lanes"]["heavy_cpu_busy"]
 
     def _send(self, task, work, *args):
         """Give a task to a worker unless it has one."""
@@ -380,16 +397,20 @@ class Broker:
             if self._pressed() or any(self._unpaused(row) for row in rows.values()):
                 return  # Work that has lost its lease may still grow until it is paused.
             leases = self._leases()
-            granted = policy.admit(leases, now, self.capacity, lanes["light_slots"], lanes["heavy_slots"],
+            running = sum(lease.state == "heavy" for lease in leases)
+            slots = policy.heavy_slots(running, lanes["heavy_slots"], lanes["heavy_slots_max"], self.spare)
+            granted = policy.admit(leases, now, self.capacity, lanes["light_slots"], slots,
                                    lanes["starve_seconds"])
             for task, lane in granted:
                 if task not in self.busy:  # Otherwise its slot is kept for the next round.
+                    if lane == "heavy":
+                        self.spare = False  # Measure its effect on the CPUs before another extra slot opens.
                     row = rows[task]
                     self._move(row, lane, outcome="granted", base=row["usage"], mark=row["cpu"])
             if granted:
                 self.stuck = None  # Work moves again, even if it ends before the next look.
                 return
-            victim = policy.preempt(leases, now, self.capacity, lanes["heavy_slots"], lanes["heavy_turn_seconds"])
+            victim = policy.preempt(leases, now, self.capacity, slots, lanes["heavy_turn_seconds"])
             if victim and victim not in self.busy and rows[victim]["state"] == "open":
                 self._move(rows[victim], "wait_heavy")
 

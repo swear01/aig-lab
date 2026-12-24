@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -17,7 +18,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import containers, relay_shallow, slots
+from harness import containers, pool as pools, relay_shallow, slots
 
 
 def import_front(source, starts, truth, case):
@@ -63,22 +64,23 @@ def prepare(cfg, out, source):
         yield name, spec
 
 
-def build_native(out, image, resources, cpuset, flags, container, source="relay_native.cpp",
-                 headers=("relay_aiger.h",), binary="relay_native.so"):
-    """Build only inside the pinned solver image; retain the exact input and ELF."""
+def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False,
+                 source="relay_native.cpp", headers=("relay_aiger.h",), binary="relay_native.so"):
+    """Build on this host inside the pinned solver image; retain the exact input and ELF."""
     for name in (source, *headers):
-        (out / name).write_bytes((ROOT / "harness" / name).read_bytes())
+        (out / name).write_bytes((root / "harness" / name).read_bytes())
     command = ["g++", *flags, f"/build/{source}", "-o", f"/build/{binary}"]
-    with slots.reserve(resources, cpuset):
+    with nullcontext() if shared else slots.reserve(resources, cpuset):
         subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
                         "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
                         "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
-    digest = {name: hashlib.sha256((out / name).read_bytes()).hexdigest() for name in (source, *headers, binary)}
-    return dict(command=command, **{f"{key}_sha256": digest[name] for key, name in
-                                    (("source", source), ("binary", binary), *(("header", h) for h in headers))})
+    parts = [("source", source), ("binary", binary), *(("header", name) for name in headers)]
+    return dict(command=command, **{f"{part}_sha256": hashlib.sha256((out / name).read_bytes()).hexdigest()
+                                    for part, name in parts})
 
 
-def job(cfg, out, image, resources, cpuset, item, container, version, gate):
+def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, root=ROOT, shared=False):
+    """With shared=True the batch already holds the locks of every CPU in cpuset."""
     name, case, seed, mode = item
     folder = out / name
     target = folder / f"{mode}-{seed}"
@@ -91,7 +93,7 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate):
     if "shallow" in cfg:
         cmd.extend(["-v", f"{out}/relay_shallow:{relay_shallow.ENGINE}:ro"])
     for directory in ("harness", "bench"):
-        cmd.extend(["-v", f"{ROOT}/{directory}:/repo/{directory}:ro"])
+        cmd.extend(["-v", f"{root}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",
                 "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
                 "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m",
@@ -99,11 +101,12 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate):
                 "/config.json", mode, str(seed), str(case["depth"])])
     gate.wait()
     start = time.monotonic()
-    with slots.reserve(resources, cpuset):
+    with nullcontext() if shared else slots.reserve(resources, cpuset):
         data = subprocess.check_output(cmd)
     report = json.loads(data)
-    report.update(seed=seed, mode=mode, cpuset=cpuset, elapsed=time.monotonic()-start, gpu=0)
-    containers.validate(report["cgroup"], version, resources, cpuset)
+    report.update(seed=seed, mode=mode, cpuset=cpuset, elapsed=time.monotonic()-start, gpu=0,
+                  mean_cores=report["cpu"] / report["wall"])
+    containers.validate(report["cgroup"], version, resources, cpuset, shared=shared)
     if report["cgroup"]["memory.events"]["oom"]:
         raise RuntimeError(f"container memory exhaustion: {target}")
     truth = (folder / "truth").read_bytes()
@@ -117,7 +120,8 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate):
         raise RuntimeError(f"wall cutoff before CPU budget: {target}")
     dump(target / "run.json", report)
     print(name, seed, mode, min((r["ands"] for r in report["front"] if r["depth"] <= case["depth"]), default=None),
-          flush=True)
+          f'cpu {report["cpu"]:.1f} s, wall {report["wall"]:.1f} s, {report["mean_cores"]:.2f} cores', flush=True)
+    return report
 
 
 def main():
@@ -125,7 +129,11 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source", type=Path, help="completed function baseline batch")
     parser.add_argument("--image", required=True)
-    parser.add_argument("--cpusets", nargs="+", required=True)
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument("--cpusets", nargs="+", help="one dedicated CPU slot per concurrent search")
+    where.add_argument("--pool", type=Path, help="JSON file of a shared CPU pool, see harness/pool.py")
+    parser.add_argument("--versions", nargs="+", metavar="LABEL=CHECKOUT",
+                        help="with --pool: interleave the guest code of several checkouts, one batch per label in OUT")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--container", type=containers.command, default=["docker"],
                         help="container client command, for example 'podman --root DIR'")
@@ -185,37 +193,90 @@ def main():
             parser.error(f"invalid shallow settings: {error}")
     if not 0 <= args.start_gap < float("inf"):
         parser.error("expected a finite nonnegative start gap")
-    slots.validate_slots(resources, args.cpusets)
-    if args.whole_cores:
-        slots.check_whole_cores(resources, args.cpusets)
+    pool = None
+    versions = {}
+    if args.pool:
+        if args.whole_cores:
+            parser.error("a pool always needs whole cores")
+        if "cpu_seconds" not in cfg:
+            parser.error("a pool needs a CPU budget; wall time depends on the other searches")
+        pool = pools.load(args.pool, resources)
+        for item in args.versions or []:
+            label, _, path = item.partition("=")
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", label) or label in versions or not path:
+                parser.error("expected distinct LABEL=CHECKOUT versions")
+            versions[label] = Path(path).resolve()
+            try:
+                top = git("rev-parse", "--show-toplevel", root=versions[label])
+            except subprocess.CalledProcessError:
+                top = None
+            # Inside another repository the recorded commit would be the wrong one.
+            if top != str(versions[label]) or not (versions[label] / "harness/relay_guest.py").is_file():
+                parser.error(f"expected the top of a git checkout: {path}")
+    else:
+        if args.versions:
+            parser.error("--versions needs --pool")
+        slots.validate_slots(resources, args.cpusets)
+        for cpuset in args.cpusets if args.whole_cores else []:
+            slots.check_whole_cores(cpuset)
     image = containers.image_id(args.container, args.image)
-    out.mkdir(mode=0o700, parents=True)
-    dump(out / "config.json", cfg)
+    batches = {out / label: root for label, root in versions.items()} or {out: ROOT}
     gate = containers.StartGate(args.start_gap)
-    build = None
+
+    engines = {}
     if "native_flags" in cfg:
-        gate.wait()
-        build = build_native(out, image, resources, args.cpusets[0], cfg["native_flags"], args.container)
-    engine = None
+        engines["native"] = cfg["native_flags"], {}
     if "shallow" in cfg:
-        gate.wait()
-        engine = build_native(out, image, resources, args.cpusets[0], cfg["shallow"]["flags"], args.container,
-                              source="relay_shallow.cpp", headers=(), binary="relay_shallow")
-    dump(out / "batch.json", dict(config=cfg, native=build, shallow=engine, image=image, resources=resources, cpusets=args.cpusets,
-                                  container=args.container, cgroup=args.cgroup,
-                                  whole_cores=args.whole_cores, start_gap=args.start_gap,
-                                  commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")),
-                                  host=platform.node(), source=str(args.source) if args.source else None))
-    cases = list(prepare(cfg, out, args.source))
-    jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
+        engines["shallow"] = cfg["shallow"]["flags"], dict(source="relay_shallow.cpp", headers=(),
+                                                           binary="relay_shallow")
 
+    def build(entry):
+        folder, root = entry
+        done = {}
+        for name, (flags, options) in engines.items():
+            gate.wait()
+            done[name] = build_native(folder, image, resources, pool["cpus"] if pool else args.cpusets[0],
+                                      flags, args.container, root=root, shared=bool(pool), **options)
+        return done
 
-    def worker(i):
-        for item in jobs[i::len(args.cpusets)]:
-            job(cfg, out, image, resources, args.cpusets[i], item, args.container, args.cgroup, gate)
+    with pools.share(pool) if pool else nullcontext():
+        out.mkdir(mode=0o700, parents=True)
+        for folder in batches:
+            folder.mkdir(exist_ok=True)
+        builds = [{}] * len(batches)
+        if engines:
+            builds = pools.run(pool, build, batches.items()) if pool else [build((out, ROOT))]
+        for (folder, root), built in zip(batches.items(), builds):
+            dump(folder / "config.json", cfg)
+            dump(folder / "batch.json", dict(
+                config=cfg, native=built.get("native"), shallow=built.get("shallow"),
+                image=image, resources=resources, cpusets=args.cpusets, pool=pool,
+                container=args.container, cgroup=args.cgroup, whole_cores=args.whole_cores, start_gap=args.start_gap,
+                commit=git("rev-parse", "HEAD", root=root), dirty=bool(git("status", "--porcelain", root=root)),
+                runner_commit=git("rev-parse", "HEAD"), host=platform.node(),
+                source=str(args.source) if args.source else None))
+            cases = list(prepare(cfg, folder, args.source))
+        jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
 
-    with ThreadPoolExecutor(len(args.cpusets)) as pool:
-        list(pool.map(worker, range(len(args.cpusets))))
+        def pooled(entry):
+            (folder, root), item = entry
+            return job(cfg, folder, image, resources, pool["cpus"], item, args.container, args.cgroup, gate,
+                       root=root, shared=True)
+
+        def pinned(i):
+            return [job(cfg, out, image, resources, args.cpusets[i], item, args.container, args.cgroup, gate)
+                    for item in jobs[i::len(args.cpusets)]]
+
+        start = time.monotonic()
+        if pool:
+            reports = pools.run(pool, pooled, pools.interleave(jobs, list(batches.items())))
+        else:
+            with ThreadPoolExecutor(len(args.cpusets)) as executor:
+                reports = sum(executor.map(pinned, range(len(args.cpusets))), [])
+        cpus = len(slots.cores(pool["cpus"])) if pool else sum(len(slots.cores(c)) for c in args.cpusets)
+        summary = pools.throughput(reports, time.monotonic() - start, cpus)
+        dump(out / "throughput.json", summary)
+        print(json.dumps(summary))
 
 
 if __name__ == "__main__":

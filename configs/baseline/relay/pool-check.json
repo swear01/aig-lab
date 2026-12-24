@@ -1,0 +1,59 @@
+{
+  "purpose": "Model-free comparison of dedicated slots and a shared pool, native search; docs/environment.md common limits.",
+  "cases": [
+    "ex279",
+    "ex269",
+    "ex284",
+    "ex294"
+  ],
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16
+  ],
+  "profiles": [
+    "joint"
+  ],
+  "cpu": "configs/resources/relay-4g.json",
+  "short": "configs/baseline/fast.json",
+  "long": "configs/baseline/cpu.json",
+  "long_probability": 0.005,
+  "flow_seconds": 10,
+  "wall_seconds": 600,
+  "jobs": 4,
+  "abc_workers": 3,
+  "template_probability": 0.15,
+  "restart": 0.25,
+  "targets": 48,
+  "divisors": 1024,
+  "outer_literals": 4,
+  "growth": 2,
+  "walk_steps": 4,
+  "headline_probability": 0.5,
+  "seed_bits": 30,
+  "cpu_seconds": 60,
+  "joint_windows": 16,
+  "joint_literals": 6,
+  "joint_probability": 0.5,
+  "native_flags": [
+    "-std=c++17",
+    "-O3",
+    "-march=native",
+    "-fPIC",
+    "-shared"
+  ],
+  "abc_session_flows": 128
+}

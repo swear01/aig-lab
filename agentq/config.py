@@ -6,7 +6,8 @@ import re
 FIELDS = {
     "container": {"slice": (str, type(None)), "user": str, "pids": int, "cpuset": str, "shm_mib": int, "results_mib": int, "tmpfs_mib": dict},
     "lanes": {"light_slots": int, "light_cpus": float, "light_mem_mib": int, "light_cpu_seconds": float,
-              "light_mem_fraction": float, "light_weight": int, "heavy_slots": int, "heavy_cpus": float,
+              "light_mem_fraction": float, "light_weight": int, "heavy_slots": int, "heavy_slots_max": int,
+              "heavy_cpu_busy": float, "heavy_cpus": float,
               "heavy_cpus_max": float, "heavy_mem_mib": int, "heavy_weight": int, "heavy_turn_seconds": float,
               "starve_seconds": float},
     "memory": {"budget_mib": int, "task_reserve_mib": int, "stop_available_mib": int, "kill_available_mib": int,
@@ -43,7 +44,8 @@ def check(cfg):
     if any(not re.fullmatch(r"/[a-z]+", path) or path == "/agentq" or type(size) is not int or size < 1
            for path, size in box["tmpfs_mib"].items()):
         raise ValueError("container.tmpfs_mib must map top-level directories other than /agentq to sizes")
-    if lanes["light_mem_fraction"] > 1 or lanes["heavy_cpus"] > lanes["heavy_cpus_max"]:
+    if lanes["light_mem_fraction"] > 1 or lanes["heavy_cpus"] > lanes["heavy_cpus_max"] \
+            or lanes["heavy_slots"] > lanes["heavy_slots_max"] or lanes["heavy_cpu_busy"] > 1:
         raise ValueError("lanes: inconsistent limits")
     if memory["kill_available_mib"] >= memory["stop_available_mib"]:
         raise ValueError("memory.kill_available_mib must be below stop_available_mib")

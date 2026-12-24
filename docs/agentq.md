@@ -1,6 +1,6 @@
 # agentq：小機器高併發 Agent 執行服務
 
-2026-12-24。M1（執行核心）已實作於 [`agentq/`](../agentq/)，只用合成負載測過。標示 M2、M3 的內容尚未實作。文中數值都是未驗證的起始值，實際值只來自設定檔。
+2026-12-24。M1（執行核心）和併發伸縮已實作於 [`agentq/`](../agentq/)，以合成負載和小模型測過（見第 14 節）。標示 M2、M3 的內容尚未實作。文中數值都是未驗證的起始值，實際值只來自設定檔。
 
 本服務不 import harness，harness 也尚未使用它。它不改變任何現行批次的規則。
 
@@ -51,7 +51,7 @@ Broker：job 佇列、RAM 帳本、時鐘（SQLite 保存狀態）
 | 輕車道 | 名額依第 16 節推算（參考規模為 4 個），每個上限 2 核、2 GiB |
 | 變重條件 | 累積 10 CPU 秒，或 RAM 達輕車道上限的 70% |
 | 事先宣告 | 可帶 `mem` 和 `cpus`，直接進重佇列 |
-| 重車道名額 | 依第 16 節推算（參考規模為 2 個） |
+| 重車道名額 | 保底數依第 16 節推算（參考規模為 2 個）。容器核心的使用率低於 `heavy_cpu_busy` 時，每秒最多多放一個，直到 `heavy_slots_max`；核心忙碌時，多放的名額在輪替時收回。RAM 帳本照常把關 |
 | 重工作 RAM | 預設 8 GiB。依歷史峰值估計屬 M2 |
 | 機器放不下的工作 | 超過整機可配額時立即回報原因，不無限等待 |
 
@@ -125,7 +125,7 @@ Broker：job 佇列、RAM 帳本、時鐘（SQLite 保存狀態）
 - 工具等待上限取「快取剩餘時間」與「用戶端已驗證的等待上限」中較短者。到時才回傳 `job_id`，由模型呼叫 `wait(job_id)` 續等，禁止短間隔輪詢。
 - 用戶端逾時必須明確設定：Codex 的 `tool_timeout_sec`，Claude 的 `MCP_TOOL_TIMEOUT` 與 idle timeout。Claude 文件載明進度通知可避免 idle timeout，Codex 是否如此尚未確認。
 - Claude Code 互動模式會把超過 2 分鐘的 MCP 呼叫自動轉到背景。設定 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` 關閉，由 `background` 參數統一控制，讓兩種 client 行為一致。
-- 長等待尚未驗證前，每次最多等 8 分鐘。M3 通過 30 分鐘測試後再放寬。
+- 每次等待的上限為設定檔的 `hold_seconds`。Claude Code 實測單次等 55 分鐘可行，快取仍完整可讀，期間重啟 broker 也不影響；上限須小於 1 小時並留餘量。Codex 尚未驗證，先用 8 分鐘。
 - System prompt 和工具定義在同一題內不得改變。變動資訊只放工具結果。
 - 因排隊造成的快取重寫，記在系統帳，不記在該題。
 
@@ -158,10 +158,18 @@ LLM 走訂閱。名目 API 價只作紀錄，不觸發任何動作。
 
 ## 9. 併發伸縮（M2）
 
-- 從 8 個 agent 起步，每 2 分鐘加 2 個，起始上限 40。每次開題間隔 5 秒。
-- 需同時符合：CPU 使用率低於 85%、重佇列長度不超過名額數、RAM 帳本有空間、5 分鐘內沒有模型限流。
-- 遇到限流時目標併發減半。只停止開題，不終止現有 agent。
-- 助手計入 LLM 併發，並共用母題錢包。
+已在小模型壓測的 runner（`agentq/agents.py`）實作。數值取自設定檔的 `scale`，`--agents` 改為固定數量。
+
+目標是讓工作很快拿到資源，不是讓完成速度最大。因此依**排隊時間**控制，不看排了幾件：同樣排一件，前面可能是 10 秒或 10 分鐘的工作。排隊時間只算等車道、CPU 或 RAM，不含工作自己的執行時間。Broker 的 `GET /status?window=秒` 回報這段時間內的 p95（輕重車道分開算，取較長者）和目前等最久的一件。
+
+- 從 `start` 個 agent 起步，每 `every_seconds` 檢查一次，不超過 `max`。第一次遇到上限前依 `grow` 的比例增加，之後改用較慢的 `grow_settled`。
+- 加人需同時符合：現有名額已用滿、排隊 p95 不超過 `queue_low_seconds`、CPU 使用率低於 `cpu_busy`、RAM 帳本有空間、近期沒有限流。
+- 有工作等超過 `queue_high_seconds` 時立即停止開題，直到它拿到資源；同時依 `grow` 的比例減少目標，不低於 `start`。前一次減少生效後才再判斷。
+- 遇到限流時停止開題 `throttle_seconds`，目標減半，同一波只減一次。訂閱額度用盡，或重試後仍因限流失敗時，不再開題。
+- 減少只影響開題，不終止現有 agent。每次判斷的依據寫入 `scale.jsonl`。
+- 摘要列出兩個車道的排隊 p50、p95 和最長值，以及快取重寫的次數和 tokens。
+
+快取期限從上次模型請求開始計，所以執行和排隊都會消耗。每次工具等待不超過 `hold_seconds`，到時模型會被叫回並更新快取，因此只要它小於期限，再長的工作也不會讓快取過期。Claude 訂閱實測寫入的都是 1 小時快取。
 
 ## 10. 復原與清理
 
@@ -189,7 +197,7 @@ HTTP over Unix socket，檔案權限 0600。能連上 socket 就能控制 Broker
 | `POST /jobs/{id}/cancel` | 取消 |
 | `POST /tasks/{id}/usage` `{active}` | 回報模型請求開始或結束。tokens 屬 M2 |
 | `POST /tasks/{id}/finish` | 結算並移除容器 |
-| `GET /status` | 車道、RAM 與是否放行 |
+| `GET /status?window=秒` | 車道、排隊時間、RAM、CPU 累積時間與是否放行 |
 
 `progress` 屬 M2。
 
@@ -240,7 +248,7 @@ python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-s
 
 1. **M1 執行核心**（已實作）：輕重車道、RAM 帳本、時鐘、復原、Docker／cgroup v2 adapter，以及合成負載工具。
 2. **M1b 專用主機**：podman／cgroup v1 adapter，補完第 13 節的大規模測試。
-3. **M2 彈性控制**：分級加碼、額度、快取期限、併發伸縮，使用假的 token 事件。
+3. **M2 彈性控制**：分級加碼、額度、快取期限，使用假的 token 事件。併發伸縮已實作。
    基礎設施壓測可先用小模型執行，見下節。
 4. **M3 真模型小測**：需使用者另行授權。先確認兩種 client 能承受長時間工具等待，再比較 CPU 額度與成績。
 
@@ -248,14 +256,23 @@ python3 -m agentq.replay --socket "$STATE/sock" --scenario configs/agentq/load-s
 
 ### 小模型壓測
 
-[`agentq/agents.py`](../agentq/agents.py) 以個人訂閱執行多個 Haiku agent，解公開小題，只用來測基礎設施，結果不算研究資料。[設定](../configs/agentq/haiku.json)採極簡 system prompt，context 到 100K tokens 時壓縮。遇到限流或額度用盡就不再開題，偵測到付費超額或非訂閱計費時立即停止全部 client。
+[`agentq/agents.py`](../agentq/agents.py) 以個人訂閱執行多個 Haiku agent，解公開小題，只用來測基礎設施，結果不算研究資料。[設定](../configs/agentq/haiku.json)採極簡 system prompt，context 到 100K tokens 時壓縮。併發數依第 9 節伸縮。額度用盡就不再開題，偵測到付費超額或非訂閱計費時立即停止全部 client。
 
 ```bash
 python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/sock" \
-  --out "$STATE/run1" --prefix run1 --agents 20 --total 40
+  --out "$STATE/run1" --prefix run1 --total 40
 ```
 
+每個 client 都會鎖定並改寫設定目錄裡的檔案。家目錄在網路儲存上時，同時執行多個 client 會互相卡住，也會影響其他使用者。此時以 `--client-home` 指定本機目錄作為 client 的 `HOME`，裡面放一個指向原本 `~/.claude` 的目錄連結即可沿用登入，不要複製憑證。每個 client 輪流鎖定的 `~/.claude.json` 則留在本機。
+
 2026-12-23 在共用工作站以 4 核、8 GiB 測過 24 個 agent、72 題：途中強制終止 Broker 四次，題目全部完成且答對。這只證明排程與復原可用，題目很輕，不代表研究負載的吞吐。
+
+2026-12-24 在專用主機以 [`dedicated.json`](../configs/agentq/dedicated.json)（容器用 22 核、RAM 帳本 160 GiB）和 [`haiku-large.json`](../configs/agentq/haiku-large.json) 測過，client 在另一台機器的 4 核上：
+
+- 約 3 分鐘內由 8 個 agent 增加到設定上限 160 個，CPU 約用六成，模型沒有限流。
+- 700 題沒有基礎設施失敗。排隊 p95 為輕工作 0.1 秒、重工作 11 秒，最長 16 秒。快取重寫 0 次。
+- 另一次 500 題途中強制終止 Broker 六次，題目全部完成且答對。
+- 160 個 agent 時，先變慢的是 client 端的 4 核，不是執行主機。
 
 ## 15. 執行 adapter
 
@@ -302,7 +319,7 @@ python3 -m agentq.agents --config configs/agentq/haiku.json --socket "$STATE/soc
 實體核心   = vCPU ÷ 每核執行緒數（開機後讀取，不假設）
 可用核心   = 實體核心 − clamp(實體核心 ÷ 4, 1, 2)
 重車道名額 = max(1, floor(可用核心 ÷ 3))，再受 RAM 帳本限制
-輕車道名額 = max(1, floor(可用核心 × 2 ÷ 3))
+輕車道名額 = max(1, floor(可用核心 × 2 ÷ 3))；同時服務上百個 agent 時改用約等於可用核心數，並由預算扣除對應 RAM
 agent 上限 = (RAM 預算 − 輕車道 × 2 − 預留給重工作的 RAM) ÷ 每題常駐 RAM
 換算係數 k = 本機完成固定工作的 CPU 秒 ÷ 參考 E 核的 CPU 秒
 單題額度   = 1800 × k
