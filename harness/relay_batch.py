@@ -52,6 +52,8 @@ def prepare(cfg, out, source):
         case = ROOT / "data/baseline" / name
         if not case.exists():
             case = ROOT / "data/relay" / name
+        if not case.exists():
+            case = ROOT / "data/templates" / name
         truth = table(case)
         (folder / "truth").write_bytes(truth)
         spec = read(case / "case.json")
