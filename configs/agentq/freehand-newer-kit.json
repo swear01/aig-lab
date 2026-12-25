@@ -3,9 +3,9 @@
   "authorization": {
     "date": "2026-12-25",
     "by": "user",
-    "quote": "你實驗室不是都沒在跑 再跑一些claude 的實驗",
-    "reading": "The user asked for more experiments with Claude. The main session chose the cases, the kit and the limit of 98% within this.",
-    "scope": "Claude Opus 5.6 only, on the 7 cases below, 5 runs each, 35 runs in total, on the subscription only, up to 98% of the week. Never paid overage or an API."
+    "quote": "你實驗室不是都沒在跑 再跑一些claude 的實驗；不管趴數 用好用滿",
+    "reading": "The user asked for more experiments with Claude. The main session chose the cases and the kit within this. The second sentence lifted a limit of 98% that it had set.",
+    "scope": "Claude Opus 5.6 only, on the 7 cases below, 5 runs each, 35 runs in total, on the subscription only, up to 100% of it. Never paid overage or an API."
   },
   "billing": "subscription",
   "rules": {
@@ -13,7 +13,7 @@
     "infrastructure": "The container, broker, network, tool server or runner failed, or the client ended with an error other than a refusal, including a provider limit. The attempt is kept and reported separately, no new run opens, and the case may be repeated from the start after the cause is known.",
     "invalid": "Another model, a provider-side tool or a helper was used. The client is set up never to change its model, also after a refusal; if it does, it is ended at once. The attempt is kept and reported, refusals are counted, no new run opens, and the case is not repeated in this batch.",
     "memory": "A job that exceeds the RAM it asked for fails with a message to the model. This is part of the run, not an infrastructure failure.",
-    "stages": "A seed opens only when all runs of the one before have ended, and only while less than 98% of the weekly subscription is used. Runs under way then go on. The first run is opened alone, to learn how much is used."
+    "stages": "A seed opens only when all runs of the one before have ended. The weekly subscription may be used in full."
   },
   "client": "claude",
   "model": "claude-opus-5-6",
