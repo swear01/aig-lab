@@ -11,6 +11,48 @@ from harness.common import ROOT, read
 from harness.relay_logic import Window, encode
 from harness.relay_shallow import check, search
 
+# Rewrites !(T ^ D) & x2 to !T & x2 for random T. D is a small regular set of patterns, so old and new
+# function differ in few, evenly spaced bits. Every table must still match the gate it belongs to.
+REGULAR = r"""
+#include "harness/relay_shallow.cpp"
+#undef main
+int main() {
+    NI = 12, NO = 1, W = 64, LAST = ~0ull;
+    mt19937 random(1);
+    int checked = 0;
+    for (int round = 0; round < 200; round++) {
+        Net net;
+        auto gate = [&](int x, int y) { net.a.push_back(x), net.b.push_back(y); return 2 * (NI + net.area()); };
+        int d = gate(12 ^ 1, 14 ^ 1) ^ 1;  // input 6 or 7
+        for (int x : {2, 4, 6, 8, 10, 22, 18 ^ 1, 20 ^ 1, 24 ^ 1}) d = gate(d, x);
+        int t = 2;
+        for (int i = 0; i < 40; i++) {
+            int x = 2 + random() % 24;
+            int p = gate(t, x) ^ 1, q = gate(t ^ 1, x ^ 1) ^ 1;
+            t = gate(p, q) ^ (random() & 1);  // exclusive or
+            if (random() % 3 == 0) t = gate(t, 2 + random() % 24) ^ 1;
+        }
+        int change = gate(gate(t, d ^ 1) ^ 1, gate(t ^ 1, d) ^ 1);
+        net.outs = {gate(change, 4)};
+        Engine e(round, net);
+        Net only = net;
+        only.outs = {d};
+        Engine other(round, only);
+        int at = -1;
+        for (int k = NI + 1; k < e.g.size(); k++)
+            if (!memcmp(e.tab(e.g, k), other.tab(other.g, other.g.outs[0] >> 1), W * 8)) at = k;
+        if (at < 0) continue;
+        checked++;
+        Graph h = e.rewrite(at, Move());
+        for (int k = NI + 1; k < h.size(); k++) for (size_t w = 0; w < W; w++) {
+            u64 p = e.tab(h, h.a[k] >> 1)[w] ^ (h.a[k] & 1 ? LAST : 0), q = e.tab(h, h.b[k] >> 1)[w] ^ (h.b[k] & 1 ? LAST : 0);
+            if (e.tab(h, k)[w] != (p & q)) return 1;
+        }
+    }
+    return checked < 50 ? 2 : 0;
+}
+"""
+
 
 @unittest.skipUnless(shutil.which("g++"), "needs g++")
 class ShallowTest(unittest.TestCase):
@@ -72,6 +114,13 @@ class ShallowTest(unittest.TestCase):
             graph, area, depth = encode(list(range(1, n + 1)), [top, top + 1, top - 3, 1, 3], gates)
             front = self.improve(f"random{case}", graph, 0.2)
             self.assertLessEqual(front[max(front)], area)
+
+    def test_tables_match_gates_after_a_regular_change(self):
+        source, binary = self.root / "regular.cpp", self.root / "regular"
+        source.write_text(REGULAR)
+        subprocess.run(["g++", "-std=c++17", "-O2", "-pthread", "-Dmain=engine_main", "-I", str(ROOT),
+                        str(source), "-o", str(binary)], check=True)
+        self.assertEqual(subprocess.run([str(binary)]).returncode, 0)
 
     def test_settings_are_checked(self):
         check(self.cfg)
