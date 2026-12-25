@@ -158,7 +158,7 @@ struct Engine {
             for (size_t w = 0; w < W; w++) {
                 x = (x ^ (t[w] ^ flip)) * 0xff51afd7ed558ccdull;
                 x ^= x >> 32;
-                y += x;
+                y = (y << 23 | y >> 41) + x;  // rotated, so that regular differences do not cancel
             }
             return x ^ y * 0x9fb21c651e98df25ull;
         }
@@ -224,9 +224,15 @@ struct Engine {
             int x = lit(e.g.a[k]), y = lit(e.g.b[k]);
             bool same = clean[e.g.a[k] >> 1] && clean[e.g.b[k] >> 1];
             int r = b.land(x, y, same ? k : -1);
-            clean[k] = same || (b.h.hash[r >> 1] == e.g.hash[k] &&
-                                !((e.tab(b.h, r >> 1)[0] ^ e.tab(e.g, k)[0] ^ r) & 1));
+            clean[k] = same || equal(k, r);
             return map[k] = r;
+        }
+        // Whether literal r of the copy has the function of node k. Hashes only reject.
+        bool equal(int k, int r) const {
+            if (b.h.hash[r >> 1] != e.g.hash[k]) return false;
+            const u64 *p = e.tab(b.h, r >> 1), *q = e.tab(e.g, k), flip = r & 1 ? LAST : 0;
+            for (size_t w = 0; w < W; w++) if ((p[w] ^ flip) != q[w]) return false;
+            return true;
         }
         int apply(const Move &m) {
             int made[3];
@@ -648,7 +654,7 @@ struct Engine {
     bool settle(Copy &c, int k, int lit, Graph &out) {
         if (c.b.h.level[lit >> 1] >= g.level[k]) { c.b.discard(); return false; }
         // Don't cares may have changed the function of k.
-        c.map[k] = lit, c.clean[k] = c.b.h.hash[lit >> 1] == g.hash[k] && !((tab(c.b.h, lit >> 1)[0] ^ tab(g, k)[0] ^ lit) & 1);
+        c.map[k] = lit, c.clean[k] = c.equal(k, lit);
         out = c.finish();
         return true;
     }
