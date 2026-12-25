@@ -30,6 +30,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual({name for name in CFG if CFG[name] != rest[name]}, {"purpose", "authorization", "rules", "cases"})
         self.assertEqual({name: text for name, text in CFG["rules"].items() if name != "choice"}, rest["rules"])
         self.assertEqual(len(rest["cases"]), 7)
+        more = run.load(ROOT / "configs/agentq/freehand-astra-rest-extended.json")
+        extended = run.load(ROOT / "configs/agentq/freehand-extended.json")
+        self.assertEqual({name for name in rest if rest[name] != more[name]}, {"purpose", "authorization", "search", "cases"})
+        self.assertEqual(more["search"], extended["search"])
+        self.assertEqual(len(more["cases"]), 10)
+        self.assertLessEqual(more["cases"].items(), extended["cases"].items())
 
 
 class ChoiceTests(Folder):
