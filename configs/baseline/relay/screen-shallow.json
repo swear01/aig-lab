@@ -78,6 +78,8 @@
       "expand_levels": 8,
       "cut_leaves": 10,
       "cubes": 40,
+      "cut_sample": 8,
+      "depth_memory": 8,
       "critical_samples": 6,
       "reach": 3,
       "cleanup": 20,

@@ -13,6 +13,10 @@ same front and works on one required depth at a time:
 Both use complete truth tables. A gate only has to match on inputs where it is observable at
 some output. Depths are served in proportion to depth ** -depth_bias.
 
+Two optional settings save time on depth steps. A gate that could not be rebuilt earlier is set
+aside for the next `depth_memory` steps while its function and level stay the same, unless no
+other gate can be rebuilt. A cut is first judged by every `cut_sample`-th word of the tables.
+
 Settings are under `shallow` in the batch configuration. `schedule` lists [stage, share] in
 order; each stage ends when the container has used that share of `cpu_seconds`.
 """
@@ -32,6 +36,7 @@ ENGINE = "/relay_shallow"
 COUNTS = {"pair_factors", "divisors", "outer_factors", "xor_checks", "selectors", "balance_leaves",
           "expand_levels", "cut_leaves", "cubes", "critical_samples", "reach", "cleanup", "patience", "uphill"}
 RATES = {"start_probability", "dive_probability", "uphill_probability"}
+OFF = {"depth_memory": 0, "cut_sample": 1}  # optional counts and the values that switch them off
 SCALES = {"exchange_low", "exchange_high", "growth", "depth_bias", "stride"}
 
 
@@ -42,14 +47,14 @@ def positive(value):
 def check(cfg):
     """Validate the `shallow` settings of a batch configuration."""
     own = cfg["shallow"]
-    if own.keys() != {"flags", "schedule", "search"} or own["search"].keys() != COUNTS | RATES | SCALES:
+    if own.keys() != {"flags", "schedule", "search"} or own["search"].keys() - OFF != COUNTS | RATES | SCALES:
         raise ValueError("unexpected or missing shallow settings")
     if not isinstance(own["flags"], list) or not all(type(x) is str for x in own["flags"]):
         raise ValueError("flags must be compiler flags")
-    search = own["search"]
-    if (any(type(search[k]) is not int or search[k] < 0 for k in COUNTS)
+    search = OFF | own["search"]
+    if (any(type(search[k]) is not int or search[k] < 0 for k in COUNTS | OFF.keys())
             or any(not 0 <= search[k] <= 1 for k in RATES) or any(not positive(search[k]) for k in SCALES)
-            or not 3 <= search["cut_leaves"] <= 16):
+            or not 3 <= search["cut_leaves"] <= 16 or not search["cut_sample"]):
         raise ValueError("invalid shallow search settings")
     if not all(isinstance(entry, list) and len(entry) == 2 for entry in own["schedule"]):
         raise ValueError("schedule entries must be [stage, share]")
@@ -64,7 +69,7 @@ def check(cfg):
 def search(binary, out, cfg, seed, depth, starts, seconds, wall):
     """Run the engine for a CPU budget and return [(graph, ands, depth)]."""
     out.mkdir()
-    values = dict(cfg["shallow"]["search"], seed=seed, depth=depth, threads=cfg["jobs"], cpu=seconds, wall=wall)
+    values = dict(OFF | cfg["shallow"]["search"], seed=seed, depth=depth, threads=cfg["jobs"], cpu=seconds, wall=wall)
     done = subprocess.run([str(binary), str(out), *(f"{k}={v}" for k, v in values.items()), "--", *map(str, starts)],
                           check=True, stdout=subprocess.PIPE, text=True)
     front = []
