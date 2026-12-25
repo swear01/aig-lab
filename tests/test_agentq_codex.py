@@ -44,6 +44,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual({name for name in newer["rules"] if newer["rules"][name] != extended["rules"][name]}, {"stages"})
         self.assertEqual(newer["cases"], rest["cases"])
 
+    def test_astra_gets_the_newer_kit_on_the_first_batch(self):
+        more, newer = (run.load(ROOT / f"configs/agentq/freehand-astra-{name}.json") for name in ("rest-extended", "newer-kit"))
+        self.assertEqual({name for name in newer if newer[name] != more[name]}, {"purpose", "authorization", "rules", "cases"})
+        self.assertEqual({name: text for name, text in newer["rules"].items() if name != "stages"}, more["rules"])
+        self.assertEqual(newer["cases"], OPUS["cases"])
+
 
 class ChoiceTests(Folder):
     def batch(self, model, runs):
