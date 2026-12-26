@@ -1,5 +1,5 @@
 {
-  "purpose": "Relay with the resident walk (issue 139), otherwise as screen-shallow.json. Model-free.",
+  "purpose": "Relay with the resident walk (issue 139): the search settings of screen-shallow.json with the walk block and the flows of fast-walk.json. Model-free.",
   "cases": [
     "ex259",
     "ex264",

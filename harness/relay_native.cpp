@@ -544,6 +544,20 @@ extern "C" int walk_care(const char* data, size_t size, uint64_t* out, size_t ca
     } catch (...) { return -1; }
 }
 
+// Differential-test interface: the factor pairs of gate k over all earlier signals, as two literals
+// each. Returns the number of literals.
+extern "C" int walk_pairs(const char* data, size_t size, int k, int conjunction, uint32_t* out, size_t capacity) {
+    try {
+        walk::Settings all{};
+        all.factors = 1 << 30;
+        walk::Walk w(Circuit(data,size),0,all,0);
+        auto found = w.factor_pairs(k,conjunction);
+        if (found.size() > capacity) return -1;
+        std::copy(found.begin(),found.end(),out);
+        return int(found.size());
+    } catch (...) { return -1; }
+}
+
 // Differential-test interface: compare full care, factor eligibility, pair
 // legality and required level against the Python oracle for arbitrary queries.
 extern "C" int probe(const char* data, size_t size, int u, int v, int x, int y,

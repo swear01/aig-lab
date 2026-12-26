@@ -88,25 +88,52 @@ class NativeTest(unittest.TestCase):
         for k in ("targets", "windows", "pairs", "delete", "shrink", "joint_shrink"):
             self.assertGreater(counts[k], 0)
 
+    def walk_window(self, graph):
+        """The graph with the gates in the order of the walk, so that both sides number them alike."""
+        inputs, outputs = len(Window(graph).inputs), len(Window(graph).outputs)
+        words = ((1 << inputs) + 63) // 64
+        out = (C.c_uint64 * (outputs + 40 * (2 + words)))()
+        area = self.backend.lib.walk_care(graph, len(graph), out, len(out))
+        self.assertGreaterEqual(area, 0)
+        data = f"aig {inputs + area} {inputs} 0 {outputs} {area}\n".encode()
+        data += b"".join(b"%d\n" % x for x in out[:outputs])
+        for i in range(area):
+            a, b = sorted(out[outputs + 2 * i:outputs + 2 * i + 2], reverse=True)
+            for delta in (2 * (inputs + 1 + i) - a, a - b):
+                data += bytes([delta] if delta < 128 else [delta & 127 | 128, delta >> 7])
+        cares = out[outputs + 2 * area:outputs + area * (2 + words)]
+        return graph, Window(data), [int.from_bytes(bytes((C.c_uint64 * words)(*cares[i * words:(i + 1) * words])),
+                                                    "little") for i in range(area)]
+
+    def test_walk_pairs_are_complete(self):
+        # Fewer than 13 inputs, so that the sample is the complete table.
+        found = 0
+        for graph in circuits(random.Random(17), (3, 6, 8), 100):
+            graph, w, _ = self.walk_window(graph)
+            for i in range(len(w.gates)):
+                k = len(w.inputs) + 1 + i
+                care, table = w.care(k), w.tables[k]
+                on, off = care & table, care & ~table
+                literals = range(2, 2 * k)
+                for conjunction in (True, False):
+                    # A conjunction covers the on set and avoids the off set; a disjunction is its dual.
+                    if conjunction:
+                        rows = {x: off & w.read(x) for x in literals if not on & ~w.read(x)}
+                    else:
+                        rows = {x: on & ~w.read(x) for x in literals if not off & w.read(x)}
+                    expected = {(y, x) for x in rows for y in rows if y < x and not rows[x] & rows[y]}
+                    out = (C.c_uint32 * 20000)()
+                    size = self.backend.lib.walk_pairs(graph, len(graph), k, conjunction, out, len(out))
+                    self.assertGreaterEqual(size, 0)
+                    self.assertEqual({tuple(sorted(out[j:j + 2])) for j in range(0, size, 2)}, expected)
+                    found += len(expected)
+        self.assertGreater(found, 1000)
+
     def test_walk_observability(self):
         for graph in circuits(random.Random(11)):
-            inputs, outputs = len(Window(graph).inputs), len(Window(graph).outputs)
-            words = ((1 << inputs) + 63) // 64
-            out = (C.c_uint64 * (outputs + 40 * (2 + words)))()
-            area = self.backend.lib.walk_care(graph, len(graph), out, len(out))
-            self.assertGreaterEqual(area, 0)
-            # Write the gates in the order of the walk, so that both sides number them alike.
-            data = f"aig {inputs + area} {inputs} 0 {outputs} {area}\n".encode()
-            data += b"".join(b"%d\n" % x for x in out[:outputs])
-            for i in range(area):
-                a, b = sorted(out[outputs + 2 * i:outputs + 2 * i + 2], reverse=True)
-                for delta in (2 * (inputs + 1 + i) - a, a - b):
-                    data += bytes([delta] if delta < 128 else [delta & 127 | 128, delta >> 7])
-            w = Window(data)
-            for i in range(area):
-                at = outputs + 2 * area + i * words
-                care = int.from_bytes(bytes((C.c_uint64 * words)(*out[at:at + words])), "little") & w.mask
-                self.assertEqual(care, w.care(inputs + 1 + i))
+            _, w, cares = self.walk_window(graph)
+            for i, care in enumerate(cares):
+                self.assertEqual(care & w.mask, w.care(len(w.inputs) + 1 + i))
 
     def test_walk_keeps_function_and_depth(self):
         rng = random.Random(5)

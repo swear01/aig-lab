@@ -412,9 +412,9 @@ class Walk {
             }
             for (int q = 0; q < blocks; ++q) {
                 for (int i = 0; i < 64; ++i)
-                    block[63 - i] = 64 * q + i < count ? ~open[size_t(64 * q + i) * PICK + p] : 0;
+                    block[i] = 64 * q + i < count ? ~open[size_t(64 * q + i) * PICK + p] : 0;
                 transpose(block);
-                for (int bit = 0; bit < 64; ++bit) allow[(size_t(p) * 64 + bit) * blocks + q] = block[63 - bit];
+                for (int bit = 0; bit < 64; ++bit) allow[(size_t(p) * 64 + bit) * blocks + q] = block[bit];
             }
         }
         static thread_local std::vector<u64> fit;
@@ -642,6 +642,21 @@ class Walk {
             offer(m, k);
         }
     }
+
+    // For tests: all factor pairs of gate k over the signals before it.
+public:
+    Ids factor_pairs(int k, bool conjunction) {
+        const u64 *c = care(k), *t = tab(k);
+        need.on.resize(words); need.off.resize(words);
+        for (int w = 0; w < words; ++w) { need.on[w] = c[w] & t[w]; need.off[w] = c[w] & ~t[w]; }
+        pool.clear();
+        for (int d = 1; d < k; ++d) pool.push_back(d);
+        classify(need, k, up, down);
+        Ids all;
+        pairs(need, conjunction ? up : down, conjunction, [&](int x, int y) { all.push_back(x); all.push_back(y); return true; });
+        return all;
+    }
+private:
 
     // Whether the replacement keeps every output on every input pattern. Only blocks where the
     // gate itself changes are simulated. Patterns of the first failing block join the sample.

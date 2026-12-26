@@ -36,6 +36,7 @@ class Native:
         self.lib.walk_v1.argtypes = graph + [C.POINTER(C.c_int), C.c_double, C.c_int, C.c_uint64, C.c_double,
                                            words, C.POINTER(C.c_char), C.c_size_t]
         self.lib.walk_care.argtypes = graph + [words, C.c_size_t]
+        self.lib.walk_pairs.argtypes = graph + [C.c_int, C.c_int, C.POINTER(C.c_uint32), C.c_size_t]
         self.lib.probe.argtypes = graph + [C.c_int]*5 + [words, C.c_size_t]
 
     def walk(self, graph, depth, own, rng, deadline, stats, steps=2**31 - 1):

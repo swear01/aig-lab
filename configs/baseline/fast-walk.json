@@ -1,5 +1,5 @@
 {
-  "purpose": "Short flows for relay search with the resident walk (issue 139): fast.json without the pure rewriting flows.",
+  "purpose": "Short flows for relay search with the resident walk (issue 139): fast.json without the pure rewriting flows. Those also listed in cpu.json are still drawn with long_probability.",
   "resources": "configs/resources/e0-cpu.json",
   "jobs": 4,
   "checkpoints_cpu_seconds": [
