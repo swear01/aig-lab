@@ -1,5 +1,5 @@
 {
-  "purpose": "Relay with the resident walk (issue 139): the search settings of screen-shallow.json with the walk block and the flows of fast-walk.json. Model-free.",
+  "purpose": "Relay with the resident walk (issue 139): the search settings of screen-shallow.json with the walk block and two ABC workers instead of three. Model-free.",
   "cases": [
     "ex259",
     "ex264",
@@ -28,13 +28,13 @@
     "joint"
   ],
   "cpu": "configs/resources/relay-4g.json",
-  "short": "configs/baseline/fast-walk.json",
+  "short": "configs/baseline/fast.json",
   "long": "configs/baseline/cpu.json",
   "long_probability": 0.005,
   "flow_seconds": 10,
   "wall_seconds": 1800,
   "jobs": 4,
-  "abc_workers": 3,
+  "abc_workers": 2,
   "template_probability": 0.15,
   "restart": 0.25,
   "targets": 48,
