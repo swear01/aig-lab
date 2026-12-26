@@ -6,6 +6,24 @@ import time
 WALK = ("steps", "patience", "growth", "divisors", "factors", "outer", "checks", "selectors")
 
 
+def check_walk(cfg):
+    """Validate the `walk` settings of a batch configuration."""
+    own = cfg["walk"]
+    rates = {"uphill", "pair_share"}
+    if own.keys() != {*WALK, *rates, "seconds", "reach"}:
+        raise ValueError("unexpected or missing settings")
+    if "native_flags" not in cfg:
+        raise ValueError("the walk needs native_flags")
+    if any(type(own[k]) is not int or not 0 <= own[k] < 2**31 for k in (*WALK, "reach")):
+        raise ValueError("counts must be nonnegative integers")
+    if any(own[k] < 1 for k in ("steps", "patience", "divisors", "factors", "checks")):
+        raise ValueError("steps, patience, divisors, factors and checks must be positive")
+    if any(type(own[k]) not in (int, float) or not 0 <= own[k] <= 1 for k in rates):
+        raise ValueError("uphill and pair_share must be in [0,1]")
+    if type(own["seconds"]) not in (int, float) or not 0 < own["seconds"] < float("inf"):
+        raise ValueError("seconds must be positive")
+
+
 class Native:
     def __init__(self, path):
         # CDLL releases the GIL through decoding, simulation, search and encoding.

@@ -15,7 +15,7 @@ from bench.verify import verify
 from harness.relay_abc import Session
 from harness.relay_joint import root_pairs
 from harness.relay_logic import Window, encode
-from harness.relay_native import Native
+from harness.relay_native import Native, check_walk
 
 
 def circuits(rng, sizes=(2, 3, 5, 6, 7, 8, 10, 12), count=25):
@@ -25,6 +25,18 @@ def circuits(rng, sizes=(2, 3, 5, 6, 7, 8, 10, 12), count=25):
             gates = {k: (rng.randrange(2*k), rng.randrange(2*k)) for k in range(n+1, n+31)}
             graph = encode(inputs, [2*(n+30), 2*(n+29)+1, 2*(n+28)], gates)[0]
             yield graph
+
+
+class SettingsTest(unittest.TestCase):
+    def test_walk_settings_are_checked(self):
+        own = dict(steps=9, patience=9, growth=0, divisors=9, factors=9, outer=0, checks=1, selectors=0,
+                   uphill=0, seconds=0.5, pair_share=1, reach=0)
+        check_walk(dict(native_flags=[], walk=own))
+        for change in (dict(steps=0), dict(growth=True), dict(uphill=2), dict(seconds=0), dict(extra=1), dict(reach=-1)):
+            with self.assertRaises(ValueError):
+                check_walk(dict(native_flags=[], walk=own | change))
+        with self.assertRaises(ValueError):
+            check_walk(dict(walk=own))
 
 
 @unittest.skipUnless(os.getenv("AIG_RELAY_LIBRARY"), "requires pinned image build")

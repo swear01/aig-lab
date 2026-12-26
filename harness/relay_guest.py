@@ -127,7 +127,9 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 walk = "walk" in cfg and paired >= cfg["walk"]["pair_share"] * (paired + walked)
                 if walk:
                     joint = False
-                    move = native.walk(current[0], current[2], cfg["walk"], rng, deadline, stats)
+                    # A few more levels let a shallow circuit fill in the deeper part of the front.
+                    level = current[2] + rng.randint(0, cfg["walk"]["reach"])
+                    move = native.walk(current[0], level, cfg["walk"], rng, deadline, stats)
                 elif native:
                     move = native.step(current[0], cfg, rng, deadline, stats, joint,
                                        explore=not archive or archive.ready)
