@@ -77,7 +77,7 @@ def prepare(cfg, out, source, data=None):
             if left <= 0:
                 raise ValueError(f"{name}: the translation took the whole budget, {seconds:.0f} CPU s")
             dump(folder / "config.json", cfg | dict(cpu_seconds=left, compile_cpu_seconds=round(seconds, 2)))
-        else:
+        if source is not None:
             job_id = f'{name}-function-{cfg["source_seed"]}'
             import_front(source / job_id, folder / "starts", truth, spec)
         yield name, spec
