@@ -12,6 +12,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 import platform
+import re
 
 from harness.baseline import git
 from harness.common import ROOT, dump, read
@@ -44,8 +45,10 @@ def main():
         parser.error("output must be outside repository")
     cfg = read(args.config)
     cases = args.cases or cfg["cases"]
-    if len(set(cases)) != len(cases):
-        parser.error("expected distinct cases")
+    if not cases or len(set(cases)) != len(cases) or not all(re.fullmatch(r"[a-zA-Z0-9_-]+", name) for name in cases):
+        parser.error("expected distinct case names")
+    if args.jobs < 1 or args.data and not args.data.is_dir():
+        parser.error("expected at least one job, and --data must be a folder")
     templates = read(ROOT / cfg["templates"])
     out.mkdir(mode=0o700, parents=True)
     dump(out / "batch.json", dict(
