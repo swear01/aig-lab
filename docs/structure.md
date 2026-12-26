@@ -161,6 +161,13 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 
   篩選題在一半時間時差 −0.013 [−0.018, −0.007]，之後差距縮小；只有第二列是確認結果。
 
+### 小型電路的 CPU 引擎
+
+`configs/baseline/relay/screen-cpu.json` 與 `screen-shallow.json` 用相同題單、種子與額度，但 `schedule` 改用 `cpu` 階段。這個階段執行 [swear01/AIG](https://github.com/swear01/AIG) 的 `aig-search`，做法見[該 repo 的架構規格](https://github.com/swear01/AIG/blob/main/docs/architecture.md#cpu-小型電路搜尋)。`cpu` 可和 `relay`、`shallow` 任意排列。
+
+- `engine` 區塊固定 repo、完整 commit、編譯旗標、交換間隔和所有搜尋設定；升級引擎就是換 commit。批次開始時由主機抓取原始碼，在固定映像內編譯一次，commit 與執行檔雜湊記在 `batch.json` 的 `engine`。
+- 引擎寫檔前核對全部輸出，本 repo 再重算一次大小與深度，最後仍由 `bench/verify.py` 驗證。引擎紀錄在 `run.json` 的 `engine`。
+
 ### ABC 流程組合
 
 接力搜尋從 `fast.json` 均勻抽流程；`cpu.json` 多出的流程只以 `long_probability` 抽到。清單由 `python3 -m harness.flow_profile` 量出的「每 CPU 秒前緣進步」選出，候選流程在 `configs/baseline/flow-profile.json`，用法見[檔頭](../harness/flow_profile.py)。
