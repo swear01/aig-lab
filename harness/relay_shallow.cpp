@@ -1141,11 +1141,12 @@ static void work(int index, const Net &golden, int limit) {
             int depth = e.g.depth();
             if (depth <= aim) aim = depth - 1 - int(param("stride") * depth * e.uniform());
             bool stuck = !e.deepen_less(max(goal, aim), exchange);
-            if (stuck && retries-- > 0) {
+            if (stuck && !expired() && retries-- > 0) {
                 // No gate can be rebuilt earlier: change the structure and go on from there.
                 e.failed.clear();
                 e.shake(param("retry_moves"));
                 for (int i = param("retry_walk"); i > 0 && !expired(); i--) e.shrink(e.g.depth(), e.pick(int(param("uphill")) + 1));
+                if (e.g.depth() < depth) record(e);
                 continue;
             }
             if (stuck || e.g.area() > grow * max(1, area_near(depth - 1))) { ok = false; break; }
