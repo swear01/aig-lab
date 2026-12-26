@@ -1,11 +1,14 @@
 """The Freehand runner, without a model or container."""
 
+import base64
+import io
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -68,6 +71,32 @@ class KitTests(unittest.TestCase):
         self.assertTrue(all("-O3" in args and args[-1] in found for args in builds.values()))
         self.assertFalse([name for name in found if name.endswith((".aig", ".v", ".md"))])
         self.assertLess(len(kit.pack(dict(kit=found))), 128 << 10)  # The limit of one argument.
+
+    def test_a_batch_without_a_search_program_differs_only_in_that(self):
+        with_kit, without = EXTENDED, run.load(ROOT / "configs/agentq/freehand-no-kit.json")
+        paragraphs = [text for text in with_kit["prompt"].split("\n\n") if not text.startswith("/kit/search.py")]
+        self.assertEqual(without["prompt"], "\n\n".join(paragraphs))
+        for name in ("prompt", "isolation_prompt"):
+            self.assertNotIn("/kit", without[name])
+        for name in ("system_prompt", "effort", "image", "tools", "budget", "seeds", "profiles", "auto_compact_tokens"):
+            self.assertEqual(without[name], with_kit[name], name)
+        clean = run.load(ROOT / "configs/agentq/freehand-clean.json")
+        self.assertEqual({name for name in without if clean[name] != without[name]}, {"purpose", "prompt", "image"})
+        self.assertEqual(clean["prompt"], re.sub(r"There are python3, g\+\+.*\(compile with lsils-cxx\)", "There are python3 and g++", without["prompt"]))
+        self.assertEqual(len(clean["cases"]), 57)
+        host, bare = (json.loads((ROOT / f"configs/agentq/freehand-host{name}.json").read_text()) for name in ("", "-no-kit"))
+        self.assertEqual(host["container"]["tmpfs_mib"].pop("/kit"), 64)
+        del bare["images"]["clean"]
+        self.assertEqual(host | dict(purpose=""), bare | dict(purpose=""))
+        with tempfile.TemporaryDirectory() as temp:
+            fleet = run.Freehand(without, "socket", Path(temp), "p", [("t01", "u01", 101)], None, 4096)
+            fleet.client = unittest.mock.Mock()
+            fleet.client.run.return_value = dict(state="done", exit=0)
+            fleet.cfg["cases"]["u01"] = "data/baseline/ex259"
+            fleet.prepare(*fleet.pick(0))
+            (_, _, argv), = (call.args for call in fleet.client.run.call_args_list)
+            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(argv[-1])), mode="r:xz") as tar:
+                self.assertEqual(sorted(tar.getnames()), ["task/case.json", "task/function.py"])
 
     def test_the_kit_holds_every_module_that_it_imports(self):
         found, _ = kit.files(**EXTENDED["search"])
