@@ -1,5 +1,5 @@
 {
-  "purpose": "Version 2 of issue 154: GPT-6.3 Astra solves 57 cases without the search program of method A. Compared with version 1 (freehand-astra-*.json and the unseen cases) only search, one paragraph of the prompt and /kit in the isolation prompt differ. Specified in docs/protocol.md, section Astra 的三種工具環境.",
+  "purpose": "Version 2 of issue 154: GPT-6.3 Astra solves 57 cases without the search program of method A. Compared with version 1 (freehand-astra-*.json and the unseen cases) only search, one paragraph of the prompt, /kit in the isolation prompt and the order of opening (rules.stages) differ. Specified in docs/protocol.md, section Astra 的三種工具環境.",
   "authorization": {
     "date": "2026-12-27",
     "by": "user",
