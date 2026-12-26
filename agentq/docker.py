@@ -101,7 +101,7 @@ class Docker:
                     PidsLimit=box["pids"], CpusetCpus=box["cpuset"], ShmSize=box["shm_mib"] * MIB,
                     Memory=int(limit_mib * MIB), MemorySwap=int(limit_mib * MIB), OomScoreAdj=1000,
                     LogConfig={"Type": "none"}, CgroupParent=box["slice"] or "",
-                    Tmpfs={path: f"size={size}m,mode=1777,nosuid,nodev"
+                    Tmpfs={path: f"size={size}m,mode=1777,exec,nosuid,nodev"
                            for path, size in sizes.items()})
         body = dict(Image=self.cfg["images"][image], Entrypoint=["sh", "-c", IDLE], Cmd=[], User=box["user"],
                     WorkingDir=next(iter(box["tmpfs_mib"]), "/"), Labels={"agentq.instance": self.instance},
