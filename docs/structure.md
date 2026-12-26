@@ -47,6 +47,8 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
 - `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
+- 只比起點、不跑搜尋：`python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out NEW_DIR`，輸出可直接交給 `front_score`，並記錄每題翻譯的 CPU 秒。repo 外的題目用 `--data DIR` 加入，`relay_batch` 也支援。
+- 比較不同版本的翻譯程式接上搜尋後的成績時，在 relay 設定加 `"charge_compile": true`：翻譯用掉的 CPU 秒會從該題的 `cpu_seconds` 扣掉。`--versions` 的各版本共用同一批起點，不能用來比較翻譯程式；請從各自的 checkout 分別送批次。
 - 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推、平方的兩位元摺疊、乘法低位欄先收成一列。
 - `configs/baseline/templates-calibration.json` 與 `templates-general.json` 用同一搜尋設定和三個種子比較樣板。後者的函數在 `data/templates`，不屬於校準題，用來檢查樣板是否通用。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。

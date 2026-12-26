@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -45,21 +46,38 @@ def import_front(source, starts, truth, case):
     dump(starts / "starts.json", point["front"])
 
 
-def prepare(cfg, out, source):
+def compiled(name, folder, templates, data=None):
+    """Write the truth table and the starts of a case. Return its record and the CPU seconds of the
+    translation, child processes included. data is a folder with cases that are not in the repository."""
+    folder.mkdir()
+    groups = [ROOT / "data" / group for group in ("baseline", "relay", "templates")] + ([data] if data else [])
+    found = [group / name for group in groups if (group / name).exists()]
+    if len(found) != 1:
+        raise ValueError(f"unknown or ambiguous case {name}")
+    truth = table(found[0])
+    (folder / "truth").write_bytes(truth)
+    if templates is None:
+        return found[0], None
+    before = os.times()
+    compile_case(found[0], truth, templates, folder / "starts")
+    return found[0], sum(os.times()[:4]) - sum(before[:4])
+
+
+def prepare(cfg, out, source, data=None):
+    """Yield every case with its record. With charge_compile the translation counts towards cpu_seconds:
+    the case gets its own config.json, whose budget is smaller by the CPU seconds that it took."""
     templates = read(ROOT / settings(ROOT / cfg["short"])["templates"])
     for name in cfg["cases"]:
         folder = out / name
-        folder.mkdir()
-        case = next((path for group in ("baseline", "relay", "templates")
-                     if (path := ROOT / "data" / group / name).exists()), None)
-        if case is None:
-            raise ValueError(f"unknown case {name}")
-        truth = table(case)
-        (folder / "truth").write_bytes(truth)
+        case, seconds = compiled(name, folder, templates if source is None else None, data)
+        truth = (folder / "truth").read_bytes()
         spec = read(case / "case.json")
-        if source is None:
-            compile_case(case, truth, templates, folder / "starts")
-        else:
+        if cfg.get("charge_compile"):
+            left = cfg["cpu_seconds"] - math.ceil(seconds)
+            if left <= 0:
+                raise ValueError(f"{name}: the translation took the whole budget, {seconds:.0f} CPU s")
+            dump(folder / "config.json", cfg | dict(cpu_seconds=left, compile_cpu_seconds=round(seconds, 2)))
+        if source is not None:
             job_id = f'{name}-function-{cfg["source_seed"]}'
             import_front(source / job_id, folder / "starts", truth, spec)
         yield name, spec
@@ -84,6 +102,9 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     """With shared=True the batch already holds the locks of every CPU in cpuset."""
     name, case, seed, mode = item
     folder = out / name
+    own = (folder if cfg.get("charge_compile") else out) / "config.json"
+    if cfg.get("charge_compile"):
+        cfg = read(own)
     target = folder / f"{mode}-{seed}"
     target.mkdir()
     cmd = [*container, "run", "--rm", "--network=none", "--read-only",
@@ -96,7 +117,7 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{root}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",
-                "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
+                "-v", f"{target}:/out", "-v", f"{own}:/config.json:ro",
                 "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m",
                 "harness.relay_shallow" if "shallow" in cfg else "harness.relay_guest",
                 "/config.json", mode, str(seed), str(case["depth"])])
@@ -105,6 +126,8 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     with nullcontext() if shared else slots.reserve(resources, cpuset):
         data = subprocess.check_output(cmd)
     report = json.loads(data)
+    if cfg.get("charge_compile"):
+        report["compile_cpu_seconds"] = cfg["compile_cpu_seconds"]
     report.update(seed=seed, mode=mode, cpuset=cpuset, elapsed=time.monotonic()-start, gpu=0,
                   mean_cores=report["cpu"] / report["wall"])
     containers.validate(report["cgroup"], version, resources, cpuset, shared=shared)
@@ -129,6 +152,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source", type=Path, help="completed function baseline batch")
+    parser.add_argument("--data", type=Path, help="folder with further cases that are not in the repository")
     parser.add_argument("--image", required=True)
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--cpusets", nargs="+", help="one dedicated CPU slot per concurrent search")
@@ -151,6 +175,11 @@ def main():
         parser.error("--source and source_seed must be used together")
     if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
         parser.error("expected positive CPU seconds")
+    if type(cfg.get("charge_compile", False)) is not bool or cfg.get("charge_compile") and (
+            args.source or "cpu_seconds" not in cfg):
+        parser.error("charge_compile is true or false and needs cpu_seconds and no --source")
+    if args.data and not args.data.is_dir():
+        parser.error("--data must be a folder")
     required = {"cpu", "short", "long", "cases", "seeds", "profiles", "restart", "headline_probability",
                 "template_probability", "long_probability", "targets", "divisors", "outer_literals", "growth",
                 "walk_steps", "abc_workers", "jobs", "seed_bits", "wall_seconds", "flow_seconds"}
@@ -276,8 +305,9 @@ def main():
                 container=args.container, cgroup=args.cgroup, whole_cores=args.whole_cores, start_gap=args.start_gap,
                 commit=git("rev-parse", "HEAD", root=root), dirty=bool(git("status", "--porcelain", root=root)),
                 runner_commit=git("rev-parse", "HEAD"), host=platform.node(),
-                source=str(args.source) if args.source else None))
-            cases = list(prepare(cfg, folder, args.source))
+                source=str(args.source) if args.source else None,
+                data=str(args.data.resolve()) if args.data else None))
+            cases = list(prepare(cfg, folder, args.source, args.data))
         jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
 
         def pooled(entry):
