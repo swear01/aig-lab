@@ -47,6 +47,8 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
 - `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
+- 只比起點、不跑搜尋：`python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out NEW_DIR`，輸出可直接交給 `front_score`，並記錄每題翻譯的 CPU 秒。repo 外的題目用 `--data DIR` 加入，`relay_batch` 也支援。
+- 比較不同版本的翻譯程式接上搜尋後的成績時，在 relay 設定加 `"charge_compile": true`：翻譯用掉的 CPU 秒會從該題的 `cpu_seconds` 扣掉。`--versions` 的各版本共用同一批起點，不能用來比較翻譯程式；請從各自的 checkout 分別送批次。
 - 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推、平方的兩位元摺疊、乘法低位欄先收成一列。
 - `configs/baseline/templates-calibration.json` 與 `templates-general.json` 用同一搜尋設定和三個種子比較樣板。後者的函數在 `data/templates`，不屬於校準題，用來檢查樣板是否通用。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
@@ -159,6 +161,9 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$BUILD:/build" --entrypoint bash 
 - 深度達標後回收面積：非關鍵閘可用掉時間餘裕，也接受等大的改寫。各目標深度分到的時間正比於深度的 `-depth_bias` 次方。
 - 所有改寫都看完整真值表，只需在輸出可觀察的輸入上相符。引擎寫檔前核對全部輸出，主機再用 `bench/verify.py` 驗證。
 - 兩個選用設定省下加深步驟的時間，篩選設定都已開啟，`extended-1800.json` 維持原樣。`depth_memory` 讓函數和層數都沒變、最近幾步又改不動的閘排到最後，其他閘都改不動時才再試。`cut_sample` 先用每隔幾個字的樣本判斷割集，通過才看全部樣式。
+- 加深時若關鍵路徑上沒有閘能提早，這次嘗試原本就結束。選用設定 `retries` 讓它最多再繼續幾次：先不計代價重做最多 `retry_moves` 個隨機閘，再走 `retry_walk` 步面積改寫，然後接著加深。篩選設定開 60 次，並把 `dive_probability` 設為 0（不再一路往下加深）；`extended-1800.json` 等其他設定維持原樣。
+  - 2026-12-27 和原設定在同一台共用主機交錯比較，每次 600 CPU 秒，26 題不在篩選題單內、種子 401–403，共 78 對：`front_score` 0.0832 → 0.0625，配對差 −0.0208，95% 區間 [−0.0288, −0.0132]，18 題變好、8 題變差。原排 5 個種子，因主機時段只跑 3 個。
+  - 篩選在另一台主機，15 題、種子 301–303、45 對：−0.0154 [−0.0241, −0.0067]。重試 20 次的兩種版本也顯著變好，但沒有另外確認。這兩個改動是一起確認的，沒有分開量各自的貢獻。
 - 真值表後面多存一份抽樣字，用來先淘汰多數候選訊號；翻轉模擬分塊進行，圖沒變的部分沿用原真值表。這些只加快計算，不需設定。
 - 引擎和原生接力一樣，每批只編譯一次，雜湊記在 `batch.json` 的 `shallow`。`run.json` 的 `stages` 記錄每階段結束時的 CPU 秒與前緣。
 - 2026-12-26 以共用池交錯比較加速前後的引擎，每次 600 CPU 秒，`front_score` 越低越好：

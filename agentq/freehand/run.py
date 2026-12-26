@@ -50,7 +50,7 @@ BUDGET = {"cpu_seconds": int, "output_tokens": int, "requests": int, "solve_seco
 def load(path):
     cfg = json.loads(path.read_text())
     if not agents.typed(cfg, FIELDS) or not agents.typed(cfg["tools"], TEXTS) or not agents.typed(cfg["budget"], BUDGET) \
-            or not agents.typed(cfg["search"], dict(settings=str, function=str)):
+            or cfg["search"] and not agents.typed(cfg["search"], dict(settings=str, function=str)):  # {}: no search program.
         raise ValueError("configuration fields differ from the schema")
     agents.check_scale(cfg["scale"])
     if min(cfg["budget"].values()) <= 0 or cfg["billing"] != "subscription" or cfg["profiles"] != [MODE]:
@@ -199,7 +199,7 @@ class Freehand(agents.Fleet):
         super().__init__(cfg, socket, out, prefix, len(jobs), home=home)
         self.choose = choose  # Returns the runs of newly chosen cases, and whether more cases may still follow.
         self.jobs, self.chunk, self.followed = jobs, output_bytes - 64, {}
-        self.kit, self.builds = kit.files(**cfg["search"])
+        self.kit, self.builds = kit.files(**cfg["search"]) if cfg["search"] else ({}, {})
         self.codex = cfg["client"] == "codex"
         if self.codex:
             self.tools = "shell", "wait", "submit"
@@ -380,6 +380,7 @@ def main(kind=Freehand):
     parser.add_argument("--seeds", required=True, type=int, nargs="+", help="the repeats to run now")
     parser.add_argument("--refused-in", type=Path, help="run only the cases with a refusal in this batch, which may still be running")
     parser.add_argument("--first", type=int, help="open only this many runs")
+    parser.add_argument("--cases", nargs="+", help="run only these cases of the configuration, for a batch split over several hosts")
     args = parser.parse_args()
     cfg, broker, out = load(args.config), config.load(args.broker_config), args.out.resolve()
     first = None
@@ -400,13 +401,17 @@ def main(kind=Freehand):
         parser.error("--out must be outside the repository")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,19}", args.prefix):
         parser.error("--prefix must be short and use only letters, digits and dashes")
+    if args.cases and (args.refused_in or not set(args.cases) <= set(cfg["cases"])):
+        parser.error("--cases must come from the configuration and cannot limit a batch that chooses its cases")
     if not set(args.seeds) <= set(cfg["seeds"]):
         parser.error("--seeds must come from the configuration")
     if not str(broker["images"].get(cfg["image"])).startswith("sha256:") or cfg["scale"]["max"] > broker["service"]["tasks"]:
         parser.error("the broker needs the image by its ID and room for all agents")
     os.umask(0o077)
     out.mkdir(parents=True, exist_ok=True)
-    kits, _ = kit.files(**cfg["search"])
+    kits, _ = kit.files(**cfg["search"]) if cfg["search"] else ({}, {})
+    if ("/kit" in broker["container"]["tmpfs_mib"]) != bool(kits):
+        parser.error("the containers need /kit exactly when the batch has a search program")
     if first and kit.digests(kits) != source["kit"]:
         parser.error("the search program differs from that of the first batch")
     digest = lambda folder: kit.digests(kit.case(ROOT / folder)[1])
@@ -419,7 +424,7 @@ def main(kind=Freehand):
     old = read(path) if path.exists() else dict(record, starts=[])
     if any(old[name] != record[name] for name in record):
         parser.error(f"the batch was started with another {[name for name in record if old[name] != record[name]]}")
-    old["starts"].append(dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), seeds=args.seeds))
+    old["starts"].append(dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), seeds=args.seeds, cases=args.cases))
     dump(path, old)
     if not first:
         numbers = {name: number for number, name in enumerate(cfg["cases"], 1)}
@@ -440,7 +445,7 @@ def main(kind=Freehand):
             dump(path, old)
         return runs(new), not ended
 
-    jobs = runs(cfg["cases"])
+    jobs = runs([name for name in cfg["cases"] if not args.cases or name in args.cases])
     if args.first:
         jobs = jobs[:args.first]
     fleet = kind(cfg, args.socket.resolve(), out, args.prefix, jobs, args.client_home.resolve(),

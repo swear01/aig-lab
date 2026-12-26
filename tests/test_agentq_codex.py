@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import unittest.mock
 
-from agentq.freehand import isolation, run
+from agentq.freehand import codex, isolation, run
 from harness import front_score
 from tests import fake_provider as fake
 from tests.test_agentq_freehand import Broker, CFG as OPUS, Folder
@@ -49,6 +49,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual({name for name in newer if newer[name] != more[name]}, {"purpose", "authorization", "rules", "cases"})
         self.assertEqual({name: text for name, text in newer["rules"].items() if name != "stages"}, more["rules"])
         self.assertEqual(newer["cases"], OPUS["cases"])
+
+
+class RefusalTests(unittest.TestCase):
+    def test_a_flagged_prompt_is_a_refusal_also_under_the_general_code(self):
+        flagged = dict(codexErrorInfo="other", message="Invalid prompt: your prompt was flagged as potentially violating our usage policy.")
+        for error, refused in ((flagged, True), (dict(codexErrorInfo="cyberPolicy", message="no"), True), (dict(codexErrorInfo="other", message="busy"), False)):
+            talk = codex.Conversation(dict(model=MODEL, max_retries=1), None, None)
+            talk.emit = unittest.mock.Mock()
+            with self.assertRaises(codex.Ended):
+                talk.fail(error)
+            stops = [call.kwargs["event"]["delta"]["stop_reason"] for call in talk.emit.call_args_list
+                     if call.kwargs.get("event", {}).get("type") == "message_delta"]
+            self.assertEqual(stops, ["refusal"] if refused else [])
 
 
 class ChoiceTests(Folder):

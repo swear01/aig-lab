@@ -18,6 +18,7 @@ from ..client import Client
 from .tools import Tools
 
 REFUSALS = "cyberPolicy", "bioPolicy", "misalignmentPolicyViolation"
+FLAGGED = "flagged as potentially violating"  # The safeguards also answer with an error of the general kind.
 LIMITS = "usageLimitExceeded", "rateLimitExceeded"
 
 
@@ -62,7 +63,7 @@ class Conversation:
 
     def fail(self, error):
         info = error.get("codexErrorInfo")
-        if info in REFUSALS:
+        if info in REFUSALS or FLAGGED in str(error.get("message")):
             self.response("refusal", dict(output_tokens=0))
         raise Ended(f"{'usage limit: ' if info in LIMITS else ''}{info}: {error.get('message')}")
 

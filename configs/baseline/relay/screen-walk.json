@@ -1,5 +1,5 @@
 {
-  "purpose": "Relay with the resident walk (issue 139): the search settings of screen-shallow.json with the walk block and two ABC workers instead of three. Model-free.",
+  "purpose": "Relay with the resident walk (issue 139): the search settings of screen-shallow.json with the walk block. Model-free.",
   "cases": [
     "ex259",
     "ex264",
@@ -34,7 +34,7 @@
   "flow_seconds": 10,
   "wall_seconds": 1800,
   "jobs": 4,
-  "abc_workers": 2,
+  "abc_workers": 3,
   "template_probability": 0.15,
   "restart": 0.25,
   "targets": 48,
@@ -99,13 +99,16 @@
       "patience": 600,
       "uphill": 2,
       "start_probability": 0.1,
-      "dive_probability": 0.3,
+      "dive_probability": 0,
       "uphill_probability": 0.1,
       "exchange_low": 0.3,
       "exchange_high": 5,
       "growth": 1.8,
       "depth_bias": 1,
-      "stride": 0.1
+      "stride": 0.1,
+      "retries": 60,
+      "retry_moves": 2,
+      "retry_walk": 50
     }
   },
   "walk": {
