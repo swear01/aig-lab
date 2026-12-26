@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import time
 
@@ -18,7 +19,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import containers, pool as pools, relay_shallow, slots
+from harness import containers, pool as pools, relay_native, relay_shallow, slots
 
 
 def import_front(source, starts, truth, case):
@@ -66,8 +67,10 @@ def prepare(cfg, out, source):
 
 
 def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False,
-                 source="relay_native.cpp", headers=("relay_aiger.h",), binary="relay_native.so"):
+                 source="relay_native.cpp", headers=("relay_aiger.h", "relay_walk.h"), binary="relay_native.so"):
     """Build on this host inside the pinned solver image; retain the exact input and ELF."""
+    # An older checkout may lack a later header.
+    headers = [name for name in headers if (root / "harness" / name).exists()]
     for name in (source, *headers):
         (out / name).write_bytes((root / "harness" / name).read_bytes())
     command = ["g++", *flags, f"/build/{source}", "-o", f"/build/{binary}"]
@@ -75,7 +78,7 @@ def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, 
         subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
                         "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
                         "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
-    parts = [("source", source), ("binary", binary), *(("header", name) for name in headers)]
+    parts = [("source", source), ("binary", binary), *((name, name) for name in headers)]
     return dict(command=command, **{f"{part}_sha256": hashlib.sha256((out / name).read_bytes()).hexdigest()
                                     for part, name in parts})
 
@@ -91,6 +94,8 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
            "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
     if "native_flags" in cfg:
         cmd.extend(["-v", f"{out}/relay_native.so:/relay_native.so:ro"])
+    if (out / "abc").exists():
+        cmd.extend(["-v", f"{out}/abc:/opt/eda/bin/abc:ro"])
     if "shallow" in cfg:
         cmd.extend(["-v", f"{out}/relay_shallow:{relay_shallow.ENGINE}:ro"])
     for directory in ("harness", "bench"):
@@ -140,6 +145,7 @@ def main():
                         help="container client command, for example 'podman --root DIR'")
     parser.add_argument("--cgroup", choices=containers.VERSIONS, default="v2", help="cgroup version of the host")
     parser.add_argument("--whole-cores", action="store_true", help="require every slot to own all threads of its cores")
+    parser.add_argument("--abc", type=Path, help="ABC binary built in the same image, used instead of the image's own")
     parser.add_argument("--start-gap", type=float, default=0, help="minimum seconds between container starts")
     args = parser.parse_args()
     out = args.out.resolve()
@@ -194,6 +200,11 @@ def main():
                 or any(type(wide.get(k)) is not int or wide[k] <= 0 for k in ("sides", "windows", "gain_checks"))
                 or wide["windows"] > cfg["joint_windows"]):
             parser.error("invalid shared window settings")
+    if "walk" in cfg:
+        try:
+            relay_native.check_walk(cfg)
+        except (AttributeError, TypeError, ValueError) as error:
+            parser.error(f"invalid walk settings: {error}")
     if "alternatives" in cfg:
         alt = cfg["alternatives"]
         if ("native_flags" not in cfg or not isinstance(alt, dict)
@@ -265,6 +276,8 @@ def main():
         out.mkdir(mode=0o700, parents=True)
         for folder in batches:
             folder.mkdir(exist_ok=True)
+            if args.abc:
+                shutil.copy(args.abc, folder / "abc")
         builds = [{}] * len(batches)
         if engines:
             builds = pools.run(pool, build, batches.items()) if pool else [build((out, ROOT))]
@@ -272,6 +285,7 @@ def main():
             dump(folder / "config.json", cfg)
             dump(folder / "batch.json", dict(
                 config=cfg, native=built.get("native"), shallow=built.get("shallow"),
+                abc_sha256=hashlib.sha256((folder / "abc").read_bytes()).hexdigest() if args.abc else None,
                 image=image, resources=resources, cpusets=args.cpusets, pool=pool,
                 container=args.container, cgroup=args.cgroup, whole_cores=args.whole_cores, start_gap=args.start_gap,
                 commit=git("rev-parse", "HEAD", root=root), dirty=bool(git("status", "--porcelain", root=root)),

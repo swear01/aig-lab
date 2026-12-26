@@ -3,6 +3,25 @@
 import ctypes as C
 import time
 
+WALK = ("growth", "divisors", "factors", "outer", "checks", "selectors")
+
+
+def check_walk(cfg):
+    """Validate the `walk` settings of a batch configuration."""
+    own = cfg["walk"]
+    if own.keys() != {*WALK, "uphill", "seconds"}:
+        raise ValueError("unexpected or missing settings")
+    if "native_flags" not in cfg:
+        raise ValueError("the walk needs native_flags")
+    if any(type(own[k]) is not int or not 0 <= own[k] < 2**31 for k in WALK):
+        raise ValueError("counts must be nonnegative integers")
+    if any(own[k] < 1 for k in ("divisors", "factors", "checks")):
+        raise ValueError("divisors, factors and checks must be positive")
+    if type(own["uphill"]) not in (int, float) or not 0 <= own["uphill"] <= 1:
+        raise ValueError("uphill must be in [0,1]")
+    if type(own["seconds"]) not in (int, float) or not 0 < own["seconds"] < float("inf"):
+        raise ValueError("seconds must be positive")
+
 
 class Native:
     def __init__(self, path):
@@ -14,7 +33,27 @@ class Native:
         self.lib.structure_key.restype = C.c_uint64
         self.lib.search_v3.argtypes = graph + [C.POINTER(C.c_int), C.c_uint32, C.c_double,
                                             words, C.POINTER(C.c_char), C.c_size_t]
+        self.lib.walk_v1.argtypes = graph + [C.POINTER(C.c_int), C.c_double, C.c_int, C.c_uint64, C.c_double,
+                                           words, C.POINTER(C.c_char), C.c_size_t]
+        self.lib.walk_care.argtypes = graph + [words, C.c_size_t]
         self.lib.probe.argtypes = graph + [C.c_int]*5 + [words, C.c_size_t]
+
+    def walk(self, graph, depth, own, rng, deadline, stats, steps=2**31 - 1):
+        """Resident random walk; returns the smallest graph seen, no deeper than `depth`."""
+        limits = (C.c_int * (1 + len(WALK)))(steps, *(own[k] for k in WALK))
+        result = (C.c_uint64 * 6)()
+        # The graph never outgrows its start, but new numbering can lengthen each delta.
+        output = C.create_string_buffer(6 * len(graph) + 256 * 7 + 128)
+        seconds = min(own["seconds"], deadline - time.monotonic())
+        if seconds <= 0:
+            return None
+        size = self.lib.walk_v1(graph, len(graph), limits, own["uphill"], depth, rng.getrandbits(64),
+                                seconds, result, output, len(output))
+        if size <= 0:
+            raise RuntimeError("native walk failed")
+        area, reached, tried, taken, gained, refuted = result
+        stats.update(walk_tried=tried, walk_taken=taken, walk_gained=gained, walk_refuted=refuted)
+        return (output[:size], area, reached), "walk"
 
     def key(self, graph):
         return self.lib.structure_key(graph, len(graph))

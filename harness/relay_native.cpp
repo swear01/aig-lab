@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "relay_aiger.h"
+#include "relay_walk.h"
 
 namespace {
 using Word = uint64_t;
@@ -501,6 +502,45 @@ extern "C" int search_v3(const char* data, size_t size, const int* args, uint32_
         stats[7] = depth;
         std::copy(graph.begin(),graph.end(),output);
         return int(graph.size());
+    } catch (...) { return -1; }
+}
+
+static walk::Settings walk_settings(const int* args, double uphill, double seconds) {
+    return {args[0],args[1],args[2],args[3],args[4],args[5],args[6],uphill,seconds};
+}
+
+// Random walk on a resident graph, see relay_walk.h. Returns the smallest graph seen.
+extern "C" int walk_v1(const char* data, size_t size, const int* args, double uphill, int depth, uint64_t seed,
+                       double seconds, uint64_t* stats, char* output, size_t capacity) {
+    try {
+        walk::Walk w(Circuit(data,size),depth,walk_settings(args,uphill,seconds),seed);
+        int area, reached;
+        auto graph = w.run().encode(area,reached);
+        if (graph.size() > capacity) return -1;
+        stats[0] = area;
+        stats[1] = reached;
+        stats[2] = w.tried;
+        stats[3] = w.taken;
+        stats[4] = w.gained;
+        stats[5] = w.refuted;
+        std::copy(graph.begin(),graph.end(),output);
+        return int(graph.size());
+    } catch (...) { return -1; }
+}
+
+// Differential-test interface: the graph as the walk holds it, as fanin literals of each gate, and
+// then the observable patterns of each gate. Returns the number of gates.
+extern "C" int walk_care(const char* data, size_t size, uint64_t* out, size_t capacity) {
+    try {
+        walk::Walk w(Circuit(data,size),0,walk::Settings{},0);
+        Circuit c = w.save();
+        size_t used = 0;
+        auto put = [&](uint64_t x) { if (used == capacity) throw std::length_error("out"); out[used++] = x; };
+        for (int x : c.roots) put(x);
+        for (int k = c.inputs+1; k < int(c.gates.size()); ++k) { put(c.gates[k].a); put(c.gates[k].b); }
+        for (int k = c.inputs+1; k < int(c.gates.size()); ++k)
+            for (uint64_t x : w.observe(k)) put(x);
+        return w.area();
     } catch (...) { return -1; }
 }
 

@@ -122,8 +122,11 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 if archive:
                     archive.misses += 1
                 deadline = time.monotonic() + remaining_time()
-                joint = mode == "joint" and rng.random() < cfg["joint_probability"]
-                if native:
+                walk = "walk" in cfg
+                joint = not walk and mode == "joint" and rng.random() < cfg["joint_probability"]
+                if walk:
+                    move = native.walk(current[0], current[2], cfg["walk"], rng, deadline, stats)
+                elif native:
                     move = native.step(current[0], cfg, rng, deadline, stats, joint,
                                        explore=not archive or archive.ready)
                 else:
@@ -132,9 +135,10 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     if move is None:
                         move = window.search(cfg, rng, "walk" if balanced else mode, deadline, stats, pairs)
                 seconds = time.monotonic() - began
+                kind = "walk" if walk else "joint" if joint else "single"
                 with lock:
                     spent[exact][bucket] += seconds
-                    sources["joint" if joint else "single"].update(runs=1, seconds=seconds)
+                    sources[kind].update(runs=1, seconds=seconds)
                 if not move:
                     current = None
                     continue
@@ -192,7 +196,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     continue
                 if archive and trial[2] > bucket:
                     stats["deeper"] += 1
-                source = sources[("joint" if joint else "single") if exact else recipe]
+                source = sources[kind if exact else recipe]
                 added = gain(front, trial)
                 if keep(front, trial):
                     source.update(front=1, gain=added)
