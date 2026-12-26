@@ -522,6 +522,7 @@ extern "C" int walk_v1(const char* data, size_t size, const int* args, double up
         stats[2] = w.tried;
         stats[3] = w.taken;
         stats[4] = w.gained;
+        stats[5] = w.refuted;
         std::copy(graph.begin(),graph.end(),output);
         return int(graph.size());
     } catch (...) { return -1; }

@@ -24,7 +24,7 @@ class Native:
     def walk(self, graph, depth, own, rng, deadline, stats):
         """Resident random walk; returns the smallest graph seen, no deeper than `depth`."""
         limits = (C.c_int * len(WALK))(*(own[k] for k in WALK))
-        result = (C.c_uint64 * 5)()
+        result = (C.c_uint64 * 6)()
         # The graph never outgrows its start, but new numbering can lengthen each delta.
         output = C.create_string_buffer(6 * len(graph) + 256 * 7 + 128)
         seconds = min(own["seconds"], deadline - time.monotonic())
@@ -34,8 +34,8 @@ class Native:
                                 seconds, result, output, len(output))
         if size <= 0:
             raise RuntimeError("native walk failed")
-        area, reached, tried, taken, gained = result
-        stats.update(walk_tried=tried, walk_taken=taken, walk_gained=gained)
+        area, reached, tried, taken, gained, refuted = result
+        stats.update(walk_tried=tried, walk_taken=taken, walk_gained=gained, walk_refuted=refuted)
         return (output[:size], area, reached), "walk"
 
     def key(self, graph):

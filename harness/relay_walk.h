@@ -1,13 +1,15 @@
-// Random walk of single-gate resynthesis on one resident graph, over complete truth tables.
+// Random walk of single-gate resynthesis on one resident graph.
 //
 // Each step picks a gate and looks for zero to three gates over existing signals that may replace
 // it. The best replacement is applied at once if the graph does not grow beyond the allowance, so
 // equal-size changes keep the walk moving. Three things make a step cheap:
 //
+// - Sampled search, complete check. Every signal has a short table over sampled input patterns,
+//   and the search reads only those. A replacement is then checked on all input patterns. The
+//   patterns that refute it join the sample, so the same mistake is not proposed again.
 // - Observability by dominators. A flip of gate k reaches the outputs only through its immediate
 //   dominator d, so care(k) = (patterns where the flip of k flips d) & care(d). Only the gates
 //   between k and d are simulated, and care tables are kept until the graph changes.
-// - Divisors are rejected on a few sampled words, stored together, before whole tables are read.
 // - Pairs are matched by bit matrices: for each sampled pattern, the set of factors that allow it.
 #pragma once
 #include <cmath>
@@ -30,8 +32,10 @@ struct Settings {
 struct Free { void operator()(void* p) const { std::free(p); } };
 
 class Walk {
-    static constexpr int HEAD = 32, GATHER = 32, NEAR = 64;
-    int n, words, stride;
+    // Words of a sampled table; the first FOUND hold patterns that refuted a replacement.
+    static constexpr int SAMPLE = 64, FOUND = 16, BLOCK = 32;
+    int n, total, words;            // words of a complete and of a sampled table
+    bool exact;                     // the sample is the complete table
     // Nodes: constant, inputs, gates in topological order.
     struct Graph {
         Ids a, b, level, slot, outs;
@@ -45,20 +49,22 @@ class Walk {
 
     // ---- tables ----------------------------------------------------------------------------
     std::vector<std::unique_ptr<u64, Free>> chunks;
-    std::vector<u64*> data;
+    std::vector<u64*> small, large;  // sampled and complete table of each slot
     Ids refs, unused;
-    std::vector<unsigned> head_at;
+    u64* allocate(size_t count) {
+        u64* p = static_cast<u64*>(std::aligned_alloc(64, (count * 8 + 63) / 64 * 64));
+        if (!p) throw std::bad_alloc();
+        chunks.emplace_back(p);
+        return p;
+    }
     int get() {
         if (unused.empty()) {
-            size_t count = std::max<size_t>(1, (size_t(1) << 20) / (stride * 8));
-            size_t bytes = (count * stride * 8 + 63) / 64 * 64;
-            u64* p = static_cast<u64*>(std::aligned_alloc(64, bytes));
-            if (!p) throw std::bad_alloc();
-            chunks.emplace_back(p);
+            const size_t count = 64;
+            u64 *p = allocate(count * words), *q = exact ? p : allocate(count * total);
             for (size_t i = 0; i < count; ++i) {
-                data.push_back(p + i * stride);
+                small.push_back(p + i * words); large.push_back(q + i * total);
                 refs.push_back(0);
-                unused.push_back(int(data.size()) - 1);
+                unused.push_back(int(small.size()) - 1);
             }
         }
         int s = unused.back();
@@ -67,22 +73,33 @@ class Walk {
         return s;
     }
     void drop(int s) { if (!--refs[s]) unused.push_back(s); }
-    const u64* tab(int k) const { return data[g.slot[k]]; }
-    // Words sampled from the whole table follow it, unless the table itself is short.
-    void seal(int s) {
-        if (words > NEAR) for (int i = 0; i < HEAD; ++i) data[s][words + i] = data[s][head_at[i]];
+    const u64* tab(int k) const { return small[g.slot[k]]; }
+    const u64* whole(int k) const { return large[g.slot[k]]; }
+
+    Ids drawn;                      // the word of the complete table behind each sampled word at first
+    int found = 0;                  // patterns added since
+    void sample(int s) {
+        if (!exact) for (int w = 0; w < words; ++w) small[s][w] = large[s][drawn[w]];
+    }
+    void learn(unsigned p) {
+        const int i = found++ % (FOUND * 64);
+        for (int k = 0; k < g.size(); ++k) {
+            u64 bit = whole(k)[p >> 6] >> (p & 63) & 1, &w = small[g.slot[k]][i >> 6];
+            w = (w & ~(1ull << (i & 63))) | bit << (i & 63);
+        }
+        cared.assign(g.size(), 0);
     }
     u64 digest(const u64* t) const {
         u64 flip = 0 - (t[0] & 1), lane[8], x = 0x9e3779b97f4a7c15ull;
         for (int i = 0; i < 8; ++i) lane[i] = (i + 1) * 0xc2b2ae3d27d4eb4full;
         int w = 0;
-        for (; w + 8 <= words; w += 8)
+        for (; w + 8 <= total; w += 8)
             for (int i = 0; i < 8; ++i) {
                 u64 v = lane[i] ^ t[w + i] ^ flip;
                 lane[i] = (v & 0xffffffffull) * 0xfe5cd6a5ull + (v >> 32);
             }
         auto mix = [&](u64 v) { x = (x ^ v) * 0xff51afd7ed558ccdull; x ^= x >> 32; };
-        for (; w < words; ++w) mix(t[w] ^ flip);
+        for (; w < total; ++w) mix(t[w] ^ flip);
         for (u64 v : lane) mix(v);
         return x;
     }
@@ -144,28 +161,27 @@ class Walk {
             ++refs[slot];
         } else {
             slot = get();
-            u64* t = data[slot];
-            const u64 *p = data[h.slot[x >> 1]], *q = data[h.slot[y >> 1]];
+            u64* t = large[slot];
+            const int u = h.slot[x >> 1], v = h.slot[y >> 1];
+            const u64 *p = large[u], *q = large[v];
             u64 fp = 0 - u64(x & 1), fq = 0 - u64(y & 1);
-            for (int w = 0; w < words; ++w) t[w] = (p[w] ^ fp) & (q[w] ^ fq);
+            for (int w = 0; w < total; ++w) t[w] = (p[w] ^ fp) & (q[w] ^ fq);
+            if (!exact) for (int w = 0; w < words; ++w) small[slot][w] = (small[u][w] ^ fp) & (small[v][w] ^ fq);
             hash = digest(t);
         }
         int lit = -1;
         if (int* found = byhash.find(hash)) {
-            const u64 *t = data[slot], *o = data[h.slot[*found]];
+            const u64 *t = large[slot], *o = large[h.slot[*found]];
             u64 flip = 0 - ((t[0] ^ o[0]) & 1);
             int w = 0;
-            while (w < words && (t[w] ^ flip) == o[w]) ++w;
-            if (w == words) {
+            while (w < total && (t[w] ^ flip) == o[w]) ++w;
+            if (w == total) {
                 if (h.level[*found] <= level) lit = 2 * *found + int(flip & 1);
                 else *found = h.size();  // the shallower copy is pushed below
             }
         }
         if (lit >= 0) drop(slot);
-        else {
-            if (old < 0) seal(slot);
-            lit = push(x, y, level, slot, hash);
-        }
+        else lit = push(x, y, level, slot, hash);
         strash.add(key, lit);
         return lit;
     }
@@ -197,9 +213,9 @@ class Walk {
     }
     bool same(int k, int r) const {
         if (h.hash[r >> 1] != g.hash[k]) return false;
-        const u64 *p = data[h.slot[r >> 1]], *q = tab(k);
+        const u64 *p = large[h.slot[r >> 1]], *q = whole(k);
         u64 flip = 0 - u64(r & 1);
-        for (int w = 0; w < words; ++w) if ((p[w] ^ flip) != q[w]) return false;
+        for (int w = 0; w < total; ++w) if ((p[w] ^ flip) != q[w]) return false;
         return true;
     }
     void begin() {
@@ -291,7 +307,6 @@ class Walk {
         else for (int x : g.outs) if (place[x >> 1] >= 0) ends.push_back(place[x >> 1]);
         std::sort(ends.begin(), ends.end());
         ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
-        constexpr int BLOCK = 32;
         int m = int(cone.size());
         flipped.resize(size_t(m) * BLOCK); changed.resize(m);
         for (int from = 0; from < words; from += BLOCK) {
@@ -328,83 +343,23 @@ class Walk {
     }
 
     // ---- resynthesis of one gate -----------------------------------------------------------
-    // Patterns that must be 1 or 0. `near` words of every divisor are read first.
-    struct Care {
-        std::vector<u64> on, off, near_on, near_off;
-        Ids list;                   // words with any care
-        bool dense;
-    } need, rest;
-    Ids near_at;                    // which words are near
-    bool complete;                  // the near words hold the whole care set
-    std::vector<u64> gathered;
-    bool gathering;
-    const u64* near(int d) const {
-        if (gathering) return &gathered[size_t(d) * GATHER];
-        return words > NEAR ? tab(d) + words : tab(d);
-    }
-    void index(Care& c) {
-        int m = int(near_at.size());
-        c.near_on.resize(m); c.near_off.resize(m);
-        for (int i = 0; i < m; ++i) { c.near_on[i] = c.on[near_at[i]]; c.near_off[i] = c.off[near_at[i]]; }
-        c.dense = 4 * int(c.list.size()) > words;
-    }
-    void focus() {
-        near_at.clear();
-        gathering = complete = false;
-        if (words <= NEAR) {
-            for (int w = 0; w < words; ++w) near_at.push_back(w);
-            complete = true;
-        } else if (4 * int(need.list.size()) > words) {
-            near_at.assign(head_at.begin(), head_at.end());
-        } else {
-            gathering = true;
-            near_at = need.list;
-            if (int(near_at.size()) > GATHER) {
-                for (int i = 0; i < GATHER; ++i) std::swap(near_at[i], near_at[i + rng() % (near_at.size() - i)]);
-                near_at.resize(GATHER);
-                std::sort(near_at.begin(), near_at.end());
-            } else complete = true;
-            gathered.resize(size_t(g.size()) * GATHER);
-            for (int d : pool) {
-                const u64* t = tab(d);
-                u64* r = &gathered[size_t(d) * GATHER];
-                for (size_t i = 0; i < near_at.size(); ++i) r[i] = t[near_at[i]];
-            }
-        }
-        index(need);
-    }
+    // Sampled patterns that must be 1 or 0, and the words with any of them.
+    struct Care { std::vector<u64> on, off; Ids list; } need, rest;
     Ids pool, up, down, up2, down2;
     // up: literals that are 1 on every on-pattern. down: literals that are 0 on every off-pattern.
     void classify(const Care& c, int level, Ids& one, Ids& zero) {
         one.clear(); zero.clear();
-        const int m = int(near_at.size());
-        const u64 *on = c.near_on.data(), *off = c.near_off.data();
+        const u64 *on = c.on.data(), *off = c.off.data();
         for (int d : pool) {
             if (g.level[d] > level) continue;
-            const u64* t = near(d);
+            const u64* t = tab(d);
             u64 v0 = 0, v1 = 0, v2 = 0, v3 = 0;
-            bool out = false;
-            for (int from = 0; from < m; from += 8) {
-                for (int i = from, to = std::min(m, from + 8); i < to; ++i) {
+            for (int from = 0; from < words; from += 8) {
+                for (int i = from, to = std::min(words, from + 8); i < to; ++i) {
                     v0 |= on[i] & ~t[i]; v1 |= on[i] & t[i];
                     v2 |= off[i] & t[i]; v3 |= off[i] & ~t[i];
                 }
-                if (v0 && v1 && v2 && v3) { out = true; break; }
-            }
-            if (out) continue;
-            if (!complete) {
-                t = tab(d);
-                if (c.dense) for (int from = 0; from < words; from += 32) {
-                    for (int i = from; i < from + 32; ++i) {
-                        v0 |= c.on[i] & ~t[i]; v1 |= c.on[i] & t[i];
-                        v2 |= c.off[i] & t[i]; v3 |= c.off[i] & ~t[i];
-                    }
-                    if (v0 && v1 && v2 && v3) break;
-                } else for (int i : c.list) {
-                    v0 |= c.on[i] & ~t[i]; v1 |= c.on[i] & t[i];
-                    v2 |= c.off[i] & t[i]; v3 |= c.off[i] & ~t[i];
-                    if (v0 && v1 && v2 && v3) break;
-                }
+                if (v0 && v1 && v2 && v3) break;
             }
             if (!v0) one.push_back(2 * d);
             if (!v1) one.push_back(2 * d + 1);
@@ -433,8 +388,7 @@ class Walk {
         }
         const int count = int(list.size()), blocks = (count + 63) / 64;
         if (count < 2) return;
-        const std::vector<u64>& target = conjunction ? c.near_off : c.near_on;
-        const std::vector<u64>& full = conjunction ? c.off : c.on;
+        const std::vector<u64>& target = conjunction ? c.off : c.on;
         constexpr int PICK = 4;
         int pick[PICK], used = 0;
         std::pair<int, int> top[PICK];
@@ -453,7 +407,7 @@ class Walk {
         u64 block[64];
         for (int p = 0; p < used; ++p) {
             for (int i = 0; i < count; ++i) {
-                u64 v = near(list[i] >> 1)[pick[p]] ^ (0 - u64(list[i] & 1));
+                u64 v = tab(list[i] >> 1)[pick[p]] ^ (0 - u64(list[i] & 1));
                 open[size_t(i) * PICK + p] = target[pick[p]] & (conjunction ? v : ~v);
             }
             for (int q = 0; q < blocks; ++q) {
@@ -485,10 +439,9 @@ class Walk {
                     // fs, ft: complement where that shows the open patterns.
                     u64 fs = 0 - u64((x & 1) ^ !conjunction), ft = 0 - u64((y & 1) ^ !conjunction);
                     u64 both = 0;
-                    if (c.dense) for (int w = 0; w < words && !both; w += 8)
+                    for (int w = 0; w < words && !both; w += 8)
                         for (int v = w, to = std::min(words, w + 8); v < to; ++v)
-                            both |= full[v] & (s[v] ^ fs) & (t[v] ^ ft);
-                    else for (int w : c.list) if ((both = full[w] & (s[w] ^ fs) & (t[w] ^ ft))) break;
+                            both |= target[v] & (s[v] ^ fs) & (t[v] ^ ft);
                     if (!both && !found(x, y)) return;
                 }
         }
@@ -550,7 +503,6 @@ class Walk {
             pool.resize(set.divisors);
             std::sort(pool.begin(), pool.end());
         }
-        focus();
         classify(need, limit, up, down);
         // Both lists are sorted by literal.
         for (size_t i = 0, j = 0; i < up.size(); ++i) {
@@ -601,7 +553,6 @@ class Walk {
                     if (a | b) rest.list.push_back(w);
                 }
                 if (!useful) continue;
-                index(rest);
                 classify(rest, limit - 2, up2, down2);
                 for (int inner = 0; inner < 2; ++inner) {
                     int left = set.checks;
@@ -620,26 +571,23 @@ class Walk {
     }
     // x ^ y, by matching sampled care patterns and then checking all of them.
     void exclusive(int k, int limit) {
-        struct Sample { int near, bit; } sample[64];
-        Ids live;
-        for (int i = 0; i < int(near_at.size()); ++i) if (need.near_on[i] | need.near_off[i]) live.push_back(i);
-        if (live.empty()) return;
+        struct Sample { int word, bit; } probe[64];
         u64 key = 0;
         for (int i = 0; i < 64; ++i) {
-            int w = live[rng() % live.size()];
-            u64 c = need.near_on[w] | need.near_off[w];
+            int w = need.list[rng() % need.list.size()];
+            u64 c = need.on[w] | need.off[w];
             for (int skip = int(rng() % __builtin_popcountll(c)); skip; --skip) c &= c - 1;
             int bit = __builtin_ctzll(c);
-            key |= (need.near_on[w] >> bit & 1) << i;
-            sample[i] = {w, bit};
+            key |= (need.on[w] >> bit & 1) << i;
+            probe[i] = {w, bit};
         }
         matches.clear();
         int left = set.checks;
         for (int d : pool) {
             if (g.level[d] > limit - 2) continue;
-            const u64* t = near(d);
+            const u64* t = tab(d);
             u64 v = 0;
-            for (int i = 0; i < 64; ++i) v |= (t[sample[i].near] >> sample[i].bit & 1) << i;
+            for (int i = 0; i < 64; ++i) v |= (t[probe[i].word] >> probe[i].bit & 1) << i;
             for (int inv = 0; inv < 2 && left > 0; ++inv) {
                 const int* other = matches.find(v ^ key ^ (0 - u64(inv)));
                 if (!other) continue;
@@ -677,7 +625,6 @@ class Walk {
                     if (a | b) rest.list.push_back(w);
                 }
                 if (!on || !off) break;  // covered by the two-gate forms
-                index(rest);
                 classify(rest, limit - 2, up2, down2);
                 int count = 0;
                 for (size_t i = 0, j = 0; i < up2.size(); ++i) {
@@ -696,24 +643,89 @@ class Walk {
         }
     }
 
+    // Whether the replacement keeps every output on every input pattern. Only blocks where the
+    // gate itself changes are simulated. Patterns of the first failing block join the sample.
+    bool holds(int k, const Move& m) {
+        if (exact) return true;
+        struct Step { int x, y; const u64 *p, *q, *old; u64 fp, fq; };
+        static thread_local std::vector<Step> cone;
+        static thread_local Ids place, ends;
+        cone.clear();
+        u64 made[3][BLOCK], now[BLOCK];
+        for (int from = 0; from < total; from += BLOCK) {
+            auto read = [&](int x, int w) {
+                if (x >= 0) return whole(x >> 1)[from + w] ^ (0 - u64(x & 1));
+                int t = -1 - x;
+                return made[t & 3][w] ^ (0 - u64(t >> 2));
+            };
+            for (int i = 0; i < m.gates; ++i)
+                for (int w = 0; w < BLOCK; ++w) made[i][w] = read(m.arg[i][0], w) & read(m.arg[i][1], w);
+            u64 diff = 0;
+            const u64* was = whole(k) + from;
+            for (int w = 0; w < BLOCK; ++w) { now[w] = read(m.root, w); diff |= now[w] ^ was[w]; }
+            if (!diff) continue;
+            if (cone.empty()) {
+                place.assign(g.size(), -1); ends.clear();
+                place[k] = 0;
+                cone.push_back({-1, -1, nullptr, nullptr, whole(k), 0, 0});
+                for (int j = k + 1; j < g.size(); ++j) {
+                    int x = g.a[j], y = g.b[j];
+                    if (place[x >> 1] < 0 && place[y >> 1] < 0) continue;
+                    place[j] = int(cone.size());
+                    cone.push_back({place[x >> 1], place[y >> 1], whole(x >> 1), whole(y >> 1), whole(j),
+                                    0 - u64(x & 1), 0 - u64(y & 1)});
+                }
+                for (int x : g.outs) if (place[x >> 1] >= 0) ends.push_back(place[x >> 1]);
+                flipped.resize(std::max(flipped.size(), cone.size() * BLOCK));
+                changed.resize(std::max(changed.size(), cone.size()));
+            }
+            std::memcpy(flipped.data(), now, sizeof now);
+            changed[0] = 1;
+            for (size_t j = 1; j < cone.size(); ++j) {
+                const Step& s = cone[j];
+                bool cx = s.x >= 0 && changed[s.x], cy = s.y >= 0 && changed[s.y];
+                changed[j] = 0;
+                if (!cx && !cy) continue;
+                const u64* p = cx ? &flipped[size_t(s.x) * BLOCK] : s.p + from;
+                const u64* q = cy ? &flipped[size_t(s.y) * BLOCK] : s.q + from;
+                const u64* o = s.old + from;
+                u64 *r = &flipped[j * BLOCK], delta = 0;
+                for (int w = 0; w < BLOCK; ++w) {
+                    r[w] = (p[w] ^ s.fp) & (q[w] ^ s.fq);
+                    delta |= r[w] ^ o[w];
+                }
+                changed[j] = delta != 0;
+            }
+            u64 wrong[BLOCK] = {}, any = 0;
+            for (int j : ends) if (changed[j])
+                for (int w = 0; w < BLOCK; ++w) any |= wrong[w] |= flipped[size_t(j) * BLOCK + w] ^ cone[j].old[from + w];
+            if (!any) continue;
+            int left = 4;
+            for (int w = 0, at = int(rng() % BLOCK); w < BLOCK && left; ++w, at = (at + 1) % BLOCK)
+                if (wrong[at]) { learn(unsigned(from + at) << 6 | unsigned(__builtin_ctzll(wrong[at]))); --left; }
+            return false;
+        }
+        return true;
+    }
+
 public:
-    uint64_t tried = 0, taken = 0, gained = 0;
+    uint64_t tried = 0, taken = 0, gained = 0, refuted = 0;
 
     Walk(const Circuit& c, int depth, const Settings& s, u64 seed)
-        : n(c.inputs), words(((1 << n) + 63) / 64), stride(words > NEAR ? words + HEAD : words),
+        : n(c.inputs), total(((1 << n) + 63) / 64), words(std::min(total, SAMPLE)), exact(total <= SAMPLE),
           cap(depth), set(s), rng(seed),
           end(Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(s.seconds))) {
-        for (int i = 0; i < HEAD; ++i) head_at.push_back(unsigned(rng() % words));
+        for (int w = 0; w < words; ++w) drawn.push_back(int(rng() % total));
         begin();
         Ids ids;
         for (int k = 0; k <= n; ++k) {
             int slot = get();
-            u64* t = data[slot];
-            u64 pattern = 0;
+            u64* t = large[slot];
+            u64 value = 0;
             // Inputs below six bits repeat their table to fill a word.
-            if (k && k <= 6) for (int j = 0; j < 64; ++j) pattern |= u64(j >> (k - 1) & 1) << j;
-            for (int w = 0; w < words; ++w) t[w] = k > 6 ? 0 - u64(w >> (k - 7) & 1) : pattern;
-            seal(slot);
+            if (k && k <= 6) for (int j = 0; j < 64; ++j) value |= u64(j >> (k - 1) & 1) << j;
+            for (int w = 0; w < total; ++w) t[w] = k > 6 ? 0 - u64(w >> (k - 7) & 1) : value;
+            sample(slot);
             ids.push_back(push(0, 0, 0, slot, digest(t)));
         }
         for (int k = n + 1; k < int(c.gates.size()); ++k) {
@@ -753,6 +765,7 @@ public:
             floor = uphill ? -std::max(0, low + set.growth - area()) : 0;
             int k = n + 1 + int(rng() % area());
             if (!resynthesize(k)) continue;
+            if (!holds(k, best)) { ++refuted; continue; }
             Graph next = rewrite(k, best);
             if (next.size() - g.size() > -floor || depth_of(next) > cap) { release(next); continue; }
             adopt(next);

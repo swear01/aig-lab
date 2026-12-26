@@ -18,9 +18,9 @@ from harness.relay_logic import Window, encode
 from harness.relay_native import Native
 
 
-def circuits(rng):
-    for n in (2, 3, 5, 6, 7, 8, 10, 12):
-        for _ in range(25):
+def circuits(rng, sizes=(2, 3, 5, 6, 7, 8, 10, 12), count=25):
+    for n in sizes:
+        for _ in range(count):
             inputs = list(range(1, n+1))
             gates = {k: (rng.randrange(2*k), rng.randrange(2*k)) for k in range(n+1, n+31)}
             graph = encode(inputs, [2*(n+30), 2*(n+29)+1, 2*(n+28)], gates)[0]
@@ -102,7 +102,8 @@ class NativeTest(unittest.TestCase):
         own = dict(steps=200, patience=200, growth=2, divisors=40, factors=100, outer=4, checks=16, selectors=3,
                    uphill=0.1, seconds=60)
         shrunk = 0
-        for graph in circuits(rng):
+        # Above 12 inputs the walk searches on sampled patterns and checks on all of them.
+        for graph in [*circuits(rng), *circuits(rng, (13, 14), 40)]:
             w = Window(graph)
             truth = "".join(f"{w.read(x):0{1 << len(w.inputs)}b}\n" for x in w.outputs).encode()
             for _ in range(3):
@@ -117,6 +118,7 @@ class NativeTest(unittest.TestCase):
                 shrunk += area < before["ands"]
         self.assertGreater(shrunk, 100)
         self.assertGreater(counts["walk_taken"], counts["walk_gained"])
+        self.assertGreater(counts["walk_refuted"], 0)
 
 
 @unittest.skipUnless(shutil.which("abc") and shutil.which("stdbuf"), "requires ABC and stdbuf")
