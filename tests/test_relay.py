@@ -1,5 +1,6 @@
 from collections import Counter
 import json
+import math
 from pathlib import Path
 import random
 import tempfile
@@ -8,7 +9,7 @@ import unittest
 from bench.verify import verify
 from harness.baseline_guest import bdd
 from harness.common import ROOT
-from harness.relay_guest import keep
+from harness.relay_guest import gain, keep
 from harness.relay_logic import Window, cpu_pairs, encode
 
 
@@ -21,6 +22,14 @@ class RelayTest(unittest.TestCase):
         for a, d in [(3, 2), (2, 4), (4, 3), (3, 2), (2, 3)]:
             keep(front, (b"graph", a, d))
         self.assertEqual([g[1:] for g in front], [(3, 2), (2, 3)])
+
+    def test_gain_is_the_weighted_fall_of_the_log_area(self):
+        front = [(b"", 100, 4), (b"", 80, 6)]
+        self.assertEqual(gain(front, (b"", 100, 4)), 0)
+        self.assertAlmostEqual(gain(front, (b"", 90, 5)), math.log(100 / 90) / 5)
+        # A new shallowest point counts as a halved area at its own depth only.
+        self.assertAlmostEqual(gain(front, (b"", 100, 3)), math.log(2) / 3)
+        self.assertAlmostEqual(gain(front, (b"", 60, 7)), math.log(80 / 60) / 7)
 
     def test_one_gate_resynthesis(self):
         # (a & b) & (a & c) -> (a & b) & c

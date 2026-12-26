@@ -21,6 +21,7 @@ Settings are under `shallow` in the batch configuration. `schedule` lists [stage
 order; each stage ends when the container has used that share of `cpu_seconds`.
 """
 
+from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
@@ -85,6 +86,7 @@ def search(binary, out, cfg, seed, depth, starts, seconds, wall):
 def run(cfg, mode, seed, starts, depth, work):
     began = time.monotonic()
     front, stages, counts = [], [], []
+    sources = defaultdict(Counter)
     for i, (stage, share) in enumerate(cfg["shallow"]["schedule"]):
         until = share * cfg["cpu_seconds"]
         wall = cfg["wall_seconds"] - (time.monotonic() - began)
@@ -100,12 +102,14 @@ def run(cfg, mode, seed, starts, depth, work):
         if stage == "relay":
             found, report = relay_guest.run(dict(cfg, cpu_seconds=until, wall_seconds=wall), mode, number, paths, depth)
             counts += report["counts"]
+            for name, values in report["sources"].items():
+                sources[name].update(values)
         else:
             found = search(ENGINE, work / f"stage-{i}", cfg, number, depth, paths, until - cpu(), wall)
         for graph in found:
             relay_guest.keep(front, graph)
         stages.append(dict(stage=stage, cpu=cpu(), front=sorted([d, a] for _, a, d in front)))
-    report = dict(counts=counts, stages=stages, cpu=cpu(), wall=time.monotonic() - began, cgroup=read_cgroup())
+    report = dict(counts=counts, sources=sources, stages=stages, cpu=cpu(), wall=time.monotonic() - began, cgroup=read_cgroup())
     return front, report
 
 

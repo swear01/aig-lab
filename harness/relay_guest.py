@@ -1,8 +1,9 @@
 """Wall-clock ABC and exact resynthesis relay. No model or truth file in the guest."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 from pathlib import Path
 import random
 import subprocess
@@ -27,6 +28,25 @@ def keep(front, graph):
     return True
 
 
+def gain(front, graph):
+    """Fall of the weighted log area (weight 1/d, as in front_score) if this graph joins the front.
+
+    A depth without a circuit so far counts as a halved area, the cap of front_score.
+    """
+    _, area, depth = graph
+    points = sorted((d, a) for _, a, d in front)
+    total = 0
+    for level in range(max(1, depth), max(depth, points[-1][0]) + 1):
+        old = min((a for d, a in points if d <= level), default=None)
+        if old is None:
+            total += math.log(2) / level
+        elif old <= area:
+            break
+        else:
+            total += min(math.log(2), math.log(old / max(1, area))) / level
+    return total
+
+
 def spread(front, depth, spent):
     """Least time served first, including a separate bucket for each shallow point."""
     eligible = [g for g in front if g[2] <= depth]
@@ -44,6 +64,9 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     long = cfg["extra_flows"]
     lock = Lock()
     spent = {False: Counter(), True: Counter()}
+    # Per ABC flow or kind of resynthesis step: how often it ran, how long, and what it added.
+    # "joint" steps try pairs of gates first and then single ones, so both share one entry.
+    sources = defaultdict(Counter)
     native = None
     if "native_flags" in cfg:
         from harness.relay_native import Native
@@ -108,15 +131,18 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     move = relay_joint.search(window, cfg, rng, deadline, stats) if joint else None
                     if move is None:
                         move = window.search(cfg, rng, "walk" if balanced else mode, deadline, stats, pairs)
+                seconds = time.monotonic() - began
                 with lock:
-                    spent[exact][bucket] += time.monotonic() - began
+                    spent[exact][bucket] += seconds
+                    sources["joint" if joint else "single"].update(runs=1, seconds=seconds)
                 if not move:
                     current = None
                     continue
                 trial, op = move
             else:
                 slow = rng.random() < cfg["long_probability"] and mode != "short"
-                flow = rng.choice(long if slow else flows).replace("{seed}", str(rng.getrandbits(cfg["seed_bits"])))
+                recipe = rng.choice(long if slow else flows)
+                flow = recipe.replace("{seed}", str(rng.getrandbits(cfg["seed_bits"])))
                 # A successful strash leaves that exact network in the ABC frame.
                 reuse = session and session.remaining and cached is current[0] and session.process
                 cached = None
@@ -141,13 +167,17 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     cached = trial[0]
                 except subprocess.TimeoutExpired:
                     stats["timeout"] += 1
+                    with lock:
+                        sources[recipe]["timeouts"] += 1
                     continue
                 except (subprocess.CalledProcessError, FileNotFoundError):
                     stats["unfinished"] += 1
                     continue
                 finally:
+                    seconds = time.monotonic() - began
                     with lock:
-                        spent[exact][bucket] += time.monotonic() - began
+                        spent[exact][bucket] += seconds
+                        sources[recipe].update(runs=1, seconds=seconds)
                 op = "long" if slow else "short"
             with lock:
                 if remaining_time() <= 0:
@@ -162,7 +192,10 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     continue
                 if archive and trial[2] > bucket:
                     stats["deeper"] += 1
+                source = sources[("joint" if joint else "single") if exact else recipe]
+                added = gain(front, trial)
                 if keep(front, trial):
+                    source.update(front=1, gain=added)
                     if archive:
                         archive.misses = 0
                     stats[op + "_front"] += 1
@@ -182,7 +215,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     with ThreadPoolExecutor(cfg["jobs"]) as pool:
         counts = list(pool.map(worker, range(cfg["jobs"])))
     report = dict(counts=counts, cpu=cpu(), wall=time.monotonic() - start,
-                  abc_depth_seconds=spent[False], exact_depth_seconds=spent[True])
+                  abc_depth_seconds=spent[False], exact_depth_seconds=spent[True],
+                  sources=sources)
     report["cgroup"] = read_cgroup()
     return front, report
 
