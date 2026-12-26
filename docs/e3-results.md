@@ -65,4 +65,4 @@ Athena 的 20 分鐘批次與 Valkyrie 的一小時試跑各為 15/15。只在 V
 
 - 來源為各主機核對後的 `usage.json`、CPU 前段的 `segment-audit`、協調端的 `round-*/summary.json` 和 `usage.json`。先確認每組狀態為 `verified`、預定題目與模型組合完整且唯一。排除 smoke、暫存與中止資料。一小時曲線核對每題最終值與稽核表相同。
 - 舊批次部分使用個人 API，部分轉用訂閱。`e3-api` 是批次名稱，不能當成實際扣款證明。帳本為估計，未涵蓋其他服務與帳號的使用。新 Astra 線只使用個人訂閱。
-- E3 的策略文字、工具與執行條件同時存在。這些結果既無法隔離 `aigblocks` 的貢獻，也不能替代 Astra Medium 的起點。下一步見[研究計畫](./plan.md)。
+- E3 的策略文字、工具與執行條件同時存在。這些結果既無法隔離 `aigblocks` 的貢獻，也不能替代 Astra Medium 的起點。後續研究見[研究計畫](./plan.md)。
