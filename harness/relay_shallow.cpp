@@ -20,6 +20,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <sys/mman.h>
 using namespace std;
 typedef uint64_t u64;
 typedef vector<int> Ints;
@@ -42,6 +43,11 @@ static bool expired() { return now() >= wall_end || process_cpu() >= cpu_end; }
 static int NI, NO;
 static size_t W;       // words per truth table
 static u64 LAST;       // valid bits of a word (inputs < 6)
+// Every table is followed by a copy of these words. Scans of many tables read them first, so
+// that most tables cost a few neighbouring cache lines. at = W + i addresses copy i.
+// Room for GATHER more follows, which a search with few relevant words fills with those.
+static const size_t HEAD = 32, GATHER = 64;
+static unsigned HEAD_AT[HEAD];
 
 // Structure only. Literal = 2 * node + complement; node 0 is constant false, then inputs, then gates.
 struct Net {
@@ -93,20 +99,57 @@ static void write_aiger(const Net &g, const string &path) {
 
 // Reference-counted truth tables of one thread.
 struct Tables {
+    static const size_t CHUNK = 1 << 21;  // bytes: one huge page
     vector<u64 *> data;
     Ints refs, unused;
+    void extend() {
+        // Tables a power of two apart would put the same word of every table into one cache set.
+        size_t bytes = (max<size_t>(8, W) + HEAD + GATHER) * 8, count = max<size_t>(1, CHUNK / bytes);
+        size_t total = (count * bytes + CHUNK - 1) / CHUNK * CHUNK;
+        char *p = (char *)aligned_alloc(CHUNK, total);
+        if (!p) throw bad_alloc();
+        madvise(p, total, MADV_HUGEPAGE);  // a hint; plain pages also work
+        for (size_t i = 0; i < count; i++) data.push_back((u64 *)(p + i * bytes)), refs.push_back(0);
+        for (size_t i = count; i > 0; i--) unused.push_back(data.size() - count + i - 1);
+    }
     int get() {
-        if (unused.empty()) {
-            u64 *p = (u64 *)aligned_alloc(64, max<size_t>(64, W * 8));
-            if (!p) throw bad_alloc();
-            data.push_back(p), refs.push_back(0), unused.push_back(data.size() - 1);
-        }
+        if (unused.empty()) extend();
         int s = unused.back();
         unused.pop_back();
         refs[s] = 1;
         return s;
     }
+    void seal(int s) { for (size_t i = 0; i < HEAD; i++) data[s][W + i] = data[s][HEAD_AT[i]]; }
     void drop(int s) { if (!--refs[s]) unused.push_back(s); }
+};
+
+// Hash map from u64 to int that empties in constant time.
+struct Flat {
+    struct Entry { u64 key; int value; unsigned round; };
+    vector<Entry> entries = vector<Entry>(1 << 12);
+    unsigned round = 1;
+    size_t used = 0;
+    void clear() {
+        used = 0;
+        if (!++round) fill(entries.begin(), entries.end(), Entry()), round = 1;
+    }
+    Entry &slot(u64 key) {
+        size_t i = key * 0x9e3779b97f4a7c15ull >> 20;
+        for (;; i++) {
+            Entry &e = entries[i & (entries.size() - 1)];
+            if (e.round != round || e.key == key) return e;
+        }
+    }
+    int *find(u64 key) { Entry &e = slot(key); return e.round == round ? &e.value : nullptr; }
+    void add(u64 key, int value) {  // keeps an earlier value
+        if (2 * used >= entries.size()) {
+            vector<Entry> old(2 * entries.size());
+            swap(old, entries);
+            for (const Entry &e : old) if (e.round == round) slot(e.key) = e;
+        }
+        Entry &e = slot(key);
+        if (e.round != round) e = {key, value, round}, used++;
+    }
 };
 
 struct Graph {
@@ -129,11 +172,13 @@ struct Move {
 
 struct Engine {
     Tables T;
+    Flat strash, byhash, matches;
     mt19937_64 rng;
     Graph g;
     vector<u64> spec;       // expected outputs, NO * W
-    vector<u64 *> scratch;
     Ints input_slot;
+    unordered_map<u64, long> failed;  // gate function and level -> depth step of the last failure
+    long depth_steps = 0;
     long tried = 0, taken = 0, made[4] = {};  // area steps; depth steps by kind
 
     double uniform() { return (rng() >> 11) * 0x1p-53; }
@@ -145,36 +190,42 @@ struct Engine {
     struct Builder {
         Engine &e;
         Graph h;
-        unordered_map<u64, int> strash, byhash;
-        Builder(Engine &e) : e(e) {
-            strash.reserve(4096), byhash.reserve(4096);
+        Flat &strash, &byhash;  // of the engine: only one builder is in use at a time
+        Builder(Engine &e) : e(e), strash(e.strash), byhash(e.byhash) {
+            strash.clear(), byhash.clear();
             for (int i = 0; i <= NI; i++) {
                 e.T.refs[e.input_slot[i]]++;
                 push(0, 0, 0, e.input_slot[i], digest(e.T.data[e.input_slot[i]]));
             }
         }
         static u64 digest(const u64 *t) {
-            u64 flip = t[0] & 1 ? LAST : 0, x = 0x9e3779b97f4a7c15ull, y = 0xc2b2ae3d27d4eb4full;
-            for (size_t w = 0; w < W; w++) {
-                x = (x ^ (t[w] ^ flip)) * 0xff51afd7ed558ccdull;
-                x ^= x >> 32;
-                y = (y << 23 | y >> 41) + x;  // rotated, so that regular differences do not cancel
+            const size_t LANES = 16;
+            u64 flip = t[0] & 1 ? LAST : 0, lane[LANES], x = 0x9e3779b97f4a7c15ull;
+            for (size_t i = 0; i < LANES; i++) lane[i] = (i + 1) * 0xc2b2ae3d27d4eb4full;
+            size_t w = 0;
+            // Multiply with carry: each step is one-to-one in the word and in the state.
+            for (; w + LANES <= W; w += LANES) for (size_t i = 0; i < LANES; i++) {
+                u64 v = lane[i] ^ t[w + i] ^ flip;
+                lane[i] = (v & 0xffffffffull) * 0xfe5cd6a5ull + (v >> 32);
             }
-            return x ^ y * 0x9fb21c651e98df25ull;
+            auto mix = [&](u64 v) { x = (x ^ v) * 0xff51afd7ed558ccdull, x ^= x >> 32; };
+            for (; w < W; w++) mix(t[w] ^ flip);
+            for (u64 v : lane) mix(v);
+            return x;
         }
         int push(int a, int b, int level, int slot, u64 hash) {
             h.a.push_back(a), h.b.push_back(b), h.level.push_back(level), h.slot.push_back(slot), h.hash.push_back(hash);
-            byhash.emplace(hash, h.size() - 1);
+            byhash.add(hash, h.size() - 1);
             return 2 * (h.size() - 1);
         }
         int same(const u64 *t, u64 hash, int level) {
-            auto it = byhash.find(hash);
-            if (it == byhash.end()) return -1;
-            const u64 *o = e.tab(h, it->second);
+            int *found = byhash.find(hash);
+            if (!found) return -1;
+            const u64 *o = e.tab(h, *found);
             u64 flip = (t[0] ^ o[0]) & 1 ? LAST : 0;
             for (size_t w = 0; w < W; w++) if ((t[w] ^ flip) != o[w]) return -1;
-            if (h.level[it->second] > level) { it->second = h.size(); return -1; }  // caller pushes the shallower copy
-            return 2 * it->second + (flip != 0);
+            if (h.level[*found] > level) { *found = h.size(); return -1; }  // caller pushes the shallower copy
+            return 2 * *found + (flip != 0);
         }
         // old: node of e.g with this gate and an unchanged function, or -1
         int land(int x, int y, int old = -1) {
@@ -182,8 +233,7 @@ struct Engine {
             if (!y || x == (y ^ 1)) return 0;
             if (y == 1 || x == y) return x;
             u64 key = u64(x) << 32 | unsigned(y);
-            auto it = strash.find(key);
-            if (it != strash.end()) return it->second;
+            if (int *known = strash.find(key)) return *known;
             int level = 1 + max(h.level[x >> 1], h.level[y >> 1]), slot;
             u64 hash;
             if (old >= 0) {
@@ -199,8 +249,11 @@ struct Engine {
             }
             int lit = same(e.T.data[slot], hash, level);
             if (lit >= 0) e.T.drop(slot);
-            else lit = push(x, y, level, slot, hash);
-            strash.emplace(key, lit);
+            else {
+                if (old < 0) e.T.seal(slot);
+                lit = push(x, y, level, slot, hash);
+            }
+            strash.add(key, lit);
             return lit;
         }
         void discard() { for (int s : h.slot) e.T.drop(s); }
@@ -314,6 +367,7 @@ struct Engine {
                 } else if (i > 6 && w >> (i - 7) & 1) v = ~0ull;
                 T.data[s][w] = v;
             }
+            T.seal(s);
         }
         load(golden);
         for (int x : g.outs) for (size_t w = 0; w < W; w++) spec.push_back(tab(g, x >> 1)[w] ^ (x & 1 ? LAST : 0));
@@ -356,57 +410,135 @@ struct Engine {
 
     // Input patterns where flipping node k changes an output. Also marks its fanout cone.
     struct Word { unsigned at; u64 on, off; };
-    vector<Word> care;
+    struct Cares : vector<Word> {
+        vector<u64> on, off;   // the same by word, unless the list is sparse
+        bool dense;
+        size_t near;           // leading entries that are copies
+        size_t first, count;   // where the copies are: at = first .. first + count - 1
+        bool complete;         // the copies cover the whole list
+        void index() {
+            for (near = 0; near < size() && (*this)[near].at >= W; ) near++;
+            if (complete) return;
+            dense = 4 * (size() - near) > W;
+            if (!dense) return;
+            on.assign(W, 0), off.assign(W, 0);
+            for (size_t i = near; i < size(); i++) on[(*this)[i].at] = (*this)[i].on, off[(*this)[i].at] = (*this)[i].off;
+        }
+    } care, rest;
+    vector<u64> flipped;   // cone tables of one block after the flip
+    vector<char> changed;
+    vector<u64> seen;      // observable patterns by word
+    const u64 *care_table; // of the observed gate
+    vector<Word> copies;
     void observe(int k) {
         int n = g.size();
         above.assign(n, 0);
-        above[k] = 1;
-        while ((int)scratch.size() < n + 1) scratch.push_back(nullptr);
-        auto row = [&](int i) {
-            if (!scratch[i]) scratch[i] = (u64 *)aligned_alloc(64, max<size_t>(64, W * 8));
-            return scratch[i];
-        };
-        vector<char> changed(n, 0);
-        changed[k] = 1;
-        u64 *r = row(k);
-        const u64 *t = tab(g, k);
-        for (size_t w = 0; w < W; w++) r[w] = t[w] ^ LAST;
+        // Fanout cone in topological order. Operands: position in the cone, or -1 for a table of g.
+        struct Step { int x, y; const u64 *p, *q, *old; u64 fp, fq; };
+        vector<Step> cone;
+        Ints place(n, -1);
+        auto add = [&](int j, Step s) { above[j] = 1, place[j] = cone.size(), cone.push_back(s); };
+        add(k, {});
         for (int j = k + 1; j < n; j++) {
             int x = g.a[j], y = g.b[j];
             if (!above[x >> 1] && !above[y >> 1]) continue;
-            above[j] = 1;
-            if (!changed[x >> 1] && !changed[y >> 1]) continue;
-            const u64 *p = changed[x >> 1] ? scratch[x >> 1] : tab(g, x >> 1);
-            const u64 *q = changed[y >> 1] ? scratch[y >> 1] : tab(g, y >> 1), *o = tab(g, j);
-            u64 fp = x & 1 ? LAST : 0, fq = y & 1 ? LAST : 0, diff = 0;
-            r = row(j);
-            for (size_t w = 0; w < W; w++) r[w] = (p[w] ^ fp) & (q[w] ^ fq), diff |= r[w] ^ o[w];
-            changed[j] = diff != 0;
+            add(j, {place[x >> 1], place[y >> 1], tab(g, x >> 1), tab(g, y >> 1), tab(g, j),
+                    x & 1 ? LAST : 0, y & 1 ? LAST : 0});
         }
-        u64 *c = row(n);
-        memset(c, 0, W * 8);
-        vector<char> seen(n, 0);
-        for (int x : g.outs) if (changed[x >> 1] && !seen[x >> 1]) {
-            seen[x >> 1] = 1;
-            const u64 *p = scratch[x >> 1], *o = tab(g, x >> 1);
-            for (size_t w = 0; w < W; w++) c[w] |= p[w] ^ o[w];
+        Ints ends;
+        for (int x : g.outs) if (above[x >> 1]) ends.push_back(place[x >> 1]);
+        sort(ends.begin(), ends.end());
+        ends.erase(unique(ends.begin(), ends.end()), ends.end());
+        // A block of words at a time, which fits the nearest cache. A gate whose operands do not
+        // change within the block does not change either.
+        const size_t BLOCK = 32;
+        int m = cone.size();
+        flipped.resize(m * BLOCK), changed.resize(m), seen.resize(W);
+        const u64 *t = care_table = tab(g, k);
+        care.clear(), care.near = 0;
+        for (size_t from = 0; from < W; from += BLOCK) {
+            size_t len = min(BLOCK, W - from);
+            for (size_t w = 0; w < len; w++) flipped[w] = t[from + w] ^ LAST;
+            changed[0] = 1;
+            for (int j = 1; j < m; j++) {
+                const Step &s = cone[j];
+                bool cx = s.x >= 0 && changed[s.x], cy = s.y >= 0 && changed[s.y];
+                changed[j] = 0;
+                if (!cx && !cy) continue;
+                const u64 *p = cx ? &flipped[s.x * BLOCK] : s.p + from;
+                const u64 *q = cy ? &flipped[s.y * BLOCK] : s.q + from, *o = s.old + from;
+                u64 *r = &flipped[j * BLOCK], diff = 0;
+                for (size_t w = 0; w < len; w++) r[w] = (p[w] ^ s.fp) & (q[w] ^ s.fq), diff |= r[w] ^ o[w];
+                changed[j] = diff != 0;
+            }
+            u64 c[BLOCK] = {};
+            for (int j : ends) if (changed[j]) {
+                const u64 *p = &flipped[j * BLOCK], *o = (j ? cone[j].old : t) + from;
+                for (size_t w = 0; w < len; w++) c[w] |= p[w] ^ o[w];
+            }
+            memcpy(&seen[from], c, len * 8);
+            for (size_t w = 0; w < len; w++)
+                if (c[w]) care.push_back({unsigned(from + w), c[w] & t[from + w], c[w] & ~t[from + w]});
         }
-        care.clear();
-        for (size_t w = 0; w < W; w++) if (c[w]) care.push_back({unsigned(w), c[w] & t[w], c[w] & ~t[w]});
-        // A few random words first reject most divisors at once.
-        for (size_t i = 0; i < min<size_t>(16, care.size()); i++) swap(care[i], care[i + pick(care.size() - i)]);
+    }
+    // Puts copies of some care words first, so that most divisors are rejected at once.
+    // Afterwards only gates outside the fanout cone and up to this level may be read at copies.
+    void focus(int limit) {
+        size_t words = care.size();
+        copies.clear();
+        care.complete = false;
+        if (4 * words > W && words > GATHER) {
+            care.first = W, care.count = HEAD;
+            const u64 *t = care_table;
+            for (size_t i = 0; i < HEAD; i++) if (u64 c = seen[HEAD_AT[i]]) {
+                u64 v = t[HEAD_AT[i]];
+                copies.push_back({unsigned(W + i), c & v, c & ~v});
+            }
+            for (size_t i = copies.size(); i < 16; i++) swap(care[i], care[i + pick(words - i)]);
+        } else {
+            care.first = W + HEAD, care.count = min(words, GATHER);
+            care.complete = care.count == words;
+            if (!care.complete) {
+                for (size_t i = 0; i < care.count; i++) swap(care[i], care[i + pick(words - i)]);
+                sort(care.begin(), care.begin() + care.count, [](const Word &x, const Word &y) { return x.at < y.at; });
+            }
+            for (size_t i = 0; i < care.count; i++)
+                copies.push_back({unsigned(care.first + i), care[i].on, care[i].off});
+            for (int d = 1; d < g.size(); d++) if (!above[d] && g.level[d] <= limit) {
+                u64 *t = tab(g, d);
+                for (size_t i = 0; i < care.count; i++) t[care.first + i] = t[care[i].at];
+            }
+        }
+        care.insert(care.begin(), copies.begin(), copies.end());
+        care.index();
     }
 
     // ---- resubstitution -----------------------------------------------------------------
     struct Factor { int lit, level; };
     // up: literals that are 1 on every on-pattern. down: literals that are 0 on every off-pattern.
-    void classify(const vector<Word> &words, const Ints &pool, int level, vector<Factor> &up, vector<Factor> &down) {
+    void classify(const Cares &words, const Ints &pool, int level, vector<Factor> &up, vector<Factor> &down) {
         up.clear(), down.clear();
+        u64 on[GATHER] = {}, off[GATHER] = {};
+        const size_t first = words.first, count = words.count;
+        for (size_t near = 0; near < words.near; near++)
+            on[words[near].at - first] = words[near].on, off[words[near].at - first] = words[near].off;
         for (int d : pool) {
             if (g.level[d] > level) continue;
-            const u64 *t = tab(g, d);
+            const u64 *t = tab(g, d), *h = t + first;
             u64 v0 = 0, v1 = 0, v2 = 0, v3 = 0;
-            for (const Word &w : words) {
+            for (size_t i = 0; i < count; i++)
+                v0 |= on[i] & ~h[i], v1 |= on[i] & h[i], v2 |= off[i] & h[i], v3 |= off[i] & ~h[i];
+            if (v0 && v1 && v2 && v3) continue;
+            if (words.complete) {
+            } else if (words.dense) {
+                const u64 *p = words.on.data(), *q = words.off.data();
+                for (size_t from = 0; from < W; from += 32) {
+                    for (size_t i = from, to = min(W, from + 32); i < to; i++)
+                        v0 |= p[i] & ~t[i], v1 |= p[i] & t[i], v2 |= q[i] & t[i], v3 |= q[i] & ~t[i];
+                    if (v0 && v1 && v2 && v3) break;
+                }
+            } else for (size_t i = words.near; i < words.size(); i++) {
+                const Word &w = words[i];
                 u64 x = t[w.at];
                 v0 |= w.on & ~x, v1 |= w.on & x, v2 |= w.off & x, v3 |= w.off & ~x;
                 if (v0 && v1 && v2 && v3) break;
@@ -420,29 +552,36 @@ struct Engine {
     u64 word(int lit, unsigned at) const { return tab(g, lit >> 1)[at] ^ (lit & 1 ? ~0ull : 0); }
 
     // Pairs x, y with x & y = 0 on the off set (conjunction), or x | y = 1 on the on set.
-    template <class F> void pairs(const vector<Word> &words, vector<Factor> &list, bool conjunction, F found) {
+    template <class F> void pairs(const Cares &words, vector<Factor> &list, bool conjunction, F found) {
         size_t cap = param("pair_factors");
         if (list.size() > cap) {
             for (size_t i = 0; i < cap; i++) swap(list[i], list[i + pick(list.size() - i)]);
             list.resize(cap);
         }
-        size_t n = list.size(), m = words.size();
+        size_t n = list.size(), m = words.complete ? words.near : words.size();
         if (n < 2 || !m) return;
-        vector<vector<u64>> rows(n);  // uncovered patterns of each factor
-        for (size_t i = 0; i < n; i++) {
-            const u64 *t = tab(g, list[i].lit >> 1);
-            u64 flip = list[i].lit & 1 ? ~0ull : 0;
-            rows[i].resize(m);
-            for (size_t j = 0; j < m; j++) {
-                u64 x = t[words[j].at] ^ flip;
-                rows[i][j] = conjunction ? words[j].off & x : words[j].on & ~x;
-            }
-        }
+        // Uncovered patterns of each factor in the first words, which reject most pairs.
+        const size_t FIRST = 16;
+        size_t head = min(m, FIRST);
+        auto left = [&](const Factor &f, const Word &w) {
+            u64 x = word(f.lit, w.at);
+            return conjunction ? w.off & x : w.on & ~x;
+        };
+        vector<u64> rows(n * FIRST, 0);
+        for (size_t i = 0; i < n; i++) for (size_t j = 0; j < head; j++) rows[i * FIRST + j] = left(list[i], words[j]);
         for (size_t i = 1; i < n; i++) for (size_t k = 0; k < i; k++) {
-            const u64 *p = rows[i].data(), *q = rows[k].data();
-            size_t j = 0;
-            for (; j < m; j++) if (p[j] & q[j]) break;
-            if (j == m) found(list[i], list[k]);
+            const u64 *p = &rows[i * FIRST], *q = &rows[k * FIRST];
+            u64 both = 0;
+            for (size_t j = 0; j < FIRST; j++) both |= p[j] & q[j];
+            if (both) continue;
+            if (words.dense && !words.complete) {
+                const u64 *c = conjunction ? words.off.data() : words.on.data();
+                const u64 *s = tab(g, list[i].lit >> 1), *t = tab(g, list[k].lit >> 1);
+                u64 fs = (list[i].lit & 1) == conjunction ? ~0ull : 0, ft = (list[k].lit & 1) == conjunction ? ~0ull : 0;
+                for (size_t from = 0; from < W && !both; from += 32)
+                    for (size_t j = from, to = min(W, from + 32); j < to; j++) both |= c[j] & (s[j] ^ fs) & (t[j] ^ ft);
+            } else for (size_t j = head; j < m && !both; j++) both = left(list[i], words[j]) & left(list[k], words[j]);
+            if (!both) found(list[i], list[k]);
         }
     }
 
@@ -470,6 +609,7 @@ struct Engine {
         for (const Word &w : care) on |= w.on, off |= w.off;
         if (!on || !off) { best = Move(), best.root = on ? 1 : 0, best.gain = 1, ties = 1; return true; }
         if (limit < 0) return false;
+        focus(limit);
         Ints pool;
         for (int d = 1; d < g.size(); d++) if (!above[d] && g.level[d] <= limit) pool.push_back(d);
         size_t cap = param("divisors");
@@ -511,7 +651,7 @@ struct Engine {
                 for (int t = 0; t < outer && t < (int)list.size(); t++) {
                     swap(list[t], list[t + pick(list.size() - t)]);
                     int p = list[t].lit;
-                    vector<Word> rest;
+                    rest.clear(), rest.first = care.first, rest.count = care.count, rest.complete = care.complete;
                     bool useful = false;
                     for (Word w : care) {
                         u64 x = word(p, w.at);
@@ -520,6 +660,7 @@ struct Engine {
                         if (w.on | w.off) rest.push_back(w);
                     }
                     if (!useful) continue;
+                    rest.index();
                     classify(rest, pool, limit - 2, u2, d2);
                     for (int inner = 0; inner < 2; inner++)
                         pairs(rest, inner ? d2 : u2, !inner, [&](const Factor &x, const Factor &y) {
@@ -542,15 +683,16 @@ struct Engine {
         struct Sample { unsigned at; int bit; };
         vector<Sample> sample;
         u64 key = 0;
+        int near = care.near;
         for (int i = 0; i < 64; i++) {
-            const Word &w = care[pick(care.size())];
+            const Word &w = care[pick(near >= 16 || care.complete ? near : care.size())];
             u64 c = w.on | w.off;
             for (int skip = pick(__builtin_popcountll(c)); skip; skip--) c &= c - 1;
             int bit = __builtin_ctzll(c);
             key |= (w.on >> bit & 1) << i;
             sample.push_back({w.at, bit});
         }
-        unordered_map<u64, int> seen;
+        matches.clear();
         int checks = param("xor_checks");
         for (int d : pool) {
             if (g.level[d] > limit - 2) continue;
@@ -558,17 +700,17 @@ struct Engine {
             u64 v = 0;
             for (int i = 0; i < 64; i++) v |= (t[sample[i].at] >> sample[i].bit & 1) << i;
             for (int inv = 0; inv < 2 && checks > 0; inv++) {
-                auto it = seen.find(v ^ key ^ (inv ? ~0ull : 0));
-                if (it == seen.end()) continue;
+                const int *other = matches.find(v ^ key ^ (inv ? ~0ull : 0));
+                if (!other) continue;
                 checks--;
-                const u64 *o = tab(g, it->second);
+                const u64 *o = tab(g, *other);
                 bool ok = true;
                 for (const Word &w : care) {
                     u64 x = t[w.at] ^ o[w.at] ^ (inv ? ~0ull : 0);
                     if ((w.on & ~x) | (w.off & x)) { ok = false; break; }
                 }
                 if (!ok) continue;
-                int x = 2 * d, y = 2 * it->second + inv;
+                int x = 2 * d, y = 2 * *other + inv;
                 Move m;
                 m.gates = 3;
                 m.arg[0][0] = x, m.arg[0][1] = y, m.arg[1][0] = x ^ 1, m.arg[1][1] = y ^ 1;
@@ -576,7 +718,7 @@ struct Engine {
                 m.root = Move::fresh(2);
                 offer(m, k, floor);
             }
-            seen.emplace(v, d);
+            matches.add(v, d);
         }
     }
 
@@ -588,7 +730,7 @@ struct Engine {
         for (int t = param("selectors"); t > 0; t--) {
             int s = pool[pick(pool.size())], data[2] = {-1, -1};
             for (int half = 0; half < 2; half++) {
-                vector<Word> rest;
+                rest.clear(), rest.first = care.first, rest.count = care.count, rest.complete = care.complete;
                 u64 on = 0, off = 0;
                 for (Word w : care) {
                     u64 x = word(2 * s + half, w.at);
@@ -596,6 +738,7 @@ struct Engine {
                     if (w.on | w.off) rest.push_back(w);
                 }
                 if (!on || !off) break;  // covered by the two-gate forms
+                rest.index();
                 classify(rest, pool, limit - 2, u2, d2);
                 size_t j = 0;
                 int n = 0;
@@ -758,6 +901,41 @@ struct Engine {
         return levels[0];
     }
 
+    // Bit i of x moves to bit 8 * i.
+    static u64 spread_bits(u64 x) {
+        x = (x | x << 28) & 0x0000000f0000000full;
+        x = (x | x << 14) & 0x0003000300030003ull;
+        return (x | x << 7) & 0x0101010101010101ull;
+    }
+
+    // Patterns of the cut in the on and off care sets, from every stride-th word.
+    vector<char> marks[3];
+    void patterns(const Ints &cut, size_t stride, vector<u64> &on, vector<u64> &off) {
+        int n = cut.size();
+        for (auto &m : marks) m.assign(size_t(1) << n, 0);
+        const u64 *table[16];
+        for (int i = 0; i < n; i++) table[i] = tab(g, cut[i]);
+        for (size_t at = care.near; at < care.size(); at += stride) {
+            const Word &w = care[at];
+            u64 value[16];
+            for (int i = 0; i < n; i++) value[i] = table[i][w.at];
+            for (int from = 0; from < 64; from += 8) {
+                if (!((w.on | w.off) >> from & 255)) continue;
+                // The cut patterns of eight assignments, a byte of each half per assignment.
+                u64 low = 0, high = 0;
+                for (int i = 0; i < min(n, 8); i++) low |= spread_bits(value[i] >> from & 255) << i;
+                for (int i = 8; i < n; i++) high |= spread_bits(value[i] >> from & 255) << (i - 8);
+                u64 kind = spread_bits(w.on >> from & 255) | spread_bits(w.off >> from & 255) << 1;
+                for (int i = 0; i < 64; i += 8)
+                    marks[kind >> i & 3][(low >> i & 255) | (high >> i & 255) << 8] = 1;
+            }
+        }
+        fill(on.begin(), on.end(), 0), fill(off.begin(), off.end(), 0);
+        for (size_t p = 0; p < size_t(1) << n; p++)
+            on[p >> 6] |= u64(marks[1][p]) << (p & 63), off[p >> 6] |= u64(marks[2][p]) << (p & 63);
+        if (n < 6) for (int s = 1 << n; s < 64; s *= 2) on[0] |= on[0] << s, off[0] |= off[0] << s;
+    }
+
     // Rebuild k as an arrival-balanced sum of products over a cut, using observability and
     // unreachable cut patterns as don't cares. Needs the care set left by resub(k).
     bool collapse(int k, Graph &out) {
@@ -780,39 +958,35 @@ struct Engine {
         // Early signals become the top variables, so they are split first.
         sort(cut.begin(), cut.end(), [&](int x, int y) { return g.level[x] > g.level[y]; });
         size_t m = n > 6 ? size_t(1) << (n - 6) : 1;
-        vector<u64> on(m, 0), off(m, 0);
-        for (const Word &w : care) {
-            u64 value[16];
-            for (int i = 0; i < n; i++) value[i] = tab(g, cut[i])[w.at];
-            for (u64 c = w.on | w.off; c; c &= c - 1) {
-                int bit = __builtin_ctzll(c);
-                unsigned p = 0;
-                for (int i = 0; i < n; i++) p |= (value[i] >> bit & 1) << i;
-                ((w.on >> bit & 1) ? on : off)[p >> 6] |= 1ull << (p & 63);
-            }
-        }
-        if (n < 6) for (int s = 1 << n; s < 64; s *= 2) on[0] |= on[0] << s, off[0] |= off[0] << s;
-        // Estimate the depth of both phases and build only the shallower one, if it helps.
+        vector<u64> on(m), off(m);
         vector<Cube> chosen;
-        int least = g.level[k], inverted = 0;
-        for (int phase = 0; phase < 2; phase++) {
-            vector<u64> upper(m);
-            for (size_t i = 0; i < m; i++) upper[i] = phase ? ~on[i] : ~off[i];
-            vector<Cube> cubes;
-            size_t limit = param("cubes");
-            cover(phase ? off : on, upper, n, cubes, limit);
-            if (cubes.size() > limit) continue;
-            Ints sum;
-            for (const Cube &q : cubes) {
-                Ints product;
-                for (int i = 0; i < n; i++) if ((q.pos | q.neg) >> i & 1) product.push_back(g.level[cut[i]]);
-                sum.push_back(tree_level(product));
+        int least = 0, inverted = 0;
+        const size_t sample = param("cut_sample");
+        // Patterns of every sample-th word first: most cuts already fail with these.
+        for (size_t stride = care.size() - care.near < 8 * sample ? 1 : sample; ; stride = 1) {
+            patterns(cut, stride, on, off);
+            // Estimate the depth of both phases and build only the shallower one, if it helps.
+            chosen.clear(), least = g.level[k], inverted = 0;
+            for (int phase = 0; phase < 2; phase++) {
+                vector<u64> upper(m);
+                for (size_t i = 0; i < m; i++) upper[i] = phase ? ~on[i] : ~off[i];
+                vector<Cube> cubes;
+                size_t limit = param("cubes");
+                cover(phase ? off : on, upper, n, cubes, limit);
+                if (cubes.size() > limit) continue;
+                Ints sum;
+                for (const Cube &q : cubes) {
+                    Ints product;
+                    for (int i = 0; i < n; i++) if ((q.pos | q.neg) >> i & 1) product.push_back(g.level[cut[i]]);
+                    sum.push_back(tree_level(product));
+                }
+                int level = tree_level(sum);
+                if (level < least || (chosen.size() && level == least && cubes.size() < chosen.size()))
+                    least = level, inverted = phase, chosen = cubes;
             }
-            int level = tree_level(sum);
-            if (level < least || (chosen.size() && level == least && cubes.size() < chosen.size()))
-                least = level, inverted = phase, chosen = cubes;
+            if (chosen.empty()) return false;
+            if (stride == 1) break;
         }
-        if (chosen.empty()) return false;
         Copy c(*this);
         Ints sum;
         for (const Cube &q : chosen) {
@@ -836,8 +1010,18 @@ struct Engine {
         double value = 1e18;
         shuffle(nodes.begin(), nodes.end(), rng);
         int samples = param("critical_samples");
+        // Most of the time went into gates that cannot be built earlier and that were tried before.
+        // Those that failed within the last depth_memory steps come last, and only while nothing works.
+        const int memory = param("depth_memory");
+        depth_steps++;
+        auto name = [&](int k) { return g.hash[k] + g.level[k] * 0x9e3779b97f4a7c15ull; };
+        auto stale = stable_partition(nodes.begin(), nodes.end(), [&](int k) {
+            auto it = failed.find(name(k));
+            return it == failed.end() || depth_steps - it->second > memory;
+        }) - nodes.begin();
+        long visited = 0;
         for (int k : nodes) {
-            if (samples <= 0 || expired()) break;
+            if (samples <= 0 || expired() || (visited++ >= stale && value < 1e18)) break;
             Graph trial[4];
             int n = 0, kind[4];
             if (balance(k, trial[n])) kind[n++] = 0;
@@ -845,12 +1029,14 @@ struct Engine {
             if (resub(k, g.level[k] - 1, INT_MIN / 2)) trial[n] = rewrite(k, best), kind[n++] = 2;
             if (collapse(k, trial[n])) kind[n++] = 3;
             samples -= n > 0;
+            if (memory && !n) failed[name(k)] = depth_steps;
             for (int i = 0; i < n; i++) {
                 double cost = trial[i].area() - area + exchange * (violations(trial[i], goal) - before) + 1e-3 * uniform();
                 if (cost < value) value = cost, chosen_kind = kind[i], swap(chosen, trial[i]);
                 release(trial[i]);
             }
         }
+        if (failed.size() > 100000) failed.clear();
         if (!chosen.size()) return false;
         made[chosen_kind]++;
         adopt(chosen);
@@ -977,6 +1163,10 @@ int main(int argc, char **argv) try {
     if (nets.empty()) throw runtime_error("no starting circuit");
     if (NI > 20) throw runtime_error("too many inputs");
     W = NI > 6 ? size_t(1) << (NI - 6) : 1, LAST = NI < 6 ? (1ull << (1 << NI)) - 1 : ~0ull;
+    {
+        mt19937_64 rng(1);
+        for (unsigned &at : HEAD_AT) at = rng() % W;
+    }
     {
         Engine e(0, nets[0]);
         for (const Net &net : nets) {
