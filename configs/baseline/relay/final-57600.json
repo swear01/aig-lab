@@ -1,0 +1,133 @@
+{
+  "purpose": "Method A with 32 times the compute on the 41 development cases of docs/protocol.md, section \u5beb\u7a0b\u5f0f\u8207\u76f4\u63a5\u89e3\u984c (issue 137). No model calls.",
+  "cases": [
+    "ex259",
+    "ex264",
+    "ex269",
+    "ex274",
+    "ex279",
+    "ex284",
+    "ex289",
+    "ex294",
+    "ex299",
+    "mul10x6",
+    "smul6x8",
+    "div9by5",
+    "sqrt14",
+    "square13",
+    "mix12",
+    "ex257",
+    "ex258",
+    "ex262",
+    "ex263",
+    "ex267",
+    "ex268",
+    "ex272",
+    "ex273",
+    "ex277",
+    "ex282",
+    "ex283",
+    "ex293",
+    "ex295",
+    "ex297",
+    "div11by5",
+    "mod8by7",
+    "mul9x7",
+    "sqrt15",
+    "sqrtrem12",
+    "square15",
+    "bcd14",
+    "div9",
+    "gfmul8",
+    "hash16",
+    "modmul7",
+    "sort4"
+  ],
+  "seeds": [
+    101,
+    102,
+    103
+  ],
+  "profiles": [
+    "joint"
+  ],
+  "cpu": "configs/resources/relay-4g.json",
+  "short": "configs/baseline/fast.json",
+  "long": "configs/baseline/cpu.json",
+  "long_probability": 0.005,
+  "flow_seconds": 10,
+  "wall_seconds": 43200,
+  "jobs": 4,
+  "abc_workers": 3,
+  "template_probability": 0.15,
+  "restart": 0.25,
+  "targets": 48,
+  "divisors": 1024,
+  "outer_literals": 4,
+  "growth": 2,
+  "walk_steps": 4,
+  "headline_probability": 0.5,
+  "seed_bits": 30,
+  "cpu_seconds": 57600,
+  "joint_windows": 16,
+  "joint_literals": 6,
+  "joint_probability": 0.5,
+  "native_flags": [
+    "-std=c++17",
+    "-O3",
+    "-march=native",
+    "-fPIC",
+    "-shared"
+  ],
+  "abc_session_flows": 128,
+  "shallow": {
+    "flags": [
+      "-std=c++17",
+      "-O3",
+      "-march=native",
+      "-pthread"
+    ],
+    "schedule": [
+      [
+        "relay",
+        0.25
+      ],
+      [
+        "shallow",
+        0.5
+      ],
+      [
+        "relay",
+        0.75
+      ],
+      [
+        "shallow",
+        1
+      ]
+    ],
+    "search": {
+      "pair_factors": 200,
+      "divisors": 1024,
+      "outer_factors": 6,
+      "xor_checks": 16,
+      "selectors": 3,
+      "balance_leaves": 24,
+      "expand_levels": 8,
+      "cut_leaves": 10,
+      "cubes": 40,
+      "critical_samples": 6,
+      "reach": 3,
+      "cleanup": 20,
+      "patience": 600,
+      "uphill": 2,
+      "start_probability": 0.1,
+      "dive_probability": 0.3,
+      "uphill_probability": 0.1,
+      "exchange_low": 0.3,
+      "exchange_high": 5,
+      "growth": 1.8,
+      "depth_bias": 1,
+      "stride": 0.1
+    }
+  }
+}
