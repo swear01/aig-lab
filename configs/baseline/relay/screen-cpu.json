@@ -101,7 +101,7 @@
   },
   "engine": {
     "repository": "https://github.com/swear01/AIG.git",
-    "commit": "77033da847cb0010e8a0ef4e3b805805743d174b",
+    "commit": "7f0cbebf3c0503ef38791fe254623ed59c255b22",
     "flags": [
       "-std=c++23",
       "-O3",
