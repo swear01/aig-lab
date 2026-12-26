@@ -6,6 +6,8 @@
         --best BEST.json --runs OLD=DIR NEW=DIR[+DIR...] [...] --out REPORT.json
 
 A method may join batches: each case of a later one replaces that whole case of the earlier ones.
+DIR may also be PART:PART[:...], the parts of one batch that ran on several hosts, where no run may occur twice.
+A part may name its seeds, as in PATH@101,102; then only these are read and need to be complete.
 
 f(d) is the smallest AND count at depth <= d. Depths run from the shallowest to the deepest
 point of the virtual best front B, each weighted 1/d; depth 0 is skipped. The ratio r(d) = min(f(d)/B(d), cap),
@@ -58,8 +60,22 @@ def score(front, best, cap):
     return math.exp(total / weights) - 1
 
 
-def load(folder):
-    """{case: {seed: points}} from a complete relay batch or function baseline batch."""
+def join(text):
+    """The runs of one batch from all its parts, PATH[@SEED,...][:...]."""
+    runs = {}
+    for part in text.split(":"):
+        path, given, seeds = part.partition("@")
+        for case, new in load(Path(path), [int(seed) for seed in seeds.split(",")] if given else None).items():
+            if new.keys() & runs.setdefault(case, {}).keys():
+                raise ValueError(f"a run of {case} occurs twice: {text}")
+            runs[case].update(new)
+    if len({frozenset(seeds) for seeds in runs.values()}) != 1:
+        raise ValueError(f"the cases have different seeds: {text}")
+    return runs
+
+
+def load(folder, seeds=None):
+    """{case: {seed: points}} from a complete relay batch or function baseline batch, or from these seeds of it."""
     record = read(folder / "batch.json")
     relay = "batch" not in record
     if record.get("refused_in") and not record.get("choice_ended"):
@@ -71,9 +87,11 @@ def load(folder):
     mode, = modes
     if any(len(set(cfg[k])) != len(cfg[k]) for k in ("cases", "seeds")):
         raise ValueError(f"repeated cases or seeds: {folder}")
+    if seeds is not None and (len(set(seeds)) != len(seeds) or not set(seeds) <= set(cfg["seeds"])):
+        raise ValueError(f"expected distinct seeds of the batch: {folder} {seeds}")
     runs = {}
     for case in cfg["cases"]:
-        for seed in cfg["seeds"]:
+        for seed in cfg["seeds"] if seeds is None else seeds:
             if relay:
                 run = read(folder / case / f"{mode}-{seed}/run.json")
                 front = run["front"]
@@ -171,7 +189,7 @@ def main():
         if args.best:
             parser.error("--best is an input of score")
         reference = fronts(args.archive) if args.archive else {}
-        best = virtual_best([load(Path(p)) for p in args.runs], reference, cfg["depth_limit"])
+        best = virtual_best([join(p) for p in args.runs], reference, cfg["depth_limit"])
         dump(out, dict(best=best, config=cfg, runs=args.runs, reference=bool(args.archive)))
         print(f"{len(best)} cases, sha256 {hashlib.sha256(out.read_bytes()).hexdigest()}")
         return
@@ -187,7 +205,7 @@ def main():
     for label, paths in pairs:
         batches[label] = {}
         for path in paths.split("+"):
-            runs = load(Path(path))
+            runs = join(path)
             if batches[label]:
                 if not runs.keys() <= batches[label].keys():
                     parser.error(f"{path} has cases that it cannot replace")

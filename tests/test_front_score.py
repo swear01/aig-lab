@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from harness.common import ROOT, dump, read
-from harness.front_score import compare, evaluate, load, pareto, score, settings, virtual_best
+from harness.front_score import compare, evaluate, join, load, pareto, score, settings, virtual_best
 
 CFG = settings(ROOT / "configs/baseline/score.json")
 
@@ -67,6 +67,24 @@ class FrontScoreTest(unittest.TestCase):
             dump(out / "a/joint-1/run.json", run)
             with self.assertRaises(ValueError):
                 load(out)
+
+    def test_join_parts_of_one_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Seeds 1 and 2 ran on one host and seed 3 on another; case b ran on a third.
+            for part, cases, done in (("x", "a", (1, 2)), ("y", "a", (3,)), ("z", "b", (1, 2, 3))):
+                for seed in done:
+                    folder = Path(tmp, part, cases, f"joint-{seed}")
+                    folder.mkdir(parents=True)
+                    dump(folder / "run.json", dict(seed=seed, mode="joint", front=[dict(ands=seed, depth=2, equivalent=True)]))
+                dump(Path(tmp, part, "batch.json"), dict(config=dict(profiles=["joint"], cases=[cases], seeds=[1, 2, 3])))
+            whole = {seed: [(2, seed)] for seed in (1, 2, 3)}
+            self.assertEqual(join(f"{tmp}/x@1,2:{tmp}/y@3:{tmp}/z"), {"a": whole, "b": whole})
+            self.assertEqual(join(f"{tmp}/z@1,2"), {"b": {1: [(2, 1)], 2: [(2, 2)]}})
+            for wrong in (f"{tmp}/x@1,2:{tmp}/x@2", f"{tmp}/x@1,2:{tmp}/z", f"{tmp}/z@4", f"{tmp}/z@1,1"):
+                with self.assertRaises(ValueError):
+                    join(wrong)
+            with self.assertRaises(FileNotFoundError):
+                join(f"{tmp}/x")
 
     def test_load_function_baseline(self):
         with tempfile.TemporaryDirectory() as tmp:
