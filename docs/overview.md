@@ -1,15 +1,21 @@
 # Overview
 
-**2026-12-22｜[E3 已停止派題](./e3-results.md)。[Astra Medium](./plan.md) 採單帳號自動出題，依核定預算執行。舊線不續派、不補跑。**
-
 ## What This Is
-Can an LLM improve its own problem-solving environment? The Astra study compares frozen environments on unseen function families under a fixed solving budget. The existing E series compares researcher-assisted versions. See the [proposal](./proposal.md).
+Should a strong model write a circuit minimization program, or solve each case itself? Method A is a software search that calls no model at run time. Method B (Freehand) lets the model work on each case directly, with A's program available. Both turn a function into an equivalent AIG and are scored on the whole front of AND count against depth.
+
+The comparison is in development: its cases were seen while A was built, so results cannot support or reject the main hypothesis. See the [proposal](./proposal.md#寫程式還是直接解題) and [protocol](./protocol.md#寫程式與直接解題). Current work is tracked in [issue #142](https://github.com/swear01/aig-lab/issues/142).
 
 ## Key Concepts / Domain
-- **Inner loop**: the solving LLM gets one case (semantics, `function.py`, bit order, depth target) and freely writes or changes tools. It never sees private truth tables, other runs, or research notes.
-- **Outer loop**: Astra uses development records to change the environment for the next snapshot. Researchers maintain the harness and independent evaluation, audit changes and record interventions. Held-out results stay isolated.
-- **E0 / E1**: frozen starting environments. Paired per model, same budget and permissions. See [protocol](./protocol.md).
-- **Infrastructure error**: a failure of the runner, Docker, limits or verifier. Never scored as a model failure.
+- **Front**: for each depth limit, the fewest ANDs of any verified circuit within it. `harness.front_score` weights shallow depths more; 0 is best, 1 is worst.
+- **Virtual best**: the best front over all entrants and known solutions, frozen before scoring.
+- **Kit**: the pinned copy of A's search program that B receives, without circuits, scores or case names. See the [environment](./environment.md#直接解題試跑).
+- **Refusal**: the provider declines a request. The run ends, is scored on its submitted circuits and is never repeated.
+- **Infrastructure error**: a failure of the runner, container, limits or verifier. Never scored as a model failure.
+
+## Earlier Studies
+Both are closed to dispatch and keep their own rules.
+- **E series**: researcher-assisted versions of the tool environment (E0 to E3), compared on the same cases. See the [closeout](./e3-results.md).
+- **Astra study**: an outer loop in which the model changes its own environment between frozen snapshots. See the [runbook](./astra-run.md).
 
 ## External Resources
 - IWLS 2026 contest benchmarks: https://github.com/alanminko/iwls2026-ls-contest

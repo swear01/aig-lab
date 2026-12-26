@@ -1,14 +1,24 @@
 # AIG Lab
 
-**2026-12-22｜[E3 已停止派題](./docs/e3-results.md)。[Astra Medium](./docs/plan.md) 採單帳號自動出題，依核定預算執行。舊線不續派、不補跑。**
+**強模型該用來寫一支化簡程式，還是直接下場解每一題？**
 
-研究 LLM 能否自主改進求解環境，讓同一模型在固定預算下，為未見函數合成更小且符合深度限制的等價 AIG。新 Astra 研究線由模型改進環境、研究者固定驗收與實驗框架。既有 E 系列保留原本的版本對照。
+題目是把一個函數合成等價的 AIG（只用 AND 與反相的電路），AND 越少、深度越淺越好。我們比較兩種做法：
 
-- [Astra 新題流與執行手冊](./docs/astra-run.md)
-- [研究提案與附錄](./docs/proposal.md)
-- [執行規格與驗收](./docs/protocol.md)
-- [實驗環境與隔離](./docs/environment.md)
-- [出題器與測試資料](./docs/families.md)
+| | A：純軟體搜尋 | B：直接解題（Freehand） |
+|---|---|---|
+| 解題時 | 只跑程式，不呼叫模型 | 模型全程參與，也能使用 A 的程式 |
+| 程式碼 | [`harness/`](./harness/) 的 `baseline*`、`relay*` | [`agentq/freehand/`](./agentq/freehand/) |
+
+兩邊的電路都由主機用全部輸入驗證，再依整條「深度對 AND 數」前緣計分，淺深度權重較高。
+
+**目前在開發階段。** 現有題目在開發 A 時已經看過，結果不能支持或推翻主假設。正式比較尚未開始，[還缺的條件](./docs/protocol.md#正式比較前還缺什麼)列在執行規格。進行中的工作見[任務總表 #142](https://github.com/swear01/aig-lab/issues/142)，研究討論見 [#88](https://github.com/swear01/aig-lab/issues/88)。
+
+- [研究提案](./docs/proposal.md#寫程式還是直接解題)
+- [執行規格與計分](./docs/protocol.md#寫程式與直接解題)
+- [B 的執行環境與隔離](./docs/environment.md#直接解題試跑)
+- [A 的搜尋方法與用法](./docs/structure.md#非-llm-基準)
+
+先前的研究已停止派題，紀錄保留：[E 系列結案](./docs/e3-results.md)、[Astra 自主研究](./docs/astra-run.md)。
 
 Agent 規則見 [AGENTS.md](./AGENTS.md)，目錄分工見 [docs/structure.md](./docs/structure.md)。容器資源只由 [configs/resources/](./configs/resources/) 決定。
 
@@ -25,6 +35,8 @@ python3 scripts/generate_cases.py --case umul-4
 [驗收原型](./bench/verify.py) 接收 AAG 或 binary AIGER 與獨立真值表，完整模擬組合電路，輸出反例、可達 AND 及深度。原型格式與容量限制見檔頭。
 
 ## 本機離線開發
+
+這節與下一節是 E 系列留下的單題工具，仍可用來重驗電路。
 
 [開發 runner](./bench/run.py) 每次處理一題、一個深度上限和一份候選。以下用出題器重建 7×7 無號乘法規格。只做 dry run 需要 Python，重驗另需本機真值表與既有圖檔。輸出存入私有目錄，請勿提交對話、答案、登入資料或主機日誌。
 

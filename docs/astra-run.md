@@ -1,6 +1,6 @@
 # Astra 自主研究執行手冊
 
-**2026-12-22｜[E3 已停止派題](./e3-results.md)。[Astra Medium](./plan.md) 採單帳號自動出題，依核定預算執行。舊線不續派、不補跑。**
+**正式評測已暫停，資料保留，不自動續派。** 本手冊保留當時的程序。目前的工作見[任務總表 #142](https://github.com/swear01/aig-lab/issues/142)。
 
 適用於[研究提案](proposal.md#astra-自主研究)、[執行規格](protocol.md#astra-自主研究)及[環境邊界](environment.md#astra-自主研究)。僅使用合併後乾淨的固定 commit。現有 E 系列仍用原本的 CLI 和配置，不可拿既有 high 成績當起點。
 

@@ -1,10 +1,13 @@
 # Plan
 
-## Current decision · 2026-12-22
+## Current work
 
-E3 dispatch is closed. Keep the drain markers and incomplete work intact. See [audited results](e3-results.md). Do not resume or backfill E3.
+[Issue #142](https://github.com/swear01/aig-lab/issues/142) lists every active task and links to its issue. Status is kept there, not here.
 
-The next study uses GPT-6.3 Astra Medium throughout, with a fixed minimal harness and separate development and sealed evaluation. The [proposal](proposal.md), [protocol](protocol.md), [environment](environment.md) and [runbook](astra-run.md) govern the study. Host-side [generation](families.md#astra-自動題流) samples new tasks after each freeze, with a separate RTL reference and exhaustive verification. The initial authorization covers one generated stream within the 19 slot-hour cap.
+- The study compares software search (A) with direct solving (B). The [proposal](proposal.md#寫程式還是直接解題), [protocol](protocol.md#寫程式與直接解題) and [environment](environment.md#直接解題試跑) govern it.
+- Model runs need explicit user authorization. The authorized batches are listed in [AGENTS.md](../AGENTS.md) and the protocol. Software search calls no model.
+- E3 dispatch is closed. Keep the drain markers and incomplete work intact, and do not resume or backfill. See the [audited results](e3-results.md).
+- The Astra study is paused and its data is kept. The [runbook](astra-run.md) describes its procedure.
 
 ## Historical E-series operations
 
