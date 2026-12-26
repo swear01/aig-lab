@@ -17,6 +17,10 @@ Two optional settings save time on depth steps. A gate that could not be rebuilt
 aside for the next `depth_memory` steps while its function and level stay the same, unless no
 other gate can be rebuilt. A cut is first judged by every `cut_sample`-th word of the tables.
 
+When no gate on the long paths can be rebuilt earlier, an attempt normally ends. With `retries` it
+goes on up to that many times: it first rebuilds up to `retry_moves` random gates at any cost, then
+takes `retry_walk` area steps that may add up to `uphill` gates each.
+
 Settings are under `shallow` in the batch configuration. `schedule` lists [stage, share] in
 order; each stage ends when the container has used that share of `cpu_seconds`.
 """
@@ -37,7 +41,8 @@ ENGINE = "/relay_shallow"
 COUNTS = {"pair_factors", "divisors", "outer_factors", "xor_checks", "selectors", "balance_leaves",
           "expand_levels", "cut_leaves", "cubes", "critical_samples", "reach", "cleanup", "patience", "uphill"}
 RATES = {"start_probability", "dive_probability", "uphill_probability"}
-OFF = {"depth_memory": 0, "cut_sample": 1}  # optional counts and the values that switch them off
+# Optional counts and the values that switch them off.
+OFF = {"depth_memory": 0, "cut_sample": 1, "retries": 0, "retry_moves": 0, "retry_walk": 0}
 SCALES = {"exchange_low", "exchange_high", "growth", "depth_bias", "stride"}
 
 

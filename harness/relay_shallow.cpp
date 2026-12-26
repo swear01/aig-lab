@@ -794,8 +794,9 @@ struct Engine {
         shuffle(made.begin(), made.end(), rng);
         return settle(c, k, tree(c.b, made), out);
     }
+    bool loose = false;  // accept rebuilt gates that are not earlier
     bool settle(Copy &c, int k, int lit, Graph &out) {
-        if (c.b.h.level[lit >> 1] >= g.level[k]) { c.b.discard(); return false; }
+        if (!loose && c.b.h.level[lit >> 1] >= g.level[k]) { c.b.discard(); return false; }
         // Don't cares may have changed the function of k.
         c.map[k] = lit, c.clean[k] = c.equal(k, lit);
         out = c.finish();
@@ -966,7 +967,7 @@ struct Engine {
         for (size_t stride = care.size() - care.near < 8 * sample ? 1 : sample; ; stride = 1) {
             patterns(cut, stride, on, off);
             // Estimate the depth of both phases and build only the shallower one, if it helps.
-            chosen.clear(), least = g.level[k], inverted = 0;
+            chosen.clear(), least = loose ? INT_MAX : g.level[k], inverted = 0;
             for (int phase = 0; phase < 2; phase++) {
                 vector<u64> upper(m);
                 for (size_t i = 0; i < m; i++) upper[i] = phase ? ~on[i] : ~off[i];
@@ -1052,6 +1053,19 @@ struct Engine {
         return n;
     }
 
+    // Rebuild up to `moves` random gates from wide cuts or late signals at any cost in area and depth.
+    void shake(int moves) {
+        if (!moves) return;
+        loose = true;
+        for (int i = 1 + pick(moves); i > 0 && g.area(); i--) {
+            int k = NI + 1 + pick(g.area());
+            Graph h;
+            observe(k);
+            if (pick(2) ? collapse(k, h) || expand(k, h) : expand(k, h) || collapse(k, h)) adopt(h);
+        }
+        loose = false;
+    }
+
     // One area step within the required depth. Equal-size changes are kept to move on.
     bool shrink(int depth, int slack) {
         if (!g.area()) return false;
@@ -1121,12 +1135,20 @@ static void work(int index, const Net &golden, int limit) {
         e.load(net);
         int dry = 0;
         double exchange = param("exchange_low") * pow(param("exchange_high") / param("exchange_low"), e.uniform());
-        int served = goal, aim = e.g.depth();
+        int served = goal, aim = e.g.depth(), retries = param("retries");
         bool ok = true;
         while (e.g.depth() > goal && !expired()) {
             int depth = e.g.depth();
             if (depth <= aim) aim = depth - 1 - int(param("stride") * depth * e.uniform());
-            if (!e.deepen_less(max(goal, aim), exchange) || e.g.area() > grow * max(1, area_near(depth - 1))) { ok = false; break; }
+            bool stuck = !e.deepen_less(max(goal, aim), exchange);
+            if (stuck && retries-- > 0) {
+                // No gate can be rebuilt earlier: change the structure and go on from there.
+                e.failed.clear();
+                e.shake(param("retry_moves"));
+                for (int i = param("retry_walk"); i > 0 && !expired(); i--) e.shrink(e.g.depth(), e.pick(int(param("uphill")) + 1));
+                continue;
+            }
+            if (stuck || e.g.area() > grow * max(1, area_near(depth - 1))) { ok = false; break; }
             for (int i = param("cleanup"); i > 0; i--) e.shrink(max(goal, aim), 0);
             if (e.g.depth() < depth) record(e);
         }
