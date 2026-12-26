@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "relay_aiger.h"
+#include "relay_walk.h"
 
 namespace {
 using Word = uint64_t;
@@ -499,6 +500,28 @@ extern "C" int search_v3(const char* data, size_t size, const int* args, uint32_
         if (graph.size() > capacity) return -1;
         stats[6] = area;
         stats[7] = depth;
+        std::copy(graph.begin(),graph.end(),output);
+        return int(graph.size());
+    } catch (...) { return -1; }
+}
+
+static walk::Settings walk_settings(const int* args, double uphill, double seconds) {
+    return {args[0],args[1],args[2],args[3],args[4],args[5],args[6],args[7],uphill,seconds};
+}
+
+// Random walk on a resident graph, see relay_walk.h. Returns the smallest graph seen.
+extern "C" int walk_v1(const char* data, size_t size, const int* args, double uphill, int depth, uint64_t seed,
+                       double seconds, uint64_t* stats, char* output, size_t capacity) {
+    try {
+        walk::Walk w(Circuit(data,size),depth,walk_settings(args,uphill,seconds),seed);
+        int area, reached;
+        auto graph = w.run().encode(area,reached);
+        if (graph.size() > capacity) return -1;
+        stats[0] = area;
+        stats[1] = reached;
+        stats[2] = w.tried;
+        stats[3] = w.taken;
+        stats[4] = w.gained;
         std::copy(graph.begin(),graph.end(),output);
         return int(graph.size());
     } catch (...) { return -1; }

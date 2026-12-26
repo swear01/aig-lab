@@ -28,9 +28,11 @@ struct Move {
     int extension = -1;
 };
 struct Circuit {
-    int inputs;
+    int inputs = 0;
     std::vector<Gate> gates;
     Ids roots;
+
+    Circuit() = default;
 
     Circuit(const char* data, size_t size) {
         std::string_view rest(data,size);
