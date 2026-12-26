@@ -2,10 +2,10 @@
 
     python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out DIR [--data DIR] [--cases NAME ...]
 
-No search runs. The config names the cases and the file of circuit templates (harness/function_aig.py).
+No search runs. The config names the cases and the file of circuit templates, see harness/function_aig.py.
 DIR/CASE/starts holds the graphs. DIR/CASE/starts-0/run.json holds their front and the CPU seconds of the
 translation. The same version always gives the same circuits, so there is one run per case and
-front_score's interval has no width.
+front_score's interval has no width. If a case fails, the batch is not complete; run it again in a new folder.
 """
 
 import argparse

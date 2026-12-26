@@ -175,7 +175,7 @@ def main():
         parser.error("--source and source_seed must be used together")
     if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
         parser.error("expected positive CPU seconds")
-    if cfg.get("charge_compile", False) not in (True, False) or cfg.get("charge_compile") and (
+    if type(cfg.get("charge_compile", False)) is not bool or cfg.get("charge_compile") and (
             args.source or "cpu_seconds" not in cfg):
         parser.error("charge_compile is true or false and needs cpu_seconds and no --source")
     if args.data and not args.data.is_dir():
