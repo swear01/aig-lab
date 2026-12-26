@@ -89,14 +89,9 @@ def load(folder, seeds=None):
         raise ValueError(f"repeated cases or seeds: {folder}")
     if seeds is not None and (len(set(seeds)) != len(seeds) or not set(seeds) <= set(cfg["seeds"])):
         raise ValueError(f"expected distinct seeds of the batch: {folder} {seeds}")
-    # A Freehand batch split over hosts lists every case and seed, and notes which ones each start was to run.
-    starts = record.get("starts", [])
-    split = {(case, seed) for start in starts for case in start.get("cases") or cfg["cases"] for seed in start.get("seeds", cfg["seeds"])}
     runs = {}
     for case in cfg["cases"]:
         for seed in cfg["seeds"] if seeds is None else seeds:
-            if starts and all(start.get("cases") for start in starts) and (case, seed) not in split:
-                continue
             if relay:
                 run = read(folder / case / f"{mode}-{seed}/run.json")
                 front = run["front"]
