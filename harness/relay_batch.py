@@ -174,8 +174,8 @@ def main():
         parser.error("expected nonnegative integer search parameters")
     if resources["gpus"]:
         parser.error("CPU profile required")
-    if not 0 < cfg["abc_workers"] < cfg["jobs"] or cfg["jobs"] != resources["cpus"]:
-        parser.error("reserve workers for ABC and exact search within the CPU profile")
+    if not cfg["abc_workers"] < cfg["jobs"] or cfg["jobs"] != resources["cpus"]:
+        parser.error("reserve a worker for exact search within the CPU profile")
     if any(cfg[k] <= 0 for k in ("wall_seconds", "flow_seconds", "targets", "divisors", "walk_steps")):
         parser.error("positive budgets and window sizes required")
     if set(cfg["profiles"]) - {"short", "mixed", "delete", "greedy", "neutral", "walk", "spread", "joint"}:
