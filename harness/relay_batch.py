@@ -176,6 +176,8 @@ def main():
         parser.error("CPU profile required")
     if not cfg["abc_workers"] < cfg["jobs"] or cfg["jobs"] != resources["cpus"]:
         parser.error("reserve a worker for exact search within the CPU profile")
+    if not cfg["abc_workers"] and {"short", "mixed"} & set(cfg["profiles"]):
+        parser.error("short and mixed run ABC flows on every worker")
     if any(cfg[k] <= 0 for k in ("wall_seconds", "flow_seconds", "targets", "divisors", "walk_steps")):
         parser.error("positive budgets and window sizes required")
     if set(cfg["profiles"]) - {"short", "mixed", "delete", "greedy", "neutral", "walk", "spread", "joint"}:

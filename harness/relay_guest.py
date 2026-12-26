@@ -65,6 +65,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     lock = Lock()
     spent = {False: Counter(), True: Counter()}
     # Per ABC flow or kind of resynthesis step: how often it ran, how long, and what it added.
+    # "joint" steps try pairs of gates first and then single ones, so both share one entry.
     sources = defaultdict(Counter)
     native = None
     if "native_flags" in cfg:

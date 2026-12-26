@@ -139,7 +139,7 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 
 - 指定 `native_flags` 時，批次在第一組核心上，用相同映像內的 g++ 編譯一次。輸出目錄保存原始碼、標頭與共享庫，`batch.json` 記錄映像、命令和三個 SHA-256。編譯不計入每次搜尋額度，使用本機指令集的二進位檔不可跨機沿用。原生版支援 `walk`、`spread`、`joint`。
 - `relay_native.cpp` 透過 ctypes 在 GIL 外解碼、模擬、篩選因子、配對、估算可刪節點與重新編碼。AND 真值以 64 位元字分段，未滿一字時重複輸入樣式。只重算翻轉後受影響的扇出。每個工作執行緒獨立持有記憶體和亂數狀態；n 個輸入時，真值表及暫存每節點合計最多約 16 × ⌈2ⁿ / 64⌉ bytes，20 輸入的大圖可能先耗盡記憶體，請勿把驗收器的格式上限當作可用容量。前緣仍由 Python 共享。候選順序與 Python 不同；相同種子不保證走相同路徑。
-- `abc_workers` 決定 ABC 的核心數，其餘做重合成。設為 0 就完全不跑 ABC 流程。`run.json` 的 `sources` 記錄每條 ABC 流程和兩種重合成（`single`、`joint`）的執行次數、牆鐘秒、逾時、進入前緣的次數，以及 `gain`：該電路讓前緣各深度 ln(AND) 下降的量，以 1/d 加權，單一深度最多算 ln 2。`gain` 只算當下的進步，不算後續接力的功勞；比較設定仍要用 `front_score`。指定 `abc_session_flows` 時，每個 ABC worker 在有限次數內重用一個 ABC 行程。若直接沿用剛產出的網路，省去下一次讀入；切換起點則重讀。逾時、出錯或到達次數上限會重新啟動。沒有這兩項加速設定的舊設定檔維持原有執行方式。
+- `abc_workers` 決定 ABC 的核心數，其餘做重合成。設為 0 就完全不跑 ABC 流程，此時不能用 `short`、`mixed`。`run.json` 的 `sources` 記錄每條 ABC 流程和兩種重合成步驟（`single`；`joint` 先試雙根，不成再試單根，合記一筆）的執行次數、牆鐘秒、逾時、進入前緣的次數，以及 `gain`：該電路讓前緣各深度 ln(AND) 下降的量，以 1/d 加權，單一深度最多算 ln 2。`gain` 只算當下的進步，不算後續接力的功勞；比較設定仍要用 `front_score`。指定 `abc_session_flows` 時，每個 ABC worker 在有限次數內重用一個 ABC 行程。若直接沿用剛產出的網路，省去下一次讀入；切換起點則重讀。逾時、出錯或到達次數上限會重新啟動。沒有這兩項加速設定的舊設定檔維持原有執行方式。
 - 主機仍以 `bench/verify.py` 核對所有輸出。可在同一映像內指定 `AIG_RELAY_LIBRARY` 為編出的共享庫路徑，再跑 `python3 -B -m unittest discover -s tests -p 'test_relay*.py'`，對照隨機小圖的可觀察性、深度及配對判斷。每 CPU 秒吞吐量以 `run.json` 各 worker 的 `targets`、`short + long` 分別加總再除以 `cpu`；`windows` 是額外雙根視窗，不計入單根 target。
 
 ### 淺深度重合成
