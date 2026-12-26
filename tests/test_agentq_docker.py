@@ -59,6 +59,13 @@ class ErrorTests(unittest.TestCase):
             docker.shell = lambda *_: b"done 3"
             self.assertEqual(docker.poll("a", "1", "1"), ("done", 3))
 
+    def test_task_folders_may_run_programs_with_every_runtime(self):
+        docker, seen = Docker(CFG, "probe"), []
+        docker.call = lambda method, path, body=None, **_: seen.append(body)
+        docker.create("a", "python", 64)
+        tmpfs = next(body for body in seen if body)["HostConfig"]["Tmpfs"]  # Docker adds noexec unless told otherwise.
+        self.assertTrue(all("exec" in options.split(",") for options in tmpfs.values()), tmpfs)
+
 
 @unittest.skipUnless(ready(), "needs local Docker with cgroup v2 and python:3.12-slim")
 class DockerTests(unittest.TestCase):
