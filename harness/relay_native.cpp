@@ -527,6 +527,22 @@ extern "C" int walk_v1(const char* data, size_t size, const int* args, double up
     } catch (...) { return -1; }
 }
 
+// Differential-test interface: the graph as the walk holds it, as fanin literals of each gate, and
+// then the observable patterns of each gate. Returns the number of gates.
+extern "C" int walk_care(const char* data, size_t size, uint64_t* out, size_t capacity) {
+    try {
+        walk::Walk w(Circuit(data,size),0,walk::Settings{},0);
+        Circuit c = w.save();
+        size_t used = 0;
+        auto put = [&](uint64_t x) { if (used == capacity) throw std::length_error("out"); out[used++] = x; };
+        for (int x : c.roots) put(x);
+        for (int k = c.inputs+1; k < int(c.gates.size()); ++k) { put(c.gates[k].a); put(c.gates[k].b); }
+        for (int k = c.inputs+1; k < int(c.gates.size()); ++k)
+            for (uint64_t x : w.observe(k)) put(x);
+        return w.area();
+    } catch (...) { return -1; }
+}
+
 // Differential-test interface: compare full care, factor eligibility, pair
 // legality and required level against the Python oracle for arbitrary queries.
 extern "C" int probe(const char* data, size_t size, int u, int v, int x, int y,

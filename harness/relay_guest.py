@@ -98,6 +98,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         cached = None
         bucket = None
         steps = 0
+        paired = walked = 0  # seconds of pair steps and of walks
         src, dst = Path(f"/work/{index}.aig"), Path(f"/work/{index}-out.aig")
         while remaining_time() > 0:
             if current is None or steps >= cfg["walk_steps"] or rng.random() < cfg["restart"]:
@@ -123,7 +124,11 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     archive.misses += 1
                 deadline = time.monotonic() + remaining_time()
                 joint = mode == "joint" and rng.random() < cfg["joint_probability"]
-                if native:
+                walk = "walk" in cfg and paired >= cfg["walk"]["pair_share"] * (paired + walked)
+                if walk:
+                    joint = False
+                    move = native.walk(current[0], current[2], cfg["walk"], rng, deadline, stats)
+                elif native:
                     move = native.step(current[0], cfg, rng, deadline, stats, joint,
                                        explore=not archive or archive.ready)
                 else:
@@ -132,9 +137,14 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     if move is None:
                         move = window.search(cfg, rng, "walk" if balanced else mode, deadline, stats, pairs)
                 seconds = time.monotonic() - began
+                if walk:
+                    walked += seconds
+                else:
+                    paired += seconds
+                kind = "walk" if walk else "joint" if joint else "single"
                 with lock:
                     spent[exact][bucket] += seconds
-                    sources["joint" if joint else "single"].update(runs=1, seconds=seconds)
+                    sources[kind].update(runs=1, seconds=seconds)
                 if not move:
                     current = None
                     continue
@@ -192,7 +202,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     continue
                 if archive and trial[2] > bucket:
                     stats["deeper"] += 1
-                source = sources[("joint" if joint else "single") if exact else recipe]
+                source = sources[kind if exact else recipe]
                 added = gain(front, trial)
                 if keep(front, trial):
                     source.update(front=1, gain=added)

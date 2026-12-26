@@ -66,8 +66,10 @@ def prepare(cfg, out, source):
 
 
 def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False,
-                 source="relay_native.cpp", headers=("relay_aiger.h",), binary="relay_native.so"):
+                 source="relay_native.cpp", headers=("relay_aiger.h", "relay_walk.h"), binary="relay_native.so"):
     """Build on this host inside the pinned solver image; retain the exact input and ELF."""
+    # An older checkout may lack a later header.
+    headers = [name for name in headers if (root / "harness" / name).exists()]
     for name in (source, *headers):
         (out / name).write_bytes((root / "harness" / name).read_bytes())
     command = ["g++", *flags, f"/build/{source}", "-o", f"/build/{binary}"]
@@ -75,7 +77,7 @@ def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, 
         subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
                         "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
                         "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
-    parts = [("source", source), ("binary", binary), *(("header", name) for name in headers)]
+    parts = [("source", source), ("binary", binary), *((name, name) for name in headers)]
     return dict(command=command, **{f"{part}_sha256": hashlib.sha256((out / name).read_bytes()).hexdigest()
                                     for part, name in parts})
 

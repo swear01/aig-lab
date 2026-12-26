@@ -76,6 +76,48 @@ class NativeTest(unittest.TestCase):
         for k in ("targets", "windows", "pairs", "delete", "shrink", "joint_shrink"):
             self.assertGreater(counts[k], 0)
 
+    def test_walk_observability(self):
+        for graph in circuits(random.Random(11)):
+            inputs, outputs = len(Window(graph).inputs), len(Window(graph).outputs)
+            words = ((1 << inputs) + 63) // 64
+            out = (C.c_uint64 * (outputs + 40 * (2 + words)))()
+            area = self.backend.lib.walk_care(graph, len(graph), out, len(out))
+            self.assertGreaterEqual(area, 0)
+            # Write the gates in the order of the walk, so that both sides number them alike.
+            data = f"aig {inputs + area} {inputs} 0 {outputs} {area}\n".encode()
+            data += b"".join(b"%d\n" % x for x in out[:outputs])
+            for i in range(area):
+                a, b = sorted(out[outputs + 2 * i:outputs + 2 * i + 2], reverse=True)
+                for delta in (2 * (inputs + 1 + i) - a, a - b):
+                    data += bytes([delta] if delta < 128 else [delta & 127 | 128, delta >> 7])
+            w = Window(data)
+            for i in range(area):
+                at = outputs + 2 * area + i * words
+                care = int.from_bytes(bytes((C.c_uint64 * words)(*out[at:at + words])), "little") & w.mask
+                self.assertEqual(care, w.care(inputs + 1 + i))
+
+    def test_walk_keeps_function_and_depth(self):
+        rng = random.Random(5)
+        counts = Counter()
+        own = dict(steps=200, patience=200, growth=2, divisors=40, factors=100, outer=4, checks=16, selectors=3,
+                   uphill=0.1, seconds=60)
+        shrunk = 0
+        for graph in circuits(rng):
+            w = Window(graph)
+            truth = "".join(f"{w.read(x):0{1 << len(w.inputs)}b}\n" for x in w.outputs).encode()
+            for _ in range(3):
+                before = verify(graph, truth)
+                (graph, area, depth), _ = self.backend.walk(graph, before["depth"], own, rng,
+                                                            time.monotonic() + 60, counts)
+                after = verify(graph, truth)
+                self.assertTrue(after["equivalent"])
+                self.assertEqual((area, depth), (after["ands"], after["depth"]))
+                self.assertLessEqual(depth, before["depth"])
+                self.assertLessEqual(area, before["ands"])
+                shrunk += area < before["ands"]
+        self.assertGreater(shrunk, 100)
+        self.assertGreater(counts["walk_taken"], counts["walk_gained"])
+
 
 @unittest.skipUnless(shutil.which("abc") and shutil.which("stdbuf"), "requires ABC and stdbuf")
 class SessionTest(unittest.TestCase):
