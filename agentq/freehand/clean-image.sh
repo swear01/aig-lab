@@ -5,5 +5,5 @@ set -euo pipefail
 name=clean-$$
 docker create --name "$name" "$1" true >/dev/null
 trap 'docker rm "$name" >/dev/null' EXIT
-docker export "$name" | tar --delete --wildcards --no-wildcards-match-slash -f - opt root/.local usr/local/bin/lsils-cxx 'usr/local/lib/python3*/dist-packages/aig_lab.pth' .dockerenv |
+docker export "$name" | tar --delete --wildcards --no-wildcards-match-slash -f - opt 'root/.loca*' usr/local/bin/lsils-cxx 'usr/local/lib/python3*/dist-packages/aig_lab.pth' .dockerenv |
 docker import --change 'ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' --change 'WORKDIR /work' - "$2"

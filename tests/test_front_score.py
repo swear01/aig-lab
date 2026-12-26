@@ -84,7 +84,7 @@ class FrontScoreTest(unittest.TestCase):
             path = Path(tmp, "z", "batch.json")  # Its configuration may list cases that ran elsewhere.
             record = json.loads(path.read_text())
             record["config"]["cases"] = ["a", "b"]
-            dump(path, record | dict(starts=[dict(cases=["b"])]))
+            dump(path, record | dict(starts=[dict(cases=["b"], seeds=[1, 2, 3])]))
             self.assertEqual(join(f"{tmp}/x@1,2:{tmp}/y@3:{tmp}/z"), {"a": whole, "b": whole})
             for wrong in (f"{tmp}/x@1,2:{tmp}/x@2", f"{tmp}/x@1,2:{tmp}/z", f"{tmp}/z@4", f"{tmp}/z@1,1"):
                 with self.assertRaises(ValueError):
