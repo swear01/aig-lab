@@ -47,6 +47,8 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
 - `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
+- 只比起點、不跑搜尋：`python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out NEW_DIR`，輸出可直接交給 `front_score`，並記錄每題翻譯的 CPU 秒。repo 外的題目用 `--data DIR` 加入，`relay_batch` 也支援。
+- 比較不同版本的翻譯程式接上搜尋後的成績時，在 relay 設定加 `"charge_compile": true`：翻譯用掉的 CPU 秒會從該題的 `cpu_seconds` 扣掉。`--versions` 的各版本共用同一批起點，不能用來比較翻譯程式；請從各自的 checkout 分別送批次。
 - 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推、平方的兩位元摺疊、乘法低位欄先收成一列。
 - `configs/baseline/templates-calibration.json` 與 `templates-general.json` 用同一搜尋設定和三個種子比較樣板。後者的函數在 `data/templates`，不屬於校準題，用來檢查樣板是否通用。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
@@ -137,9 +139,18 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 
 以 `configs/baseline/relay/screen-native.json` 取代 `screen.json` 可跑相同題單、種子與額度的原生版。這是另一個搜尋版本，請勿混入同一輪。另有兩題五種子的 `speed-control.json`、`speed-native.json`，兩者都沿用長跑版的單次 ABC 上限。
 
-- 指定 `native_flags` 時，批次在第一組核心上，用相同映像內的 g++ 編譯一次。輸出目錄保存原始碼、標頭與共享庫，`batch.json` 記錄映像、命令和三個 SHA-256。編譯不計入每次搜尋額度，使用本機指令集的二進位檔不可跨機沿用。原生版支援 `walk`、`spread`、`joint`。
+- 指定 `native_flags` 時，批次在第一組核心上，用相同映像內的 g++ 編譯一次。輸出目錄保存原始碼、標頭與共享庫，`batch.json` 記錄映像、命令，以及原始碼、各標頭與共享庫的 SHA-256。編譯不計入每次搜尋額度，使用本機指令集的二進位檔不可跨機沿用。原生版支援 `walk`、`spread`、`joint`。
 - `relay_native.cpp` 透過 ctypes 在 GIL 外解碼、模擬、篩選因子、配對、估算可刪節點與重新編碼。AND 真值以 64 位元字分段，未滿一字時重複輸入樣式。只重算翻轉後受影響的扇出。每個工作執行緒獨立持有記憶體和亂數狀態；n 個輸入時，真值表及暫存每節點合計最多約 16 × ⌈2ⁿ / 64⌉ bytes，20 輸入的大圖可能先耗盡記憶體，請勿把驗收器的格式上限當作可用容量。前緣仍由 Python 共享。候選順序與 Python 不同；相同種子不保證走相同路徑。
 - `abc_workers` 決定 ABC 的核心數，其餘做重合成。設為 0 就完全不跑 ABC 流程，此時不能用 `short`、`mixed`。`run.json` 的 `sources` 記錄每條 ABC 流程和兩種重合成步驟（`single`；`joint` 先試雙根，不成再試單根，合記一筆）的執行次數、牆鐘秒、逾時、進入前緣的次數，以及 `gain`：該電路讓前緣各深度 ln(AND) 下降的量，以 1/d 加權，單一深度最多算 ln 2。`gain` 只算當下的進步，不算後續接力的功勞；比較設定仍要用 `front_score`。指定 `abc_session_flows` 時，每個 ABC worker 在有限次數內重用一個 ABC 行程。若直接沿用剛產出的網路，省去下一次讀入；切換起點則重讀。逾時、出錯或到達次數上限會重新啟動。沒有這兩項加速設定的舊設定檔維持原有執行方式。
+- `walk` 區塊（選配）讓重合成改用 [`relay_walk.h`](../harness/relay_walk.h) 的常駐隨機走訪，說明見檔頭。每次呼叫走 `seconds` 秒，等大的改寫當場採用，回傳走過的最小電路，取代原本的雙根與單根步驟，在 `sources` 記為 `walk`。13 個輸入以上先在 4096 個抽樣輸入上找候選，每個改寫套用前仍以全部輸入核對。
+- `--abc FILE` 以另外編譯的 ABC 取代映像內的版本，雜湊記在 `batch.json` 的 `abc_sha256`。執行檔須在同一映像內編譯；用了 `-march=native` 就只能留在同型 CPU 上：
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$BUILD:/build" --entrypoint bash IMAGE -c \
+  'cp -a /opt/src/abc /build/src && make -C /build/src clean && make -C /build/src -j"$(nproc)" \
+   ABC_MAKE_NO_DEPS=1 CC="gcc -std=gnu17" OPTFLAGS="-O3 -march=native" abc'
+```
+
 - 主機仍以 `bench/verify.py` 核對所有輸出。可在同一映像內指定 `AIG_RELAY_LIBRARY` 為編出的共享庫路徑，再跑 `python3 -B -m unittest discover -s tests -p 'test_relay*.py'`，對照隨機小圖的可觀察性、深度及配對判斷。每 CPU 秒吞吐量以 `run.json` 各 worker 的 `targets`、`short + long` 分別加總再除以 `cpu`；`windows` 是額外雙根視窗，不計入單根 target。
 
 ### 淺深度重合成
@@ -150,6 +161,9 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 - 深度達標後回收面積：非關鍵閘可用掉時間餘裕，也接受等大的改寫。各目標深度分到的時間正比於深度的 `-depth_bias` 次方。
 - 所有改寫都看完整真值表，只需在輸出可觀察的輸入上相符。引擎寫檔前核對全部輸出，主機再用 `bench/verify.py` 驗證。
 - 兩個選用設定省下加深步驟的時間，篩選設定都已開啟，`extended-1800.json` 維持原樣。`depth_memory` 讓函數和層數都沒變、最近幾步又改不動的閘排到最後，其他閘都改不動時才再試。`cut_sample` 先用每隔幾個字的樣本判斷割集，通過才看全部樣式。
+- 加深時若關鍵路徑上沒有閘能提早，這次嘗試原本就結束。選用設定 `retries` 讓它最多再繼續幾次：先不計代價重做最多 `retry_moves` 個隨機閘，再走 `retry_walk` 步面積改寫，然後接著加深。篩選設定開 60 次，並把 `dive_probability` 設為 0（不再一路往下加深）；`extended-1800.json` 等其他設定維持原樣。
+  - 2026-12-27 和原設定在同一台共用主機交錯比較，每次 600 CPU 秒，26 題不在篩選題單內、種子 401–403，共 78 對：`front_score` 0.0832 → 0.0625，配對差 −0.0208，95% 區間 [−0.0288, −0.0132]，18 題變好、8 題變差。原排 5 個種子，因主機時段只跑 3 個。
+  - 篩選在另一台主機，15 題、種子 301–303、45 對：−0.0154 [−0.0241, −0.0067]。重試 20 次的兩種版本也顯著變好，但沒有另外確認。這兩個改動是一起確認的，沒有分開量各自的貢獻。
 - 真值表後面多存一份抽樣字，用來先淘汰多數候選訊號；翻轉模擬分塊進行，圖沒變的部分沿用原真值表。這些只加快計算，不需設定。
 - 引擎和原生接力一樣，每批只編譯一次，雜湊記在 `batch.json` 的 `shallow`。`run.json` 的 `stages` 記錄每階段結束時的 CPU 秒與前緣。
 - 2026-12-26 以共用池交錯比較加速前後的引擎，每次 600 CPU 秒，`front_score` 越低越好：
@@ -167,6 +181,14 @@ python3 -m harness.relay_summary "$OUT" --depths 24 32 40 48 56 64
 
 - `engine` 區塊固定 repo、完整 commit、編譯旗標、交換間隔和所有搜尋設定；升級引擎就是換 commit。批次開始時由主機抓取原始碼，在固定映像內編譯一次，commit 與執行檔雜湊記在 `batch.json` 的 `engine`。
 - 引擎寫檔前核對全部輸出，本 repo 再重算一次大小與深度，最後仍由 `bench/verify.py` 驗證。引擎紀錄在 `run.json` 的 `engine`。
+- 2026-12-27 確認：26 題都沒用來調整，種子 401–405，每次 1800 CPU 秒，兩種設定各 130 組、全部完成。題目分在兩台共用主機，同題的兩種設定都在同一台比。`front_score` 越低越好：
+
+| 接力之後的階段 | `front_score` | 配對差（95% 信賴區間） |
+|---|---:|---:|
+| `shallow` 與接力輪流（原設定） | 0.079 | |
+| 前 25% 接力，其餘 `cpu` | 0.045 | −0.034 [−0.040, −0.027] |
+
+  23 題變好、3 題變差（ex262 +0.016、modmul7 +0.006、ex293 +0.001）；`sort4` 改善最多（−0.23）。原設定是加入 `retries` 與 `walk` 之前的 `screen-shallow.json`，所以這個結果不代表 `cpu` 勝過 `screen-walk.json`，兩者的比較另外進行。
 
 ### ABC 流程組合
 

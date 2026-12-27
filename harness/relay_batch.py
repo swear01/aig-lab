@@ -5,10 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import time
 
@@ -18,7 +20,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import containers, pool as pools, relay_engine, relay_shallow, slots
+from harness import containers, pool as pools, relay_engine, relay_native, relay_shallow, slots
 
 
 def import_front(source, starts, truth, case):
@@ -45,21 +47,38 @@ def import_front(source, starts, truth, case):
     dump(starts / "starts.json", point["front"])
 
 
-def prepare(cfg, out, source):
+def compiled(name, folder, templates, data=None):
+    """Write the truth table and the starts of a case. Return its record and the CPU seconds of the
+    translation, child processes included. data is a folder with cases that are not in the repository."""
+    folder.mkdir()
+    groups = [ROOT / "data" / group for group in ("baseline", "relay", "templates")] + ([data] if data else [])
+    found = [group / name for group in groups if (group / name).exists()]
+    if len(found) != 1:
+        raise ValueError(f"unknown or ambiguous case {name}")
+    truth = table(found[0])
+    (folder / "truth").write_bytes(truth)
+    if templates is None:
+        return found[0], None
+    before = os.times()
+    compile_case(found[0], truth, templates, folder / "starts")
+    return found[0], sum(os.times()[:4]) - sum(before[:4])
+
+
+def prepare(cfg, out, source, data=None):
+    """Yield every case with its record. With charge_compile the translation counts towards cpu_seconds:
+    the case gets its own config.json, whose budget is smaller by the CPU seconds that it took."""
     templates = read(ROOT / settings(ROOT / cfg["short"])["templates"])
     for name in cfg["cases"]:
         folder = out / name
-        folder.mkdir()
-        case = next((path for group in ("baseline", "relay", "templates")
-                     if (path := ROOT / "data" / group / name).exists()), None)
-        if case is None:
-            raise ValueError(f"unknown case {name}")
-        truth = table(case)
-        (folder / "truth").write_bytes(truth)
+        case, seconds = compiled(name, folder, templates if source is None else None, data)
+        truth = (folder / "truth").read_bytes()
         spec = read(case / "case.json")
-        if source is None:
-            compile_case(case, truth, templates, folder / "starts")
-        else:
+        if cfg.get("charge_compile"):
+            left = cfg["cpu_seconds"] - math.ceil(seconds)
+            if left <= 0:
+                raise ValueError(f"{name}: the translation took the whole budget, {seconds:.0f} CPU s")
+            dump(folder / "config.json", cfg | dict(cpu_seconds=left, compile_cpu_seconds=round(seconds, 2)))
+        if source is not None:
             job_id = f'{name}-function-{cfg["source_seed"]}'
             import_front(source / job_id, folder / "starts", truth, spec)
         yield name, spec
@@ -83,13 +102,15 @@ def build_engine(out, image, resources, cpuset, engine, container, shared):
 
 
 def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False,
-                 source="relay_native.cpp", headers=("relay_aiger.h",), binary="relay_native.so"):
+                 source="relay_native.cpp", headers=("relay_aiger.h", "relay_walk.h"), binary="relay_native.so"):
     """Build on this host inside the pinned solver image; retain the exact input and ELF."""
+    # An older checkout may lack a later header.
+    headers = [name for name in headers if (root / "harness" / name).exists()]
     for name in (source, *headers):
         (out / name).write_bytes((root / "harness" / name).read_bytes())
     command = ["g++", *flags, f"/build/{source}", "-o", f"/build/{binary}"]
     compile_native(out, image, resources, cpuset, command, container, shared)
-    parts = [("source", source), ("binary", binary), *(("header", name) for name in headers)]
+    parts = [("source", source), ("binary", binary), *((name, name) for name in headers)]
     return dict(command=command, **{f"{part}_sha256": hashlib.sha256((out / name).read_bytes()).hexdigest()
                                     for part, name in parts})
 
@@ -98,6 +119,9 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     """With shared=True the batch already holds the locks of every CPU in cpuset."""
     name, case, seed, mode = item
     folder = out / name
+    own = (folder if cfg.get("charge_compile") else out) / "config.json"
+    if cfg.get("charge_compile"):
+        cfg = read(own)
     target = folder / f"{mode}-{seed}"
     target.mkdir()
     cmd = [*container, "run", "--rm", "--network=none", "--read-only",
@@ -105,6 +129,8 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
            "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset)]
     if "native_flags" in cfg:
         cmd.extend(["-v", f"{out}/relay_native.so:/relay_native.so:ro"])
+    if (out / "abc").exists():
+        cmd.extend(["-v", f"{out}/abc:/opt/eda/bin/abc:ro"])
     if "shallow" in cfg:
         cmd.extend(["-v", f"{out}/relay_shallow:{relay_shallow.ENGINE}:ro"])
     if "engine" in cfg:
@@ -112,7 +138,7 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{root}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",
-                "-v", f"{target}:/out", "-v", f"{out}/config.json:/config.json:ro",
+                "-v", f"{target}:/out", "-v", f"{own}:/config.json:ro",
                 "-w", "/repo", "--entrypoint", "python3", image, "-B", "-m",
                 "harness.relay_shallow" if "shallow" in cfg else "harness.relay_guest",
                 "/config.json", mode, str(seed), str(case["depth"])])
@@ -121,6 +147,8 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     with nullcontext() if shared else slots.reserve(resources, cpuset):
         data = subprocess.check_output(cmd)
     report = json.loads(data)
+    if cfg.get("charge_compile"):
+        report["compile_cpu_seconds"] = cfg["compile_cpu_seconds"]
     report.update(seed=seed, mode=mode, cpuset=cpuset, elapsed=time.monotonic()-start, gpu=0,
                   mean_cores=report["cpu"] / report["wall"])
     containers.validate(report["cgroup"], version, resources, cpuset, shared=shared)
@@ -145,6 +173,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source", type=Path, help="completed function baseline batch")
+    parser.add_argument("--data", type=Path, help="folder with further cases that are not in the repository")
     parser.add_argument("--image", required=True)
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--cpusets", nargs="+", help="one dedicated CPU slot per concurrent search")
@@ -156,6 +185,7 @@ def main():
                         help="container client command, for example 'podman --root DIR'")
     parser.add_argument("--cgroup", choices=containers.VERSIONS, default="v2", help="cgroup version of the host")
     parser.add_argument("--whole-cores", action="store_true", help="require every slot to own all threads of its cores")
+    parser.add_argument("--abc", type=Path, help="ABC binary built in the same image, used instead of the image's own")
     parser.add_argument("--start-gap", type=float, default=0, help="minimum seconds between container starts")
     args = parser.parse_args()
     out = args.out.resolve()
@@ -167,6 +197,11 @@ def main():
         parser.error("--source and source_seed must be used together")
     if "cpu_seconds" in cfg and not (type(cfg["cpu_seconds"]) is int and cfg["cpu_seconds"] > 0):
         parser.error("expected positive CPU seconds")
+    if type(cfg.get("charge_compile", False)) is not bool or cfg.get("charge_compile") and (
+            args.source or "cpu_seconds" not in cfg):
+        parser.error("charge_compile is true or false and needs cpu_seconds and no --source")
+    if args.data and not args.data.is_dir():
+        parser.error("--data must be a folder")
     required = {"cpu", "short", "long", "cases", "seeds", "profiles", "restart", "headline_probability",
                 "template_probability", "long_probability", "targets", "divisors", "outer_literals", "growth",
                 "walk_steps", "abc_workers", "jobs", "seed_bits", "wall_seconds", "flow_seconds"}
@@ -210,6 +245,11 @@ def main():
                 or any(type(wide.get(k)) is not int or wide[k] <= 0 for k in ("sides", "windows", "gain_checks"))
                 or wide["windows"] > cfg["joint_windows"]):
             parser.error("invalid shared window settings")
+    if "walk" in cfg:
+        try:
+            relay_native.check_walk(cfg)
+        except (AttributeError, TypeError, ValueError) as error:
+            parser.error(f"invalid walk settings: {error}")
     if "alternatives" in cfg:
         alt = cfg["alternatives"]
         if ("native_flags" not in cfg or not isinstance(alt, dict)
@@ -287,6 +327,8 @@ def main():
         out.mkdir(mode=0o700, parents=True)
         for folder in batches:
             folder.mkdir(exist_ok=True)
+            if args.abc:
+                shutil.copy(args.abc, folder / "abc")
         builds = [{}] * len(batches)
         if engines or "engine" in cfg:
             builds = pools.run(pool, build, batches.items()) if pool else [build((out, ROOT))]
@@ -294,12 +336,14 @@ def main():
             dump(folder / "config.json", cfg)
             dump(folder / "batch.json", dict(
                 config=cfg, native=built.get("native"), shallow=built.get("shallow"), engine=built.get("engine"),
+                abc_sha256=hashlib.sha256((folder / "abc").read_bytes()).hexdigest() if args.abc else None,
                 image=image, resources=resources, cpusets=args.cpusets, pool=pool,
                 container=args.container, cgroup=args.cgroup, whole_cores=args.whole_cores, start_gap=args.start_gap,
                 commit=git("rev-parse", "HEAD", root=root), dirty=bool(git("status", "--porcelain", root=root)),
                 runner_commit=git("rev-parse", "HEAD"), host=platform.node(),
-                source=str(args.source) if args.source else None))
-            cases = list(prepare(cfg, folder, args.source))
+                source=str(args.source) if args.source else None,
+                data=str(args.data.resolve()) if args.data else None))
+            cases = list(prepare(cfg, folder, args.source, args.data))
         jobs = [(name, case, seed, mode) for seed in cfg["seeds"] for name, case in cases for mode in cfg["profiles"]]
 
         def pooled(entry):

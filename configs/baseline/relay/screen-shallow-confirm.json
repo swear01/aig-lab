@@ -75,13 +75,16 @@
       "patience": 600,
       "uphill": 2,
       "start_probability": 0.1,
-      "dive_probability": 0.3,
+      "dive_probability": 0,
       "uphill_probability": 0.1,
       "exchange_low": 0.3,
       "exchange_high": 5,
       "growth": 1.8,
       "depth_bias": 1,
-      "stride": 0.1
+      "stride": 0.1,
+      "retries": 60,
+      "retry_moves": 2,
+      "retry_walk": 50
     }
   }
 }

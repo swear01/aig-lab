@@ -54,6 +54,33 @@ int main() {
 """
 
 
+# Shakes random graphs, which may rebuild gates at any cost, and compares every output table.
+SHAKE = r"""
+#include "harness/relay_shallow.cpp"
+#undef main
+int main(int n, char **arg) {
+    for (int i = 1; i < n; i++) P[string(arg[i], strchr(arg[i], '='))] = atof(strchr(arg[i], '=') + 1);
+    NI = 9, NO = 3, W = 8, LAST = ~0ull;
+    mt19937 random(1);
+    int changed = 0, worse = 0;
+    for (int round = 0; round < 100; round++) {
+        Net net;
+        for (int i = NI + 1; i <= NI + 60; i++) net.a.push_back(2 + random() % (2 * i - 2)), net.b.push_back(2 + random() % (2 * i - 2));
+        for (int i = 0; i < NO; i++) net.outs.push_back(2 * (NI + 60 - i) + (i & 1));
+        Engine e(round, net), old(round, net);
+        e.shake(3);
+        changed += e.g.a != old.g.a || e.g.b != old.g.b;
+        worse += e.g.depth() > old.g.depth() || e.g.area() > old.g.area();
+        for (int i = 0; i < NO; i++) for (size_t w = 0; w < W; w++) {
+            int x = e.g.outs[i], y = old.g.outs[i];
+            if ((e.tab(e.g, x >> 1)[w] ^ (x & 1 ? LAST : 0)) != (old.tab(old.g, y >> 1)[w] ^ (y & 1 ? LAST : 0))) return 1;
+        }
+    }
+    return changed < 50 || worse < 10 ? 2 : 0;
+}
+"""
+
+
 @unittest.skipUnless(shutil.which("g++"), "needs g++")
 class ShallowTest(unittest.TestCase):
     @classmethod
@@ -115,18 +142,26 @@ class ShallowTest(unittest.TestCase):
             front = self.improve(f"random{case}", graph, 0.2)
             self.assertLessEqual(front[max(front)], area)
 
-    def test_tables_match_gates_after_a_regular_change(self):
-        source, binary = self.root / "regular.cpp", self.root / "regular"
-        source.write_text(REGULAR)
+    def run_source(self, name, text, **settings):
+        """Compile a program that includes the engine and expect exit code 0."""
+        source, binary = self.root / f"{name}.cpp", self.root / name
+        source.write_text(text)
         subprocess.run(["g++", "-std=c++17", "-O2", "-pthread", "-Dmain=engine_main", "-I", str(ROOT),
                         str(source), "-o", str(binary)], check=True)
-        self.assertEqual(subprocess.run([str(binary)]).returncode, 0)
+        self.assertEqual(subprocess.run([str(binary), *(f"{k}={v}" for k, v in settings.items())]).returncode, 0)
+
+    def test_tables_match_gates_after_a_regular_change(self):
+        self.run_source("regular", REGULAR)
+
+    def test_shake_changes_structure_but_not_function(self):
+        self.run_source("shake", SHAKE, **self.cfg["shallow"]["search"])
 
     def test_settings_are_checked(self):
         check(self.cfg)
         for change in (lambda s: s["search"].pop("reach"), lambda s: s["search"].update(extra=1),
                        lambda s: s["search"].update(growth=0), lambda s: s["search"].update(dive_probability=2),
                        lambda s: s["search"].update(cut_sample=0), lambda s: s["search"].update(depth_memory=-1),
+                       lambda s: s["search"].update(retries=-1), lambda s: s["search"].update(retry_walk=0.5),
                        lambda s: s.update(schedule=[["shallow", 0.5]]),
                        lambda s: s.update(schedule=[["relay", 0.5], ["shallow", 0.5], ["relay", 1]]),
                        lambda s: s["search"].update(stride=float("inf")), lambda s: s.update(schedule=[["shallow"]]),
@@ -136,7 +171,8 @@ class ShallowTest(unittest.TestCase):
             with self.assertRaises((KeyError, ValueError)):
                 check(cfg)
         older = copy.deepcopy(self.cfg)
-        del older["shallow"]["search"]["cut_sample"], older["shallow"]["search"]["depth_memory"]
+        for key in ("cut_sample", "depth_memory", "retries", "retry_moves", "retry_walk"):
+            del older["shallow"]["search"][key]
         check(older)
         for budget in ("cpu_seconds", "wall_seconds"):
             with self.assertRaises(ValueError):

@@ -1,10 +1,14 @@
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
 from bench import resources
 from harness.common import ROOT, read
+from harness.front_score import load
 from harness.relay_batch import prepare
 
 RELAY = ROOT / "configs/baseline/relay"
@@ -33,6 +37,29 @@ class PilotTest(unittest.TestCase):
             self.assertTrue(json.loads((Path(tmp) / "mix12/starts/starts.json").read_text()))
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
             list(prepare(cfg | dict(cases=["missing"]), Path(tmp), None))
+
+    def test_translation_time_counts_towards_the_budget(self):
+        cfg = read(RELAY / "pilot-1800.json") | dict(cases=["mix12"], charge_compile=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            list(prepare(cfg, Path(tmp), None))
+            own = read(Path(tmp) / "mix12/config.json")
+            self.assertGreater(own["compile_cpu_seconds"], 0)
+            self.assertLess(own["cpu_seconds"], 1800)
+            self.assertGreaterEqual(1800 - own["cpu_seconds"], own["compile_cpu_seconds"])
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "whole budget"):
+            list(prepare(cfg | dict(cpu_seconds=1), Path(tmp), None))
+
+    def test_start_batch_reads_outside_cases_and_can_be_scored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data, out = Path(tmp) / "data", Path(tmp) / "out"
+            shutil.copytree(ROOT / "data/templates/mix12", data / "extra")
+            subprocess.run([sys.executable, "-m", "harness.start_batch", "--config", "configs/baseline/starts.json",
+                            "--jobs", "2", "--data", data, "--cases", "mix12", "extra", "--out", out],
+                           cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+            runs = load(out)
+            self.assertEqual(set(runs), {"mix12", "extra"})
+            self.assertEqual(runs["mix12"], runs["extra"])
+            self.assertTrue(runs["mix12"][0])
 
 
 if __name__ == "__main__":
