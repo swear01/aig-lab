@@ -182,6 +182,12 @@ class FunctionAigTest(unittest.TestCase):
             self.assertLess(slow.ands, fast.ands)
             self.assertLessEqual(slow.depth, fast.depth + 6)
 
+    def test_parallel_digit_selection(self):
+        source = "def f(a, b): return a % b if b else a"
+        graph = self.graph(source, [8, 4], 8, quotient_bits=4, adder="timed0")
+        self.assertLessEqual(graph.depth, 30)
+        self.assertLess(graph.ands, 850)
+
     def test_more_digits_at_once_are_shallower(self):
         root = "from math import isqrt\ndef f(a): return isqrt(a)"
         depths = [self.graph(root, [12], 6, root_bits=n, adder="timed0").depth for n in (1, 2, 8)]
