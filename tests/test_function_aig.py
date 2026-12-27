@@ -15,7 +15,7 @@ CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1
                         "lookup": ("mux", "0", "6"),
                         "front": ("none", "6:0")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-QUICK = CONFIG["table"] | {"slacks": [16, 2, 0], "tries": 2, "work": 20, "total": 40}
+QUICK = CONFIG["table"] | {"tries": 2, "work": 20, "total": 40}
 KEEP_ALL = {"margin": 1000, "table": QUICK, "tail": CONFIG["tail"] | {"slacks": [3, 0]}}
 SYNTH = tuple(CONFIG["table"][k] for k in fa.table_synth.SETTINGS)
 

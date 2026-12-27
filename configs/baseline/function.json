@@ -13,6 +13,6 @@
   "select": ["low", "high"],
   "lookup": ["mux", "0", "2", "6", "16"],
   "tail": {"bits": 12, "words": 4, "slacks": [16, 6, 3, 1, 0], "sample": 2000},
-  "table": {"slacks": [60, 30, 16, 12, 8, 6, 4, 3, 2, 1, 0, -1], "tries": 6, "tops": 24, "nodes": 20000, "work": 200, "total": 1000, "ratio": 6},
+  "table": {"tries": 6, "tops": 24, "nodes": 20000, "work": 200, "total": 1000},
   "front": ["none", "10:0"]
 }

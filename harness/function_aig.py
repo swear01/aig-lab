@@ -1042,9 +1042,8 @@ class Circuit:
         low, high = min(r.low for r in rows), max(r.high for r in rows)
         width = _width(low, high)
         constant = 0 <= low and all(r.low == r.high for r in rows)
-        whole = len(index.bits) == self.b.inputs and not any(map(self.b.level, index.bits))  # see table_starts
         # Read the choice last, or graphs that it cannot change are built once for every choice.
-        if constant and not whole and self.style["lookup"] != "mux":
+        if constant and self.style["lookup"] != "mux":
             # Values of the index that never occur are free.
             used = [k for k, cell in enumerate(self.cells(index.bits)) if cell]
             tables = [(sum(1 << k for k in used if rows[k].low >> i & 1),
@@ -1273,8 +1272,8 @@ def styles(config):
     """The listed choices by name, after a check of the whole config."""
     if set(config) != {*STYLES, "margin", "table", "tail"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
-    if set(config["table"]) != {"slacks", "ratio", *table_synth.SETTINGS}:
-        raise ValueError(f"table needs exactly slacks, ratio, {', '.join(table_synth.SETTINGS)}")
+    if set(config["table"]) != set(table_synth.SETTINGS):
+        raise ValueError(f"table needs exactly {', '.join(table_synth.SETTINGS)}")
     if set(config["tail"]) != TAIL:
         raise ValueError(f"tail needs exactly {', '.join(sorted(TAIL))}")
     for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
@@ -1459,23 +1458,6 @@ def orbit_start(case, truth):
     return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
 
 
-def table_starts(case, truth, settings, ands):
-    """(graph, slack) for circuits of the whole truth table, as harness/table_synth.py builds them. Those
-    with more than ratio times this many ANDs are given up."""
-    n, full = case["inputs"], (1 << (1 << case["inputs"])) - 1
-    ones = [int(row, 2) for row in truth_rows(truth, n, case["outputs"])]
-    for slack, _, outputs, gates in table_synth.circuits(
-            (0,) * n, tuple((t, t ^ full) for t in ones), tuple(settings["slacks"]),
-            tuple((settings | {"nodes": min(settings["nodes"], round(settings["ratio"] * ands))})[k]
-                  for k in table_synth.SETTINGS)):
-        b = aigwords.Builder(n)
-        lits = [2 * v for v in range(n + 1)]
-        for x, y in gates:
-            lits.append(b.and_(lits[x >> 1] ^ x & 1, lits[y >> 1] ^ y & 1))
-        b.output([lits[x >> 1] ^ x & 1 for x in outputs])
-        yield b.aig(), slack
-
-
 def compile_case(case_dir, truth, config, out):
     """Write each distinct graph once. Return the records with the Pareto front first, in an
     order that gives the first few search workers starts far apart."""
@@ -1506,9 +1488,6 @@ def compile_case(case_dir, truth, config, out):
             for graph, tail in builds(source, case, style, synth, config["tail"]):
                 if tail:
                     yield graph, style.used | {"tail": list(tail)}
-        for graph, slack in table_starts(
-                case, truth, config["table"], min(r["ands"] for r in graphs.values())):
-            yield graph, {"truth": "table", "slack": slack}
         if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
             graph = orbit_start(case, truth)
             if graph is not None and graph.depth <= case["depth"]:
@@ -1516,7 +1495,7 @@ def compile_case(case_dir, truth, config, out):
         if graphs and case["inputs"] >= 2:
             n = case["inputs"]
             rows = [r[::-1] for r in truth_rows(truth, n, case["outputs"])]
-            # Smaller graphs from the table must not lower the limit for these shallow ones.
+            # Smaller graphs with parts from tables must not lower the limit for these shallow ones.
             budget = min(aigwords.MAX_ANDS, 8 * min(g["ands"] for g in filter(written, graphs.values())))
             for low in range(max(1, n // 2 - 2), min(n, n // 2 + 4)):
                 graph = cofactor_start(rows, n, low, budget)
