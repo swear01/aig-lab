@@ -182,6 +182,13 @@ class FunctionAigTest(unittest.TestCase):
             self.assertLess(slow.ands, fast.ands)
             self.assertLessEqual(slow.depth, fast.depth + 6)
 
+    def test_wide_remainder_in_configured_starts(self):
+        source = "def f(a, b): return a % b if b else a"
+        plans = CONFIG["quotient_bits"]
+        graphs = [self.graph(source, [8, 4], 8, quotient_bits=plan, adder="timed0")
+                  for plan in plans]
+        self.assertLessEqual(min(g.depth for g in graphs), 28)
+
     def test_parallel_digit_selection(self):
         source = "def f(a, b): return a % b if b else a"
         graph = self.graph(source, [8, 4], 8, quotient_bits=4, adder="timed0")
