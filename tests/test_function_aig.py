@@ -75,6 +75,15 @@ class FunctionAigTest(unittest.TestCase):
             dict(inputs=sum(fields), outputs=outputs, depth=64, fields=fields)))
         return case
 
+    def test_shared_cofactors(self):
+        source = "def f(x, y): return x // y if y else 31"
+        truth = rows([5, 5], 5, source)
+        with tempfile.TemporaryDirectory() as directory:
+            case = self.write(directory, [5, 5], 5, source)
+            one = KEEP_ALL | {key: [value] for key, value in BASE.items()}
+            records = fa.compile_case(case, truth, one, Path(directory) / "out")
+            self.assertLessEqual(min(r["depth"] for r in records), 12)
+
     def test_rotation_orbits(self):
         # Nontrivial stabilizers (including ties) and two-bit rather than one-bit symmetry.
         source = "def f(a): return (a ^ ((a >> 2) | (a << 4))) & 21"
