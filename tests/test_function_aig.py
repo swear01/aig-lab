@@ -337,6 +337,10 @@ class FunctionAigTest(unittest.TestCase):
                         self.assertFalse((off if bit else on) >> x & 1)
             self.assertEqual(depths[0], min(depths.values()))
 
+    def test_inputs_that_matter_only_together(self):
+        # Row 3 must be 1, rows 2 and 5 must be 0: no single input explains it.
+        self.assertTrue(table_synth.circuits((0,) * 3, ((0b1000, 0b100100),), (3, 0), SYNTH))
+
     def test_whole_table_is_shallower_than_a_multiplexer_tree(self):
         rng = random.Random(5)
         source = f"T = {[rng.randrange(256) for _ in range(256)]}\ndef f(a): return T[a]"
@@ -345,6 +349,14 @@ class FunctionAigTest(unittest.TestCase):
                                       Path(directory) / "out")
         trees = min(self.graph(source, [8], 8, select=s).depth for s in fa.STYLES["select"])
         self.assertLess(min(r["depth"] for r in records), trees)
+
+    def test_written_graph_stays_next_to_smaller_ones_from_the_table(self):
+        source = "def f(a):\n n = 0\n for i in range(8):\n  n = i if a * 3 >= 29 * i else n\n return n"
+        with tempfile.TemporaryDirectory() as directory:
+            records = fa.compile_case(self.write(directory, [8], 3, source), rows([8], 3, source), CONFIG,
+                                      Path(directory) / "out")
+        close = fa.near(records, CONFIG["margin"])
+        self.assertTrue(any(fa.written(r) and r not in close for r in records))
 
     def test_tail_is_built_again_from_the_last_narrow_word(self):
         # Every output depends on the sum alone, and a chain of ten conditions reads it.

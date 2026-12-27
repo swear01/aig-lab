@@ -1243,6 +1243,12 @@ def near(records, margin):
         o["ands"] for o in records if o["depth"] <= r["depth"])]
 
 
+def written(record):
+    """Whether some style builds the graph from the function alone, with no part from a truth table."""
+    return any("truth" not in s and "tail" not in s and s.get("lookup", "mux") == "mux"
+               and s.get("front", "none") == "none" for s in record["styles"])
+
+
 def front(records):
     """The graphs that no other one beats in both ANDs and depth, smallest first."""
     result = []
@@ -1356,9 +1362,14 @@ def compile_case(case_dir, truth, config, out):
 
     def candidates():
         style = Style({k: v[0] for k, v in choices.items()})
+        plain = choices | {"front": choices["front"][:1]}
         while style:
             yield build(source, case, style, synth), style.used
-            style = following(style, choices)
+            style = following(style, plain)
+        for record in front(graphs.values()):  # too slow for every style
+            for choice in choices["front"][1:] if "front" in record["styles"][0] else ():
+                style = Style({k: v[0] for k, v in choices.items()} | record["styles"][0] | {"front": choice})
+                yield build(source, case, style, synth), style.used
         for record in front(graphs.values()):
             style = Style({k: v[0] for k, v in choices.items()} | record["styles"][0])  # unused ones do not matter
             for graph, tail in builds(source, case, style, synth, config["tail"]):
@@ -1387,7 +1398,9 @@ def compile_case(case_dir, truth, config, out):
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
         graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
-    records = near(list(graphs.values()), config["margin"])
+    # A graph from a truth table is often smaller, yet the search may get further from the written ones.
+    names = {r["sha256"] for r in near(list(graphs.values()), config["margin"]) + front(filter(written, graphs.values()))}
+    records = [r for r in graphs.values() if r["sha256"] in names]
     for record in graphs.values():
         if record not in records:
             (out / record["file"]).unlink()

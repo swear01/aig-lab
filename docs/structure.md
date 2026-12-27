@@ -40,7 +40,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 另有三種起點直接從真值表合成（`harness/table_synth.cpp`，由 `table_synth.py` 呼叫；需要 g++，首次使用時編譯到暫存目錄）。做法是逐步依輸入拆成較小的函數，每一步先找已建好的訊號能否在「有關係的列」上代替，其餘列視為 don't-care；層數上限決定一次拆幾個輸入。沒有時鐘或外部亂數，運算量以比較的字數為上限，所以結果固定。
   - 整張真值表（`truth: table`）：`table.slacks` 是比保證可行的層數多幾層，`ratio` 是相對最小樣板的 AND 上限，太大就放棄。
   - `lookup`：函數內部的常數查表。數字是 slack，`mux` 是原本的多工器樹。不會出現的索引視為 don't-care。
-  - `front`：除法每決定一次商，就把只看少數輸入的商與餘數位元從真值表重做。`10:0` 是最多 10 個輸入、slack 0。只對除法有用，開根號試過沒有差別。
+  - `front`：除法每決定一次商，就把只看少數輸入的商與餘數位元從真值表重做。`10:0` 是最多 10 個輸入、slack 0。很慢，只在其他選項的 Pareto front 上試。只對除法有用，開根號試過沒有差別。
   - `tail`：若某些輸出只由一個較窄的中間值決定，就從那個值重做後段。只對樣板的前緣嘗試。
 - 樣板都不看題目名稱，也不限位寬。`function.json` 的每個鍵是一種結構選擇，沒用到的選擇不會重複建圖：
   - `adder`：漣波、固定前綴樹，以及 `timedN`。`timedN` 依各位元到達時間決定括號順序，最深可比最快做法多 N 層，用來省 gate。
@@ -50,7 +50,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
   - `multiples`：一次決定多位時怎麼減倍數。`shared` 先算好各倍數；`direct` 把倍數拆成帶正負號的 2 的次方，用進位保留加法直接併入餘數，較淺但較大。
   - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用；`timed` 依各項到達時間排出最早完成的樹，同樣早時保留最長的共用前綴。`select`：查表與移位先看最低或最高位元。
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
-- `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
+- `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。完全照寫法建的圖另外保留自己的 Pareto front：查表重建的圖常更小，但從寫法的圖開始搜尋有時更好。搜尋平均抽取起點，留太多會稀釋好的起點。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
 - 只比起點、不跑搜尋：`python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out NEW_DIR`，輸出可直接交給 `front_score`，並記錄每題翻譯的 CPU 秒。repo 外的題目用 `--data DIR` 加入，`relay_batch` 也支援。
 - 比較不同版本的翻譯程式接上搜尋後的成績時，在 relay 設定加 `"charge_compile": true`：翻譯用掉的 CPU 秒會從該題的 `cpu_seconds` 扣掉。`--versions` 的各版本共用同一批起點，不能用來比較翻譯程式；請從各自的 checkout 分別送批次。

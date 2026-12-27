@@ -215,6 +215,21 @@ struct Synth {
             if (!(w & d) && ((on[w | d] & off[w]) | (off[w | d] & on[w]))) return true;
         return false;
     }
+    // Inputs that decide the wanted values together, in this order. An input that alone makes no difference
+    // is dropped only after its two halves are joined: two such inputs may still matter as a pair.
+    static vector<int> support(Table on, Table off, const vector<int> &order) {
+        vector<int> kept;
+        for (size_t i = order.size(); i--;) {
+            int v = order[i];
+            if (depends(on, off, v)) { kept.push_back(v); continue; }
+            for (Table *t : {&on, &off}) for (int w = 0; w < words; w++) {
+                if (v < 6) (*t)[w] |= ((*t)[w] & PATTERN[v]) >> (1 << v) | ((*t)[w] & ~PATTERN[v]) << (1 << v);
+                else if (!(w >> (v - 6) & 1)) (*t)[w] = (*t)[w | 1 << (v - 6)] |= (*t)[w];
+            }
+        }
+        reverse(kept.begin(), kept.end());
+        return kept;
+    }
     int tree(vector<int> v, bool any) {  // earliest first
         if (v.empty()) return !any;
         for (int &x : v) x ^= any;
@@ -230,8 +245,7 @@ struct Synth {
         if (zero(off)) return 1;
         int lit = few(compact(on, off), L);
         if (lit >= 0) return lit;
-        vector<int> vars;
-        for (int v : order) if (depends(on, off, v)) vars.push_back(v);
+        vector<int> vars = support(on, off, order);
         spend(words * n);
         if (need_of(vars) > L) throw Stop();
         auto without = [&](int v) { vector<int> r; for (int u : vars) if (u != v) r.push_back(u); return r; };
@@ -350,7 +364,7 @@ int main() {
     }
     vector<int> all(n); iota(all.begin(), all.end(), 0);
     int least = 0; Rng rng{1};
-    for (int i = 0; i < m; i++) { vector<int> vars; for (int v : all) if (Synth::depends(on[i], off[i], v)) vars.push_back(v); least = max(least, need_of(vars)); }
+    for (int i = 0; i < m; i++) least = max(least, need_of(Synth::support(on[i], off[i], all)));
     set<vector<pair<int, int>>> seen; vector<int> base = order;  // a good order serves the next slack too
     for (int slack : slacks) {
         long ands = cfg.nodes; Result keep; bool found = false;
