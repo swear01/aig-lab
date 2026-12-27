@@ -33,27 +33,41 @@ class RelayTest(unittest.TestCase):
 
     def test_flows_skip_only_repeats_with_the_same_result(self):
         rng, stats = random.Random(1), Counter()
-        flows = Flows(["a", "b", "permute -S {seed}"], skip_repeats=True, equal_time=False)
+        flows = Flows(["a", "b", "permute -S {seed}"], skip_repeats=True, equal_time=False, max_timeouts=0)
         picked = Counter(flows.pick(b"graph", rng, stats) for _ in range(50))
         self.assertEqual((picked["a"], picked["b"], picked["permute -S {seed}"]), (1, 1, 48))
         self.assertGreater(stats["skipped_flows"], 0)
         # Another graph starts afresh, and a graph with nothing left still gets a flow.
         self.assertEqual({flows.pick(b"other", rng, stats) for _ in range(50)}, set(flows.recipes))
-        only = Flows(["a"], skip_repeats=True, equal_time=False)
+        only = Flows(["a"], skip_repeats=True, equal_time=False, max_timeouts=0)
         self.assertEqual([only.pick(b"graph", rng, stats) for _ in range(2)], ["a", "a"])
 
     def test_flows_share_time_equally(self):
         rng, stats = random.Random(1), Counter()
         cost = {"slow": 10, "quick": 1}
-        flows = Flows(list(cost), skip_repeats=False, equal_time=True)
+        flows = Flows(list(cost), skip_repeats=False, equal_time=True, max_timeouts=0)
         spent = Counter()
         for _ in range(110):
             recipe = flows.pick(b"graph", rng, stats)
-            flows.finish(recipe, cost[recipe])
+            flows.finish(recipe, cost[recipe], False)
             spent[recipe] += cost[recipe]
         self.assertLessEqual(abs(spent["slow"] - spent["quick"]), 10)
         # Workers that choose at the same moment get different flows.
         self.assertEqual({flows.pick(b"graph", rng, stats) for _ in range(2)}, set(cost))
+
+    def test_flows_that_keep_timing_out_are_dropped(self):
+        rng, stats = random.Random(1), Counter()
+        flows = Flows(["slow", "mixed", "quick"], skip_repeats=False, equal_time=False, max_timeouts=2)
+        for _ in range(200):
+            recipe = flows.pick(b"graph", rng, stats)
+            count = flows.late[recipe]
+            flows.finish(recipe, 1, recipe == "slow" or recipe == "mixed" and count == 0)
+        self.assertEqual((flows.late["slow"], flows.late["quick"]), (2, 0))
+        self.assertEqual({flows.pick(b"graph", rng, stats) for _ in range(50)}, {"mixed", "quick"})
+        # If every flow is dropped, one still runs.
+        only = Flows(["a"], skip_repeats=False, equal_time=False, max_timeouts=1)
+        only.finish("a", 1, True)
+        self.assertEqual(only.pick(b"graph", rng, stats), "a")
 
     def test_one_gate_resynthesis(self):
         # (a & b) & (a & c) -> (a & b) & c

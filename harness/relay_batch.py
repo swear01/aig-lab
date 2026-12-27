@@ -267,9 +267,10 @@ def main():
         parser.error("positive ABC session length required")
     if "flow_choice" in cfg:
         choice = cfg["flow_choice"]
-        if (not isinstance(choice, dict) or choice.keys() != {"skip_repeats", "equal_time"}
-                or not all(type(x) is bool for x in choice.values())):
-            parser.error("flow_choice needs skip_repeats and equal_time, each true or false")
+        if (not isinstance(choice, dict) or choice.keys() != {"skip_repeats", "equal_time", "max_timeouts"}
+                or not all(type(choice[k]) is bool for k in ("skip_repeats", "equal_time"))
+                or type(choice["max_timeouts"]) is not int or choice["max_timeouts"] < 0):
+            parser.error("flow_choice needs skip_repeats and equal_time (true or false) and max_timeouts (0 or more)")
     if "shallow" in cfg:
         try:
             relay_shallow.check(cfg)

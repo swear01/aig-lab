@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 import hashlib
 import json
 import math
@@ -62,15 +63,19 @@ class Flows:
     `skip_repeats` avoids a flow without {seed} on a graph it already ran on, since the result would be the same.
     `equal_time` takes the flow that used the least time so far instead of a random one, so that slow
     flows do not take most of it. A running flow comes last, because its time is not known yet.
+    `max_timeouts` drops a flow for good once its count of timeouts gets there, where each finished run
+    takes one off the count; 0 never drops any.
     """
 
-    def __init__(self, recipes, skip_repeats, equal_time):
+    def __init__(self, recipes, skip_repeats, equal_time, max_timeouts):
         self.recipes, self.skip_repeats, self.equal_time = recipes, skip_repeats, equal_time
-        self.done, self.seconds, self.running = set(), Counter(), Counter()
+        self.max_timeouts = max_timeouts
+        self.done, self.seconds, self.running, self.late = set(), Counter(), Counter(), Counter()
 
     def pick(self, graph, rng, stats):
         key = hashlib.sha256(graph).digest() if self.skip_repeats else None
-        left = [r for r in self.recipes if (key, r) not in self.done]
+        left = [r for r in self.recipes if (key, r) not in self.done
+                and not 0 < self.max_timeouts <= self.late[r]]
         stats["skipped_flows"] += len(self.recipes) - len(left)
         left = left or self.recipes
         if self.equal_time:
@@ -82,9 +87,14 @@ class Flows:
         self.running[recipe] += 1
         return recipe
 
-    def finish(self, recipe, seconds):
+    def finish(self, recipe, seconds, timed_out):
         self.running[recipe] -= 1
+        self.late[recipe] = max(0, self.late[recipe] + (1 if timed_out else -1))
         self.seconds[recipe] += seconds
+
+
+# One search calls run() once per relay stage of its schedule. Later stages keep what the flows showed before.
+shared_flows = cache(Flows)
 
 
 def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
@@ -94,7 +104,10 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         keep(front, graph)
     flows = cfg["short_flows"]
     long = cfg["extra_flows"]
-    chooser = Flows(flows, **cfg["flow_choice"]) if "flow_choice" in cfg else None
+    chooser = None
+    if "flow_choice" in cfg:
+        chooser = shared_flows(tuple(flows), **cfg["flow_choice"])
+        chooser.running.clear()
     lock = Lock()
     spent = {False: Counter(), True: Counter()}
     # Per ABC flow or kind of resynthesis step: how often it ran, how long, and what it added.
@@ -196,6 +209,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 remaining = remaining_time()
                 if remaining <= 0:
                     break
+                timed_out = False
                 try:
                     load = "" if reuse else f"read_aiger {src}; "
                     command = f"{load}{flow}; strash; write_aiger {dst}"
@@ -208,6 +222,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     trial = dst.read_bytes(), *size(dst)
                     cached = trial[0]
                 except subprocess.TimeoutExpired:
+                    timed_out = timeout >= cfg["flow_seconds"]
                     stats["timeout"] += 1
                     with lock:
                         sources[recipe]["timeouts"] += 1
@@ -221,7 +236,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                         spent[exact][bucket] += seconds
                         sources[recipe].update(runs=1, seconds=seconds)
                         if choose:
-                            chooser.finish(recipe, seconds)
+                            chooser.finish(recipe, seconds, timed_out)
                 op = "long" if slow else "short"
             with lock:
                 if remaining_time() <= 0:
