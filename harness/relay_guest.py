@@ -88,8 +88,10 @@ class Flows:
         return recipe
 
     def finish(self, recipe, seconds, timed_out):
+        """Record a run. `timed_out` is None if the search ended first, which says nothing about the flow."""
         self.running[recipe] -= 1
-        self.late[recipe] = max(0, self.late[recipe] + (1 if timed_out else -1))
+        if timed_out is not None:
+            self.late[recipe] = max(0, self.late[recipe] + (1 if timed_out else -1))
         self.seconds[recipe] += seconds
 
 
@@ -222,7 +224,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     trial = dst.read_bytes(), *size(dst)
                     cached = trial[0]
                 except subprocess.TimeoutExpired:
-                    timed_out = timeout >= cfg["flow_seconds"]
+                    timed_out = True if timeout == cfg["flow_seconds"] else None
                     stats["timeout"] += 1
                     with lock:
                         sources[recipe]["timeouts"] += 1

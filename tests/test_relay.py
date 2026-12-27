@@ -64,6 +64,9 @@ class RelayTest(unittest.TestCase):
             flows.finish(recipe, 1, recipe == "slow" or recipe == "mixed" and count == 0)
         self.assertEqual((flows.late["slow"], flows.late["quick"]), (2, 0))
         self.assertEqual({flows.pick(b"graph", rng, stats) for _ in range(50)}, {"mixed", "quick"})
+        # A run cut off by the end of the search counts neither way.
+        flows.finish("slow", 1, None)
+        self.assertEqual(flows.late["slow"], 2)
         # If every flow is dropped, one still runs.
         only = Flows(["a"], skip_repeats=False, equal_time=False, max_timeouts=1)
         only.finish("a", 1, True)
