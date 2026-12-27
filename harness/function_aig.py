@@ -680,6 +680,13 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
+        if x.high < y.low:
+            return 0, self.make(x.bits, x.low, x.high)
+        if x.high < 2 * y.low:
+            # A single conditional subtraction, independent of the digit plan.
+            width = max(len(x.bits), len(y.bits))
+            fits, rest = self._take(x.word(width), y.word(width), not remainder)
+            return self.bit(fits), self.make(rest, 0, min(x.high, y.high - 1))
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
         plan = _plan(self.style["quotient_bits"], len(bits))
         direct = self.style["multiples"] == "direct"
