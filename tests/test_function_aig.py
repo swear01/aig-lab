@@ -369,6 +369,14 @@ class FunctionAigTest(unittest.TestCase):
         plain = [r["depth"] for r in records if not {"tail", "truth"} & set(r["styles"][0])]
         self.assertLess(min(tails), min(plain))
 
+    def test_constant_divisors(self):
+        for divisor in (3, 10, 37, 113, 255, 300, 511):
+            source = f"def f(a): return a // {divisor} << 9 | a % {divisor}"
+            for style in (dict(divisor="reciprocal"), dict(divisor="reciprocal", residue="folded", lookup="0")):
+                with self.subTest(divisor, **style):
+                    graph = self.graph(source, [9], 18, adder="timed0", multiplier="timed", **style)
+                    self.assertLess(graph.depth, 32)
+
     def test_first_quotient_digits_come_from_a_table(self):
         source = "def f(a, b): return a // b if b else 255"
         plain, table = (self.graph(source, [8, 6], 8, quotient_bits=2, adder="timed0", front=f).depth

@@ -72,11 +72,15 @@ STYLES = {
     "quotient_bits": DIGITS,
     "root_bits": DIGITS,
     "multiples": ("shared", "direct"),
+    "divisor": ("digits", "reciprocal"),  # for a constant one
+    "residue": ("product", "folded"),  # with a reciprocal
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
     "lookup": SLACK,
     "front": re.compile("none|(1[0-2]|[2-9]):-?[0-9]+"),  # see Circuit.front
 }
+LATE = "front", "residue"  # slow choices: all but the first only change the best graphs of the others
+FOLD = 10  # most bits that a table of remainders reads
 # Settings of Circuit.tails: words of at most so many bits, how many of them, rows for a first check.
 TAIL = {"bits", "words", "slacks", "sample"}
 
@@ -701,6 +705,10 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
+        if x.high < y.low:
+            return 0, x
+        if y.low == y.high and y.low > 0 and self.style["divisor"] != "digits":
+            return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
         plan = _plan(self.style["quotient_bits"], len(bits))
         direct = self.style["multiples"] == "direct"
@@ -716,6 +724,51 @@ class Circuit:
         # Division by zero has no Python value. Its bits only survive if the function lets them.
         return (self.make(quotient, 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
+
+    def _constant_divmod(self, x, d, remainder):
+        """The quotient is the top of a product with a rounded reciprocal. The remainder is x minus d times
+        that, on the bits it can have, or comes from tables: they replace the high bits of x by what those
+        leave modulo d, until one table can finish."""
+        quotient = self._reciprocal(x, d)
+        if not remainder:
+            return quotient, 0
+        if self.style["residue"] == "product":
+            return quotient, self._less_multiple(x, d, quotient)
+        rest = x
+        while len(rest.bits) > FOLD:
+            low = max(d.bit_length(), len(rest.bits) - FOLD)
+            kept = self.lift(self.make(rest.bits[:low], 0, (1 << low) - 1))
+            high = self.lift(self.make(rest.bits[low:], 0, rest.high >> low))
+            folded = self.lift(self.add(kept, self.lift(self.lookup([(v << low) % d for v in range(high.high + 1)], high))))
+            if folded.high >= rest.high:  # the divisor is too wide for this
+                return quotient, self._less_multiple(rest, d, self._reciprocal(rest, d))
+            rest = folded
+        return quotient, self.lookup([v % d for v in range(rest.high + 1)], rest)
+
+    def _reciprocal(self, x, d):
+        def factor(k):  # floor(x r / 2^k) is exact when the excess of r stays below one part in x.high
+            r = -(-(1 << k) // d)
+            return r if (r * d - (1 << k)) * x.high < 1 << k else None
+        least = next(k for k in itertools.count() if factor(k))
+        k = min((k for k in range(least, least + 4) if factor(k)), key=lambda k: (len(_signed_digits(factor(k))), k))
+        return self.make(self._scaled([(x.bits, factor(k))], (x.high * factor(k)).bit_length())[k:], 0, x.high // d)
+
+    def _less_multiple(self, x, d, quotient):
+        """x - d quotient, known to be below d."""
+        terms = (x.bits, 1), (self.lift(quotient).bits, -d)
+        return self.make(self._scaled(terms, (d - 1).bit_length()), 0, d - 1)
+
+    def _scaled(self, terms, width):
+        """The sum of word times constant over the terms, modulo 2^width."""
+        columns, constant = [[] for _ in range(width)], 0
+        for bits, factor in terms:
+            for k, sign in _signed_digits(abs(factor)):
+                negative = (sign < 0) != (factor < 0)
+                if negative:  # -w = ~w + 1 - 2^n for n bits
+                    constant += 1 - (1 << len(bits)) << k
+                for column, bit in zip(columns[k:], bits):
+                    column.append(bit ^ negative)
+        return self._columns(columns, constant % (1 << width))
 
     def isqrt(self, x):
         if x.low < 0:
@@ -1362,14 +1415,20 @@ def compile_case(case_dir, truth, config, out):
 
     def candidates():
         style = Style({k: v[0] for k, v in choices.items()})
-        plain = choices | {"front": choices["front"][:1]}
+        plain = choices | {k: choices[k][:1] for k in LATE}
         while style:
             yield build(source, case, style, synth), style.used
             style = following(style, plain)
-        for record in front(graphs.values()):  # too slow for every style
-            for choice in choices["front"][1:] if "front" in record["styles"][0] else ():
-                style = Style({k: v[0] for k, v in choices.items()} | record["styles"][0] | {"front": choice})
-                yield build(source, case, style, synth), style.used
+        for late in LATE:
+            for record in front(graphs.values()):
+                used = record["styles"][0]
+                if late in used and choices[late][1:]:
+                    # What only the late choice looks up is still open.
+                    left = plain | {k: [v] for k, v in used.items()} | {late: choices[late][1:]}
+                    style = Style({k: v[0] for k, v in left.items()})
+                    while style:
+                        yield build(source, case, style, synth), style.used
+                        style = following(style, left)
         for record in front(graphs.values()):
             style = Style({k: v[0] for k, v in choices.items()} | record["styles"][0])  # unused ones do not matter
             for graph, tail in builds(source, case, style, synth, config["tail"]):
