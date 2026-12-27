@@ -1,32 +1,33 @@
 {
-  "purpose": "Model-free development #88; docs/proposal.md research question, docs/protocol.md verification, docs/environment.md common limits. No models or billing.",
+  "purpose": "Relay with the CPU engine as the last stage (swear01/AIG issue 163): the settings of screen-walk.json otherwise. Model-free.",
   "cases": [
-    "ex274",
-    "ex279",
-    "ex269",
-    "ex284",
-    "ex289",
     "ex259",
     "ex264",
+    "ex269",
+    "ex274",
+    "ex279",
+    "ex284",
+    "ex289",
     "ex294",
-    "ex299"
+    "ex299",
+    "mul10x6",
+    "smul6x8",
+    "div9by5",
+    "sqrt14",
+    "square13",
+    "mix12"
   ],
   "seeds": [
-    101,
-    102,
-    103,
-    104,
-    105,
-    106,
-    107,
-    108,
-    109,
-    110
+    301,
+    302,
+    303,
+    304,
+    305
   ],
   "profiles": [
     "joint"
   ],
-  "cpu": "configs/resources/e0-cpu.json",
+  "cpu": "configs/resources/relay-4g.json",
   "short": "configs/baseline/fast.json",
   "long": "configs/baseline/cpu.json",
   "long_probability": 0.005,
@@ -68,6 +69,14 @@
         0.25
       ],
       [
+        "shallow",
+        0.5
+      ],
+      [
+        "relay",
+        0.75
+      ],
+      [
         "cpu",
         1
       ]
@@ -90,18 +99,31 @@
       "patience": 600,
       "uphill": 2,
       "start_probability": 0.1,
-      "dive_probability": 0.3,
+      "dive_probability": 0,
       "uphill_probability": 0.1,
       "exchange_low": 0.3,
       "exchange_high": 5,
       "growth": 1.8,
       "depth_bias": 1,
-      "stride": 0.1
+      "stride": 0.1,
+      "retries": 60,
+      "retry_moves": 2,
+      "retry_walk": 50
     }
+  },
+  "walk": {
+    "growth": 2,
+    "divisors": 1024,
+    "factors": 200,
+    "outer": 6,
+    "checks": 64,
+    "selectors": 3,
+    "uphill": 0.1,
+    "seconds": 0.25
   },
   "engine": {
     "repository": "https://github.com/swear01/AIG.git",
-    "commit": "7f0cbebf3c0503ef38791fe254623ed59c255b22",
+    "commit": "4963bcb101fffc4dc58414c26fe47925c485cd97",
     "flags": [
       "-std=c++23",
       "-O3",
@@ -127,7 +149,7 @@
       "cubes": 40,
       "cut_checks": 12,
       "depth_memory": 8,
-      "critical_samples": 6,
+      "critical_samples": 3,
       "reach": 3,
       "cleanup": 20,
       "patience": 600,
@@ -139,8 +161,17 @@
       "exchange_low": 0.3,
       "exchange_high": 5,
       "growth": 1.8,
-      "depth_bias": 1,
-      "stride": 0.1
+      "depth_bias": 2,
+      "stride": 0.1,
+      "kind_power": 1,
+      "kind_least": 0.1,
+      "kind_memory": 300,
+      "remap_probability": 0.2,
+      "remap_leaves": 6,
+      "remap_cuts": 8,
+      "retries": 60,
+      "retry_moves": 2,
+      "retry_walk": 50
     }
   }
 }
