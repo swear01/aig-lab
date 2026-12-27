@@ -80,6 +80,7 @@ STYLES = {
     "front": re.compile("none|(1[0-2]|[2-9]):-?[0-9]+"),  # see Circuit.front
 }
 LATE = "front", "residue"  # slow choices: all but the first only change the best graphs of the others
+NARROW = 5  # most bits of a word that is divided by a constant with a table alone
 FOLD = 10  # most bits that a table of remainders reads
 # Settings of Circuit.tails: words of at most so many bits, how many of them, rows for a first check.
 TAIL = {"bits", "words", "slacks", "sample"}
@@ -707,6 +708,10 @@ class Circuit:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
         if x.high < y.low:
             return 0, x
+        if y.low == y.high and y.low > 0 and len(x.bits) <= NARROW:
+            values = range(x.high + 1)
+            return (self.lookup([v // y.low for v in values], x, "0"),
+                    self.lookup([v % y.low for v in values], x, "0") if remainder else 0)
         if y.low == y.high and y.low > 0 and self.style["divisor"] != "digits":
             return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
@@ -1017,7 +1022,7 @@ class Circuit:
                 new = dict(zip(cuts[bits], found))
                 yield number, slack, [new.get(i, x) for i, x in enumerate(outputs)]
 
-    def lookup(self, table, index):
+    def lookup(self, table, index, choice=None):
         if not isinstance(index, Int):
             return table[index]
         if index.low < 0 or index.high >= len(table):
@@ -1028,12 +1033,12 @@ class Circuit:
         constant = 0 <= low and all(r.low == r.high for r in rows)
         whole = len(index.bits) == self.b.inputs and not any(map(self.b.level, index.bits))  # see table_starts
         # Read the choice last, or graphs that it cannot change are built once for every choice.
-        if constant and not whole and self.style["lookup"] != "mux":
+        if constant and not whole and (choice or self.style["lookup"]) != "mux":
             # Values of the index that never occur are free.
             used = [k for k, cell in enumerate(self.cells(index.bits)) if cell]
             tables = [(sum(1 << k for k in used if rows[k].low >> i & 1),
                        sum(1 << k for k in used if not rows[k].low >> i & 1)) for i in range(width)]
-            slack = int(self.style["lookup"])
+            slack = int(choice or self.style["lookup"])
             found = self.tables(index.bits, tables, [slack])
             if found:
                 return self.make(found[slack], low, high)
