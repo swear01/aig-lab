@@ -26,10 +26,12 @@ import json
 import math
 import operator
 from pathlib import Path
+import random
 import re
 import sys
 
 from bench.verify import MAX_INPUTS, truth_rows, verify
+from harness import table_synth
 
 
 def _load():
@@ -60,6 +62,7 @@ aigwords = _load()
 # later than the fastest one and spends that time on fewer gates.
 TIMED = {f"timed{n}": n for n in (0, 1, 2, 4, 6, 12)}
 DIGITS = re.compile("[1-8](-[1-8])*")  # see _plan
+SLACK = re.compile("mux|-?[0-9]+")  # see Circuit.lookup
 # Column heights that end the stages of a timed sum, by the name of the multiplier.
 HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
 STYLES = {
@@ -70,9 +73,17 @@ STYLES = {
     "quotient_bits": DIGITS,
     "root_bits": DIGITS,
     "multiples": ("shared", "direct"),
+    "divisor": ("digits", "reciprocal"),  # for a constant one
+    "residue": ("product", "folded"),  # with a reciprocal
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
+    "lookup": SLACK,
+    "front": re.compile("none|(1[0-2]|[2-9]):-?[0-9]+"),  # see Circuit.front
 }
+LATE = "front", "residue"  # slow choices: all but the first only change the best graphs of the others
+FOLD = 10  # most bits that a table of remainders reads
+# Settings of Circuit.tails: words of at most so many bits, how many of them, rows for a first check.
+TAIL = {"bits", "words", "slacks", "sample"}
 
 
 class Unsupported(ValueError):
@@ -101,6 +112,11 @@ class Builder(aigwords.Builder):
         self._xors = {}
         self._leaves = {}
         self._ends = {}
+
+    def aig(self, outputs):
+        """The graph of these outputs alone. More gates and graphs may follow."""
+        self.outputs = list(outputs)
+        return super().aig()
 
     def table(self, lit):
         return self._tables[lit >> 1] ^ (self._all if lit & 1 else 0)
@@ -436,9 +452,12 @@ class Style(dict):
 
 
 class Circuit:
-    def __init__(self, inputs, style):
+    def __init__(self, inputs, style, synth):
         self.b = Builder(inputs)
         self.style = style
+        self.synth = synth  # settings of harness/table_synth.py, a tuple
+        self.supports, self.input_cells = {}, {}
+        self.values = {}  # every word of the function so far, for tail
 
     def lift(self, value):
         if isinstance(value, Int):
@@ -450,7 +469,11 @@ class Circuit:
 
     def make(self, bits, low, high):
         """A plain int when only one value is possible."""
-        return low if low == high else Int(self, bits, low, high)
+        if low == high:
+            return low
+        value = Int(self, bits, low, high)
+        self.values.setdefault(tuple(value.bits), None)
+        return value
 
     def bit(self, literal):
         return literal if literal < 2 else Int(self, [literal], 0, 1)
@@ -579,6 +602,9 @@ class Circuit:
                 self.lift(product), self.lift(self.shift(x, self.lift(high), False)))
         corners = [i * j for i in (x.low, x.high) for j in (y.low, y.high)]
         low, high = min(corners), max(corners)
+        for bit, word in (x, y), (y, x):  # one row needs no adder
+            if (bit.low, bit.high) == (0, 1):
+                return self.make([b.and_(bit.bits[0], t) for t in word.bits], low, high)
         if self.style["multiplier"] == "radix4":
             return self.make(self._radix4(x, y), low, high)
         signed = x.low < 0 or y.low < 0
@@ -695,6 +721,10 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
+        if x.high < y.low:
+            return 0, x
+        if y.low == y.high and y.low > 0 and self.style["divisor"] != "digits":
+            return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
         plan = _plan(self.style["quotient_bits"], len(bits))
         direct = self.style["multiples"] == "direct"
@@ -705,10 +735,56 @@ class Circuit:
                 digit, rest = self._direct([*bits[-take:], *rest], y, take, 0, lambda c: 0, last)
             else:
                 digit, rest = self._digit([*bits[-take:], *rest], [m.bits if k else [0] for k, m in enumerate(multiples[:1 << take])], last)
-            bits, quotient, rest = bits[:-take], [*digit, *quotient], (rest or [])[:len(y.bits)]
+            digit, rest = self.front(digit, (rest or [])[:len(y.bits)])
+            bits, quotient = bits[:-take], [*digit, *quotient]
         # Division by zero has no Python value. Its bits only survive if the function lets them.
         return (self.make(quotient, 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
+
+    def _constant_divmod(self, x, d, remainder):
+        """The quotient is the top of a product with a rounded reciprocal. The remainder is x minus d times
+        that, on the bits it can have, or comes from tables: they replace the high bits of x by what those
+        leave modulo d, until one table can finish."""
+        quotient = self._reciprocal(x, d)
+        if not remainder:
+            return quotient, 0
+        if self.style["residue"] == "product":
+            return quotient, self._less_multiple(x, d, quotient)
+        rest = x
+        while len(rest.bits) > FOLD:
+            low = max(d.bit_length(), len(rest.bits) - FOLD)
+            kept = self.lift(self.make(rest.bits[:low], 0, (1 << low) - 1))
+            high = self.lift(self.make(rest.bits[low:], 0, rest.high >> low))
+            folded = self.lift(self.add(kept, self.lift(self.lookup([(v << low) % d for v in range(high.high + 1)], high))))
+            if folded.high >= rest.high:  # the divisor is too wide for this
+                return quotient, self._less_multiple(rest, d, self._reciprocal(rest, d))
+            rest = folded
+        return quotient, self.lookup([v % d for v in range(rest.high + 1)], rest)
+
+    def _reciprocal(self, x, d):
+        def factor(k):  # floor(x r / 2^k) is exact when the excess of r stays below one part in x.high
+            r = -(-(1 << k) // d)
+            return r if (r * d - (1 << k)) * x.high < 1 << k else None
+        least = next(k for k in itertools.count() if factor(k))
+        k = min((k for k in range(least, least + 4) if factor(k)), key=lambda k: (len(_signed_digits(factor(k))), k))
+        return self.make(self._scaled([(x.bits, factor(k))], (x.high * factor(k)).bit_length())[k:], 0, x.high // d)
+
+    def _less_multiple(self, x, d, quotient):
+        """x - d quotient, known to be below d."""
+        terms = (x.bits, 1), (self.lift(quotient).bits, -d)
+        return self.make(self._scaled(terms, (d - 1).bit_length()), 0, d - 1)
+
+    def _scaled(self, terms, width):
+        """The sum of word times constant over the terms, modulo 2^width."""
+        columns, constant = [[] for _ in range(width)], 0
+        for bits, factor in terms:
+            for k, sign in _signed_digits(abs(factor)):
+                negative = (sign < 0) != (factor < 0)
+                if negative:  # -w = ~w + 1 - 2^n for n bits
+                    constant += 1 - (1 << len(bits)) << k
+                for column, bit in zip(columns[k:], bits):
+                    column.append(bit ^ negative)
+        return self._columns(columns, constant % (1 << width))
 
     def isqrt(self, x):
         if x.low < 0:
@@ -858,6 +934,105 @@ class Circuit:
     def truth(self, value):
         return self.b.any_(self.lift(value).bits) if isinstance(value, Int) else int(bool(value))
 
+    def tables(self, bits, tables, slacks):
+        """{slack: literals} of circuits for tables of these bits, as harness/table_synth.py finds them."""
+        b, result = self.b, {}
+        for slack, _, outputs, gates in table_synth.circuits(
+                tuple(map(b.level, bits)), tuple(tables), tuple(slacks), self.synth):
+            lits = [0, *bits]
+            b.early = True  # a deeper gate with the same function does not replace one of these
+            for x, y in gates:
+                lits.append(b.gate(lits[x >> 1] ^ x & 1, lits[y >> 1] ^ y & 1))
+            b.early = False
+            result[slack] = [lits[x >> 1] ^ x & 1 for x in outputs]
+        return result
+
+    def front(self, *words):
+        """The words with the late bits that depend on few inputs alone built again from their table. The style
+        is INPUTS:SLACK, at most so many inputs and a slack of harness/table_synth.py."""
+        if self.style["front"] == "none":
+            return words
+        b, groups, (most, slack) = self.b, [], map(int, self.style["front"].split(":"))
+        for lit in sorted({x & ~1 for word in words for x in word if b.level(x) > 1}, key=lambda x: (len(self.support(x)), x)):
+            for group in groups:
+                if len(group[0] | self.support(lit)) <= most:
+                    group[0] |= self.support(lit)
+                    group[1].append(lit)
+                    break
+            else:
+                if len(self.support(lit)) <= most:
+                    groups.append([set(self.support(lit)), [lit]])
+        new = {}
+        for inputs, lits in groups:
+            bits = [2 * v for v in sorted(inputs)]
+            key = tuple(bits)
+            if key not in self.input_cells:
+                self.input_cells[key] = self.cells(bits)
+            tables = []
+            for lit in lits:
+                t = b.table(lit)
+                on = sum(1 << k for k, cell in enumerate(self.input_cells[key]) if t & cell)
+                tables.append((on, on ^ (1 << (1 << len(bits))) - 1))
+            for found in self.tables(bits, tables, [slack]).values():
+                new.update((x, y) for x, y in zip(lits, found) if b.level(y) < b.level(x))
+        return tuple([new.get(x & ~1, x & ~1) ^ x & 1 for x in word] for word in words)
+
+    def support(self, lit):
+        """The inputs on which a literal depends."""
+        if lit >> 1 not in self.supports:
+            t, b = self.b.table(lit), self.b
+            self.supports[lit >> 1] = frozenset(v for v in range(1, b.inputs + 1) if (
+                (t & b.table(2 * v)) >> (1 << v - 1)) ^ (t & b.table(2 * v + 1)))
+        return self.supports[lit >> 1]
+
+    def cells(self, bits):
+        """The rows on which the bits have each value."""
+        cells = [self.b._all]
+        for x in reversed(bits):
+            t = self.b.table(x)
+            cells = [c for cell in cells for c in (cell & ~t, cell & t)]
+        return cells
+
+    def tails(self, outputs, settings):
+        """Yield (words, slack, outputs) with every output that depends on one earlier word alone built
+        again from the table of that word. The words that decide most outputs go first, then narrow ones."""
+        b, cuts, size = self.b, {}, 1 << self.b.inputs
+        rng = random.Random(1)
+        rows = [rng.randrange(size) for _ in range(settings["sample"])]
+
+        def sample(lit):
+            data = b.table(lit).to_bytes(max(1, size // 8), "little")
+            return [data[x >> 3] >> (x & 7) & 1 for x in rows]
+        wanted = [sample(x) for x in outputs]
+        for word in self.values:
+            bits = tuple(sorted({x & ~1 for x in word if x > 1}))
+            latest = max(map(b.level, bits), default=0)
+            late = [i for i, x in enumerate(outputs) if x & ~1 not in bits and b.level(x) > latest]
+            if not latest or len(bits) > settings["bits"] or not late or bits in cuts:
+                continue
+            values = list(zip(*map(sample, bits)))
+            late = [i for i in late if len(set(zip(values, wanted[i]))) == len(set(values))]  # may depend on it alone
+            cells, tables = self.cells(bits) if late else [], {}
+            for i in late:
+                t, on, off = b.table(outputs[i]), 0, 0
+                for k, cell in enumerate(cells):
+                    if cell:
+                        inside = t & cell
+                        if inside == cell:
+                            on |= 1 << k
+                        elif inside:
+                            break
+                        else:
+                            off |= 1 << k
+                else:
+                    tables[i] = on, off
+            cuts[bits] = tables
+        order = sorted((bits for bits in cuts if cuts[bits]), key=lambda bits: (-len(cuts[bits]), len(bits)))
+        for number, bits in enumerate(order[:settings["words"]]):
+            for slack, found in self.tables(bits, cuts[bits].values(), settings["slacks"]).items():
+                new = dict(zip(cuts[bits], found))
+                yield number, slack, [new.get(i, x) for i, x in enumerate(outputs)]
+
     def lookup(self, table, index):
         if not isinstance(index, Int):
             return table[index]
@@ -866,6 +1041,18 @@ class Circuit:
         rows = [self.lift(v) for v in table[:index.high + 1]]
         low, high = min(r.low for r in rows), max(r.high for r in rows)
         width = _width(low, high)
+        constant = 0 <= low and all(r.low == r.high for r in rows)
+        whole = len(index.bits) == self.b.inputs and not any(map(self.b.level, index.bits))  # see table_starts
+        # Read the choice last, or graphs that it cannot change are built once for every choice.
+        if constant and not whole and self.style["lookup"] != "mux":
+            # Values of the index that never occur are free.
+            used = [k for k, cell in enumerate(self.cells(index.bits)) if cell]
+            tables = [(sum(1 << k for k in used if rows[k].low >> i & 1),
+                       sum(1 << k for k in used if not rows[k].low >> i & 1)) for i in range(width)]
+            slack = int(self.style["lookup"])
+            found = self.tables(index.bits, tables, [slack])
+            if found:
+                return self.make(found[slack], low, high)
         bits, words = index.bits, [r.word(width) for r in rows]
         if self.style["select"] == "high":  # reverse the index to test its highest bit first
             words += [[0] * width] * ((1 << len(bits)) - len(words))
@@ -1036,8 +1223,14 @@ def _helpers(circuit):
         isqrt=lambda v: circuit.isqrt(v) if isinstance(v, Int) else math.isqrt(v))
 
 
-def build(source, case, style):
+def build(source, case, style, synth):
     """Return the aigtools.Aig of function f in source. A Style notes the choices it used."""
+    return next(builds(source, case, style, synth))[0]
+
+
+def builds(source, case, style, synth, tail=None):
+    """Yield (graph, None) for the function and, with the settings tail, (graph, (word, slack)) for each
+    of Circuit.tails."""
     if set(style) != set(STYLES) or not all(_known(*item) for item in style.items()):
         raise ValueError(f"style needs one of the known choices for each of {', '.join(STYLES)}: {style}")
     if case["inputs"] > MAX_INPUTS:  # every node keeps a table of 2^inputs bits
@@ -1050,7 +1243,7 @@ def build(source, case, style):
         name = getattr(node, "id", None) or getattr(node, "arg", None) or getattr(node, "name", None)
         if isinstance(name, str) and name.startswith("_") and name != "_":
             raise Unsupported(f"name {name}: names that start with an underscore are reserved")
-    circuit = Circuit(case["inputs"], style)
+    circuit = Circuit(case["inputs"], style, synth)
     env = _helpers(circuit)
     exec(compile(ast.fix_missing_locations(Rewrite().visit(tree)), "function.py", "exec"), env)
     bits, args = circuit.b.words[0], []
@@ -1061,25 +1254,45 @@ def build(source, case, style):
         args.append(Int(circuit, bits[:width], 0, (1 << width) - 1))
         bits = bits[width:]
     result = env["f"](*args)
-    circuit.b.output(circuit.lift(result).word(case["outputs"]))
-    graph = circuit.b.aig()
-    circuit.b = None  # frees the truth tables now, the helpers keep circuit alive in a cycle
-    return graph
+    outputs = circuit.lift(result).word(case["outputs"])
+    try:
+        yield circuit.b.aig(outputs), None
+        if tail:
+            for word, slack, new in circuit.tails(outputs, tail):
+                yield circuit.b.aig(new), (word, slack)
+    finally:
+        circuit.b = None  # frees the truth tables now, the helpers keep circuit alive in a cycle
 
 
 def _known(name, choice):
     known = STYLES[name]
-    return re.fullmatch(known, str(choice)) if known is DIGITS else choice in known
+    return re.fullmatch(known, str(choice)) if isinstance(known, re.Pattern) else choice in known
 
 
 def styles(config):
-    """Every combination of the listed choices, in a fixed order."""
-    if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+    """The listed choices by name, after a check of the whole config."""
+    if set(config) != {*STYLES, "margin", "table", "tail"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    if set(config["table"]) != {"slacks", "ratio", *table_synth.SETTINGS}:
+        raise ValueError(f"table needs exactly slacks, ratio, {', '.join(table_synth.SETTINGS)}")
+    if set(config["tail"]) != TAIL:
+        raise ValueError(f"tail needs exactly {', '.join(sorted(TAIL))}")
     for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
-    return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
+    return {k: config[k] for k in STYLES}
+
+
+def following(style, choices):
+    """The next style after a build with this one, or None. Only choices that the build looked up are
+    changed, the last one first: what a build looks up next depends on the choices before alone."""
+    used = list(style.used.items())
+    while used:
+        name, value = used.pop()
+        rest = choices[name][choices[name].index(value) + 1:]
+        if rest:
+            return Style({k: v[0] for k, v in choices.items()} | dict(used) | {name: rest[0]})
+    return None
 
 
 def spread(items):
@@ -1097,6 +1310,21 @@ def near(records, margin):
     """The graphs with at most margin more ANDs than the best one that is no deeper."""
     return [r for r in records if r["ands"] <= (1 + margin) * min(
         o["ands"] for o in records if o["depth"] <= r["depth"])]
+
+
+def written(record):
+    """Whether some style builds the graph from the function alone, with no part from a truth table."""
+    return any("truth" not in s and "tail" not in s and s.get("lookup", "mux") == "mux"
+               and s.get("front", "none") == "none" for s in record["styles"])
+
+
+def front(records):
+    """The graphs that no other one beats in both ANDs and depth, smallest first."""
+    result = []
+    for record in sorted(records, key=lambda r: (r["ands"], r["depth"], r["sha256"])):
+        if not result or record["depth"] < result[-1]["depth"]:
+            result.append(record)
+    return result
 
 
 def cofactor_start(rows, inputs, low, budget):
@@ -1231,31 +1459,65 @@ def orbit_start(case, truth):
     return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
 
 
+def table_starts(case, truth, settings, ands):
+    """(graph, slack) for circuits of the whole truth table, as harness/table_synth.py builds them. Those
+    with more than ratio times this many ANDs are given up."""
+    n, full = case["inputs"], (1 << (1 << case["inputs"])) - 1
+    ones = [int(row, 2) for row in truth_rows(truth, n, case["outputs"])]
+    for slack, _, outputs, gates in table_synth.circuits(
+            (0,) * n, tuple((t, t ^ full) for t in ones), tuple(settings["slacks"]),
+            tuple((settings | {"nodes": min(settings["nodes"], round(settings["ratio"] * ands))})[k]
+                  for k in table_synth.SETTINGS)):
+        b = aigwords.Builder(n)
+        lits = [2 * v for v in range(n + 1)]
+        for x, y in gates:
+            lits.append(b.and_(lits[x >> 1] ^ x & 1, lits[y >> 1] ^ y & 1))
+        b.output([lits[x >> 1] ^ x & 1 for x in outputs])
+        yield b.aig(), slack
+
+
 def compile_case(case_dir, truth, config, out):
     """Write each distinct graph once. Return the records with the Pareto front first, in an
     order that gives the first few search workers starts far apart."""
     source = (case_dir / "function.py").read_text()
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
-    graphs, built = {}, {}
+    graphs, choices = {}, styles(config)
+    synth = tuple(config["table"][k] for k in table_synth.SETTINGS)
 
     def candidates():
-        for style in map(Style, styles(config)):
-            # Choices that a build never looked up cannot change it.
-            if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
-                continue
-            graph = build(source, case, style)
-            built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
-            yield graph, style.used
+        style = Style({k: v[0] for k, v in choices.items()})
+        plain = choices | {k: choices[k][:1] for k in LATE}
+        while style:
+            yield build(source, case, style, synth), style.used
+            style = following(style, plain)
+        for late in LATE:
+            for record in front(graphs.values()):
+                used = record["styles"][0]
+                if late in used and choices[late][1:]:
+                    # What only the late choice looks up is still open.
+                    left = plain | {k: [v] for k, v in used.items()} | {late: choices[late][1:]}
+                    style = Style({k: v[0] for k, v in left.items()})
+                    while style:
+                        yield build(source, case, style, synth), style.used
+                        style = following(style, left)
+        for record in front(graphs.values()):
+            style = Style({k: v[0] for k, v in choices.items()} | record["styles"][0])  # unused ones do not matter
+            for graph, tail in builds(source, case, style, synth, config["tail"]):
+                if tail:
+                    yield graph, style.used | {"tail": list(tail)}
+        for graph, slack in table_starts(
+                case, truth, config["table"], min(r["ands"] for r in graphs.values())):
+            yield graph, {"truth": "table", "slack": slack}
         if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
             graph = orbit_start(case, truth)
             if graph is not None and graph.depth <= case["depth"]:
                 yield graph, {"truth": "orbit"}
-
         if graphs and case["inputs"] >= 2:
             n = case["inputs"]
             rows = [r[::-1] for r in truth_rows(truth, n, case["outputs"])]
-            budget = min(aigwords.MAX_ANDS, 8 * min(g["ands"] for g in graphs.values()))
+            # Smaller graphs from the table must not lower the limit for these shallow ones.
+            budget = min(aigwords.MAX_ANDS, 8 * min(g["ands"] for g in filter(written, graphs.values())))
             for low in range(max(1, n // 2 - 2), min(n, n // 2 + 4)):
                 graph = cofactor_start(rows, n, low, budget)
                 if graph is not None:
@@ -1276,7 +1538,9 @@ def compile_case(case_dir, truth, config, out):
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
         graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
-    records = near(list(graphs.values()), config["margin"])
+    # A graph from a truth table is often smaller, yet the search may get further from the written ones.
+    names = {r["sha256"] for r in near(list(graphs.values()), config["margin"]) + front(filter(written, graphs.values()))}
+    records = [r for r in graphs.values() if r["sha256"] in names]
     for record in graphs.values():
         if record not in records:
             (out / record["file"]).unlink()

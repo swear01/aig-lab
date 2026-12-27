@@ -2,17 +2,22 @@
 
 import json
 from pathlib import Path
+import random
 import tempfile
 import unittest
 from unittest import mock
 
-from harness import function_aig as fa
+from harness import function_aig as fa, table_synth
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
-CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
+CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3"),
+                        "lookup": ("mux", "0", "6"),
+                        "front": ("none", "6:0")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-KEEP_ALL = {"margin": 1000}
+QUICK = CONFIG["table"] | {"slacks": [16, 2, 0], "tries": 2, "work": 20, "total": 40}
+KEEP_ALL = {"margin": 1000, "table": QUICK, "tail": CONFIG["tail"] | {"slacks": [3, 0]}}
+SYNTH = tuple(CONFIG["table"][k] for k in fa.table_synth.SETTINGS)
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
@@ -153,14 +158,14 @@ class FunctionAigTest(unittest.TestCase):
                 self.assertEqual(first, fa.compile_case(case, truth, one, Path(directory) / "b"))
 
     def ands(self, source, fields, outputs, **style):
-        return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style).ands
+        return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style, SYNTH).ands
 
     def test_square_is_folded(self):
         square = self.ands("def f(a): return a * a", [8], 16)
         self.assertLess(square * 3, self.ands("def f(a, b): return a * b", [8, 8], 16) * 2)
 
     def graph(self, source, fields, outputs, **style):
-        return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style)
+        return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style, SYNTH)
 
     def test_timed_adder_is_shallow_and_trades_depth_for_gates(self):
         for source, fields, outputs in (("def f(a, b): return a * b", [7, 7], 14),
@@ -215,7 +220,8 @@ class FunctionAigTest(unittest.TestCase):
 
     def test_choices_that_do_not_matter_are_built_once(self):
         every = KEEP_ALL | {name: list(choices) for name, choices in CHOICES.items()}
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(fa, "build", wraps=fa.build) as build:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+                fa, "build", wraps=fa.build) as build:
             source = "def f(a, b): return a + b"
             fa.compile_case(self.write(directory, [3, 3], 4, source), rows([3, 3], 4, source), every,
                             Path(directory) / "out")
@@ -261,7 +267,7 @@ class FunctionAigTest(unittest.TestCase):
 
     def test_adding_the_constant_one_is_as_fast_with_the_cheap_adder(self):
         for fast in (False, True):
-            circuit = fa.Circuit(2, {})
+            circuit = fa.Circuit(2, {}, SYNTH)
             total, carry = circuit._cell(1, 2, 4, fast)  # literals of the two inputs
             self.assertEqual((circuit.b.level(total), circuit.b.level(carry)), (2, 1))
 
@@ -299,26 +305,98 @@ class FunctionAigTest(unittest.TestCase):
 
     def test_too_many_inputs_are_refused_before_building(self):
         with self.assertRaisesRegex(ValueError, "limit"):
-            fa.build("def f(a): return a", dict(inputs=fa.MAX_INPUTS + 1, outputs=1), BASE)
+            fa.build("def f(a): return a", dict(inputs=fa.MAX_INPUTS + 1, outputs=1), BASE, SYNTH)
 
     def test_masked_xor_becomes_a_swap(self):
         source = "def f(a, b, k):\n d = (a ^ b) & k\n return (a ^ d) | (b ^ d) << 1"
         self.assertEqual(self.ands(source, [1, 1, 1], 2), 6)
 
     def test_twenty_inputs(self):
-        graph = fa.build("def f(a, b): return a + b", dict(inputs=20, outputs=11, fields=[10, 10]), BASE)
+        graph = fa.build("def f(a, b): return a + b", dict(inputs=20, outputs=11, fields=[10, 10]), BASE, SYNTH)
         self.assertEqual(len(graph.inputs), 20)
 
     def test_fields_must_cover_the_inputs(self):
         for fields in ([2, 2], [2, 4]):
             with self.subTest(fields), self.assertRaisesRegex(ValueError, "fields"):
-                fa.build("def f(a, b): return a", dict(inputs=5, outputs=2, fields=fields), BASE)
+                fa.build("def f(a, b): return a", dict(inputs=5, outputs=2, fields=fields), BASE, SYNTH)
 
     def test_wrong_truth_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             case = self.write(directory, [3], 3, "def f(a): return a ^ 1")
             with self.assertRaisesRegex(ValueError, "differs"):
                 fa.compile_case(case, rows([3], 3, "def f(a): return a"), CONFIG, Path(directory) / "out")
+
+    def test_table_circuits_match_and_keep_their_level_limit(self):
+        rng = random.Random(3)
+        for arrival in ((0,) * 6, (0, 5, 2, 0, 9, 1)):
+            tables = []
+            for _ in range(4):  # a third of the rows is free
+                kinds = [rng.randrange(3) for _ in range(64)]
+                tables.append(tuple(sum(1 << x for x in range(64) if kinds[x] == k) for k in (0, 1)))
+            slacks = (12, 3, 0)
+            found = table_synth.circuits(arrival, tuple(tables), slacks, SYNTH)
+            self.assertTrue(found)
+            depths = {}
+            for slack, depth, outputs, gates in found:
+                depths[slack] = depth
+                level = [0, *arrival]
+                for a, b in gates:
+                    level.append(1 + max(level[a >> 1], level[b >> 1]))
+                self.assertEqual(max(level[x >> 1] for x in outputs), depth)
+                for x in range(64):
+                    value = [0, *(x >> i & 1 for i in range(6))]
+                    for a, b in gates:
+                        value.append((value[a >> 1] ^ a & 1) & (value[b >> 1] ^ b & 1))
+                    for (on, off), lit in zip(tables, outputs):
+                        bit = value[lit >> 1] ^ lit & 1
+                        self.assertFalse((off if bit else on) >> x & 1)
+            self.assertEqual(depths[0], min(depths.values()))
+
+    def test_inputs_that_matter_only_together(self):
+        # Row 3 must be 1, rows 2 and 5 must be 0: no single input explains it.
+        self.assertTrue(table_synth.circuits((0,) * 3, ((0b1000, 0b100100),), (3, 0), SYNTH))
+
+    def test_whole_table_is_shallower_than_a_multiplexer_tree(self):
+        rng = random.Random(5)
+        source = f"T = {[rng.randrange(256) for _ in range(256)]}\ndef f(a): return T[a]"
+        with tempfile.TemporaryDirectory() as directory:
+            records = fa.compile_case(self.write(directory, [8], 8, source), rows([8], 8, source), CONFIG,
+                                      Path(directory) / "out")
+        trees = min(self.graph(source, [8], 8, select=s).depth for s in fa.STYLES["select"])
+        self.assertLess(min(r["depth"] for r in records), trees)
+
+    def test_written_graph_stays_next_to_smaller_ones_from_the_table(self):
+        source = "def f(a):\n n = 0\n for i in range(8):\n  n = i if a * 3 >= 29 * i else n\n return n"
+        with tempfile.TemporaryDirectory() as directory:
+            records = fa.compile_case(self.write(directory, [8], 3, source), rows([8], 3, source), CONFIG,
+                                      Path(directory) / "out")
+        close = fa.near(records, CONFIG["margin"])
+        self.assertTrue(any(fa.written(r) and r not in close for r in records))
+
+    def test_tail_is_built_again_from_the_last_narrow_word(self):
+        # Every output depends on the sum alone, and a chain of ten conditions reads it.
+        source = ("def f(a, b):\n s = a + b\n n = 0\n for i in range(1, 10):\n  n = i if s >= 11 * i else n\n return n")
+        with tempfile.TemporaryDirectory() as directory:
+            records = fa.compile_case(self.write(directory, [6, 6], 4, source), rows([6, 6], 4, source),
+                                      KEEP_ALL | {k: [v] for k, v in BASE.items()} | {"adder": ["timed0"]},
+                                      Path(directory) / "out")
+        tails = [r["depth"] for r in records if "tail" in r["styles"][0]]
+        plain = [r["depth"] for r in records if not {"tail", "truth"} & set(r["styles"][0])]
+        self.assertLess(min(tails), min(plain))
+
+    def test_constant_divisors(self):
+        for divisor in (3, 10, 37, 113, 255, 300, 511):
+            source = f"def f(a): return a // {divisor} << 9 | a % {divisor}"
+            for style in (dict(divisor="reciprocal"), dict(divisor="reciprocal", residue="folded", lookup="0")):
+                with self.subTest(divisor, **style):
+                    graph = self.graph(source, [9], 18, adder="timed0", multiplier="timed", **style)
+                    self.assertLess(graph.depth, 32)
+
+    def test_first_quotient_digits_come_from_a_table(self):
+        source = "def f(a, b): return a // b if b else 255"
+        plain, table = (self.graph(source, [8, 6], 8, quotient_bits=2, adder="timed0", front=f).depth
+                        for f in ("none", "10:0"))
+        self.assertLess(table, plain)
 
     def test_unsupported_code_is_refused(self):
         for source in (
@@ -333,7 +411,7 @@ class FunctionAigTest(unittest.TestCase):
             "def f(a):\n _old1 = 1\n if a:\n  _old1 = 2\n return _old1",
         ):
             with self.subTest(source), self.assertRaises((fa.Unsupported, TypeError)):
-                fa.build(source, dict(inputs=3, outputs=3), BASE)
+                fa.build(source, dict(inputs=3, outputs=3), BASE, SYNTH)
 
 
 if __name__ == "__main__":
