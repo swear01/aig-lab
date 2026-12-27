@@ -20,7 +20,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import containers, pool as pools, relay_native, relay_shallow, slots
+from harness import containers, pool as pools, relay_engine, relay_native, relay_shallow, slots
 
 
 def import_front(source, starts, truth, case):
@@ -84,6 +84,24 @@ def prepare(cfg, out, source, data=None):
         yield name, spec
 
 
+def compile_native(out, image, resources, cpuset, command, container, shared):
+    """Run a compiler command inside the pinned solver image, with the batch folder at /build."""
+    with nullcontext() if shared else slots.reserve(resources, cpuset):
+        subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
+                        "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
+                        "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
+
+
+def build_engine(out, image, resources, cpuset, engine, container, shared, gate):
+    """Fetch the pinned commit of the CPU search on the host and build it like the native parts."""
+    sources = relay_engine.fetch(engine, out / "aig_source")
+    command = relay_engine.command(engine, sources, "/build/aig_source", "/build/aig_search")
+    gate.wait()
+    compile_native(out, image, resources, cpuset, command, container, shared)
+    return dict(command=command, repository=engine["repository"], commit=engine["commit"],
+                binary_sha256=hashlib.sha256((out / "aig_search").read_bytes()).hexdigest())
+
+
 def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False,
                  source="relay_native.cpp", headers=("relay_aiger.h", "relay_walk.h"), binary="relay_native.so"):
     """Build on this host inside the pinned solver image; retain the exact input and ELF."""
@@ -92,10 +110,7 @@ def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, 
     for name in (source, *headers):
         (out / name).write_bytes((root / "harness" / name).read_bytes())
     command = ["g++", *flags, f"/build/{source}", "-o", f"/build/{binary}"]
-    with nullcontext() if shared else slots.reserve(resources, cpuset):
-        subprocess.run([*container, "run", "--rm", "--network=none", "--read-only",
-                        "--user", f"{os.getuid()}:{os.getgid()}", *limits.docker_args(resources, cpuset),
-                        "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
+    compile_native(out, image, resources, cpuset, command, container, shared)
     parts = [("source", source), ("binary", binary), *((name, name) for name in headers)]
     return dict(command=command, **{f"{part}_sha256": hashlib.sha256((out / name).read_bytes()).hexdigest()
                                     for part, name in parts})
@@ -119,6 +134,8 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
         cmd.extend(["-v", f"{out}/abc:/opt/eda/bin/abc:ro"])
     if "shallow" in cfg:
         cmd.extend(["-v", f"{out}/relay_shallow:{relay_shallow.ENGINE}:ro"])
+    if "engine" in cfg:
+        cmd.extend(["-v", f"{out}/aig_search:{relay_engine.BINARY}:ro"])
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{root}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",
@@ -253,6 +270,8 @@ def main():
             relay_shallow.check(cfg)
         except (KeyError, TypeError, ValueError) as error:
             parser.error(f"invalid shallow settings: {error}")
+    elif "engine" in cfg:
+        parser.error("the engine runs in a cpu stage of the shallow schedule")
     if not 0 <= args.start_gap < float("inf"):
         parser.error("expected a finite nonnegative start gap")
     pool = None
@@ -295,10 +314,14 @@ def main():
     def build(entry):
         folder, root = entry
         done = {}
+        cpus = pool["cpus"] if pool else args.cpusets[0]
+        if "engine" in cfg:
+            done["engine"] = build_engine(folder, image, resources, cpus, cfg["engine"], args.container,
+                                          bool(pool), gate)
         for name, (flags, options) in engines.items():
             gate.wait()
-            done[name] = build_native(folder, image, resources, pool["cpus"] if pool else args.cpusets[0],
-                                      flags, args.container, root=root, shared=bool(pool), **options)
+            done[name] = build_native(folder, image, resources, cpus, flags,
+                                      args.container, root=root, shared=bool(pool), **options)
         return done
 
     with pools.share(pool) if pool else nullcontext():
@@ -308,12 +331,12 @@ def main():
             if args.abc:
                 shutil.copy(args.abc, folder / "abc")
         builds = [{}] * len(batches)
-        if engines:
+        if engines or "engine" in cfg:
             builds = pools.run(pool, build, batches.items()) if pool else [build((out, ROOT))]
         for (folder, root), built in zip(batches.items(), builds):
             dump(folder / "config.json", cfg)
             dump(folder / "batch.json", dict(
-                config=cfg, native=built.get("native"), shallow=built.get("shallow"),
+                config=cfg, native=built.get("native"), shallow=built.get("shallow"), engine=built.get("engine"),
                 abc_sha256=hashlib.sha256((folder / "abc").read_bytes()).hexdigest() if args.abc else None,
                 image=image, resources=resources, cpusets=args.cpusets, pool=pool,
                 container=args.container, cgroup=args.cgroup, whole_cores=args.whole_cores, start_gap=args.start_gap,
