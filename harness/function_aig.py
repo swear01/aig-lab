@@ -19,6 +19,7 @@ import argparse
 import ast
 from collections import deque
 import hashlib
+import heapq
 import importlib.util
 import itertools
 import json
@@ -1083,6 +1084,62 @@ def near(records, margin):
         o["ands"] for o in records if o["depth"] <= r["depth"])]
 
 
+def cofactor_start(rows, inputs, low, budget):
+    """Group identical low cofactors and recursively synthesize their enable masks."""
+    b = aigwords.Builder(inputs)
+    cache = {}
+    complement = bytes.maketrans(b"01", b"10")
+
+    class TooLarge(Exception):
+        pass
+
+    def synth(row, offset, width):
+        if len(b._gates) > budget:
+            raise TooLarge
+        if b"1" not in row:
+            return 0
+        if b"0" not in row:
+            return 1
+        if width == 1:
+            return b.words[0][offset] ^ (row[0] & 1)
+        # Drop the constant branch and share complemented functions.
+        flip = row[0] & 1
+        if flip:
+            row = row.translate(complement)
+        key = offset, row
+        if key not in cache:
+            split = low if width == inputs else (width + 1) // 2
+            stride = 1 << split
+            groups = {}
+            for i in range(0, len(row), stride):
+                child = row[i:i + stride]
+                groups.setdefault(child, []).append(i // stride)
+            inv = int(b"1" * stride in groups)
+            terms = []
+            for child, codes in groups.items():
+                value = synth(child, offset, split) ^ inv
+                if not value:
+                    continue
+                mask = bytearray(b"0" * (len(row) // stride))
+                for code in codes:
+                    mask[code] = ord("1")
+                enable = synth(bytes(mask), offset + split, width - split)
+                term = b.and_(enable, value)
+                heapq.heappush(terms, (b.level(term), term))
+            while len(terms) > 1:
+                term = b.or_(heapq.heappop(terms)[1], heapq.heappop(terms)[1])
+                heapq.heappush(terms, (b.level(term), term))
+            cache[key] = terms[0][1] ^ inv
+        return cache[key] ^ flip
+
+    try:
+        for row in rows:
+            b.output(synth(row, 0, inputs))
+    except TooLarge:
+        return None
+    return b.aig() if len(b._gates) <= budget else None
+
+
 def orbit_start(case, truth):
     """Factor a rotation-equivariant table through the least rotation of each input."""
     n = case["inputs"]
@@ -1179,6 +1236,15 @@ def compile_case(case_dir, truth, config, out):
             graph = orbit_start(case, truth)
             if graph is not None and graph.depth <= case["depth"]:
                 yield graph, {"truth": "orbit"}
+
+        if graphs and case["inputs"] >= 2:
+            n = case["inputs"]
+            rows = [r[::-1] for r in truth_rows(truth, n, case["outputs"])]
+            budget = min(aigwords.MAX_ANDS, 8 * min(g["ands"] for g in graphs.values()))
+            for low in range(max(1, n // 2 - 2), min(n, n // 2 + 4)):
+                graph = cofactor_start(rows, n, low, budget)
+                if graph is not None:
+                    yield graph, {"truth": "cofactor", "low": low}
 
     for graph, style in candidates():
         temporary = out / "new.aig"
