@@ -1064,14 +1064,45 @@ def _known(name, choice):
     return re.fullmatch(known, str(choice)) if known is DIGITS else choice in known
 
 
-def styles(config):
-    """Every combination of the listed choices, in a fixed order."""
+def _validate_styles(config):
     if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
     for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
+
+
+def styles(config):
+    """Every combination of the listed choices, in a fixed order."""
+    _validate_styles(config)
     return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
+
+
+def used_styles(config):
+    """Visit just the first Cartesian representative of each build.
+
+    A pending subtree fixes a prefix of the *read* order. Its first style uses
+    choice zero for every unfixed key. After building, branch on the first read
+    where another build could differ. The heap preserves configuration order
+    even when the build reads keys in a different order.
+    """
+    _validate_styles(config)
+    choices = {k: list(dict.fromkeys(config[k])) for k in STYLES}
+    if not all(choices.values()):
+        return
+    pending = [([0] * len(STYLES), 0)]
+    positions = {k: i for i, k in enumerate(STYLES)}
+    while pending:
+        indices, fixed = heapq.heappop(pending)
+        style = Style({k: choices[k][i] for k, i in zip(STYLES, indices)})
+        yield style
+        for depth, key in enumerate(style.used):
+            if depth < fixed:
+                continue
+            for other in range(1, len(choices[key])):
+                branch = indices.copy()
+                branch[positions[key]] = other
+                heapq.heappush(pending, (branch, depth + 1))
 
 
 def spread(items):
@@ -1229,15 +1260,11 @@ def compile_case(case_dir, truth, config, out):
     source = (case_dir / "function.py").read_text()
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
-    graphs, built = {}, {}
+    graphs = {}
 
     def candidates():
-        for style in map(Style, styles(config)):
-            # Choices that a build never looked up cannot change it.
-            if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
-                continue
+        for style in used_styles(config):
             graph = build(source, case, style)
-            built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
             yield graph, style.used
         if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
             graph = orbit_start(case, truth)
