@@ -75,6 +75,16 @@ class FunctionAigTest(unittest.TestCase):
             dict(inputs=sum(fields), outputs=outputs, depth=64, fields=fields)))
         return case
 
+    def test_one_bit_quotient_needs_no_digit_plan(self):
+        source = "def f(x, y):\n q, r = divmod(x, y + 8)\n return (q << 4) | r"
+        style = fa.Style(BASE)
+        graph = fa.build(source, dict(inputs=7, outputs=5, fields=[4, 3]), style)
+        self.assertNotIn("quotient_bits", style.used)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "division.aig"
+            graph.write(path)
+            self.assertTrue(fa.verify(path.read_bytes(), rows([4, 3], 5, source))["equivalent"])
+
     def test_shared_cofactors(self):
         source = "def f(x, y): return x // y if y else 31"
         truth = rows([5, 5], 5, source)
