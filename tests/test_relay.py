@@ -9,7 +9,7 @@ import unittest
 from bench.verify import verify
 from harness.baseline_guest import bdd
 from harness.common import ROOT
-from harness.relay_guest import gain, keep
+from harness.relay_guest import Flows, gain, keep
 from harness.relay_logic import Window, cpu_pairs, encode
 
 
@@ -30,6 +30,30 @@ class RelayTest(unittest.TestCase):
         # A new shallowest point counts as a halved area at its own depth only.
         self.assertAlmostEqual(gain(front, (b"", 100, 3)), math.log(2) / 3)
         self.assertAlmostEqual(gain(front, (b"", 60, 7)), math.log(80 / 60) / 7)
+
+    def test_flows_skip_only_repeats_with_the_same_result(self):
+        rng, stats = random.Random(1), Counter()
+        flows = Flows(["a", "b", "permute -S {seed}"], skip_repeats=True, equal_time=False)
+        picked = Counter(flows.pick(b"graph", rng, stats) for _ in range(50))
+        self.assertEqual((picked["a"], picked["b"], picked["permute -S {seed}"]), (1, 1, 48))
+        self.assertGreater(stats["skipped_flows"], 0)
+        # Another graph starts afresh, and a graph with nothing left still gets a flow.
+        self.assertEqual({flows.pick(b"other", rng, stats) for _ in range(50)}, set(flows.recipes))
+        only = Flows(["a"], skip_repeats=True, equal_time=False)
+        self.assertEqual([only.pick(b"graph", rng, stats) for _ in range(2)], ["a", "a"])
+
+    def test_flows_share_time_equally(self):
+        rng, stats = random.Random(1), Counter()
+        cost = {"slow": 10, "quick": 1}
+        flows = Flows(list(cost), skip_repeats=False, equal_time=True)
+        spent = Counter()
+        for _ in range(110):
+            recipe = flows.pick(b"graph", rng, stats)
+            flows.finish(recipe, cost[recipe])
+            spent[recipe] += cost[recipe]
+        self.assertLessEqual(abs(spent["slow"] - spent["quick"]), 10)
+        # Workers that choose at the same moment get different flows.
+        self.assertEqual({flows.pick(b"graph", rng, stats) for _ in range(2)}, set(cost))
 
     def test_one_gate_resynthesis(self):
         # (a & b) & (a & c) -> (a & b) & c

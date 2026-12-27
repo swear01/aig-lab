@@ -265,6 +265,11 @@ def main():
             parser.error("native_flags must be compiler flags")
     if "abc_session_flows" in cfg and (type(cfg["abc_session_flows"]) is not int or cfg["abc_session_flows"] <= 0):
         parser.error("positive ABC session length required")
+    if "flow_choice" in cfg:
+        choice = cfg["flow_choice"]
+        if (not isinstance(choice, dict) or choice.keys() != {"skip_repeats", "equal_time"}
+                or not all(type(x) is bool for x in choice.values())):
+            parser.error("flow_choice needs skip_repeats and equal_time, each true or false")
     if "shallow" in cfg:
         try:
             relay_shallow.check(cfg)

@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -55,6 +56,37 @@ def spread(front, depth, spent):
     return min(eligible, key=lambda g: (spent[g[2]], g[2]))
 
 
+class Flows:
+    """Choose the ABC flow for a graph; callers hold the lock.
+
+    `skip_repeats` avoids a flow without {seed} on a graph it already ran on, since the result would be the same.
+    `equal_time` takes the flow that used the least time so far instead of a random one, so that slow
+    flows do not take most of it. A running flow comes last, because its time is not known yet.
+    """
+
+    def __init__(self, recipes, skip_repeats, equal_time):
+        self.recipes, self.skip_repeats, self.equal_time = recipes, skip_repeats, equal_time
+        self.done, self.seconds, self.running = set(), Counter(), Counter()
+
+    def pick(self, graph, rng, stats):
+        key = hashlib.sha256(graph).digest() if self.skip_repeats else None
+        left = [r for r in self.recipes if (key, r) not in self.done]
+        stats["skipped_flows"] += len(self.recipes) - len(left)
+        left = left or self.recipes
+        if self.equal_time:
+            recipe = min(left, key=lambda r: (self.running[r], self.seconds[r], rng.random()))
+        else:
+            recipe = rng.choice(left)
+        if self.skip_repeats and "{seed}" not in recipe:
+            self.done.add((key, recipe))
+        self.running[recipe] += 1
+        return recipe
+
+    def finish(self, recipe, seconds):
+        self.running[recipe] -= 1
+        self.seconds[recipe] += seconds
+
+
 def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     front = []
     templates = [(path.read_bytes(), *size(path)) for path in starts]
@@ -62,6 +94,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         keep(front, graph)
     flows = cfg["short_flows"]
     long = cfg["extra_flows"]
+    chooser = Flows(flows, **cfg["flow_choice"]) if "flow_choice" in cfg else None
     lock = Lock()
     spent = {False: Counter(), True: Counter()}
     # Per ABC flow or kind of resynthesis step: how often it ran, how long, and what it added.
@@ -145,7 +178,12 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 trial, op = move
             else:
                 slow = rng.random() < cfg["long_probability"] and mode != "short"
-                recipe = rng.choice(long if slow else flows)
+                choose = chooser and not slow
+                if choose:
+                    with lock:
+                        recipe = chooser.pick(current[0], rng, stats)
+                else:
+                    recipe = rng.choice(long if slow else flows)
                 flow = recipe.replace("{seed}", str(rng.getrandbits(cfg["seed_bits"])))
                 # A successful strash leaves that exact network in the ABC frame.
                 reuse = session and session.remaining and cached is current[0] and session.process
@@ -182,6 +220,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     with lock:
                         spent[exact][bucket] += seconds
                         sources[recipe].update(runs=1, seconds=seconds)
+                        if choose:
+                            chooser.finish(recipe, seconds)
                 op = "long" if slow else "short"
             with lock:
                 if remaining_time() <= 0:
