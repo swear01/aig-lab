@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness import function_aig as fa
+from harness import affine, function_aig as fa
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-KEEP_ALL = {"margin": 1000}
+KEEP_ALL = {"margin": 1000, "affine": CONFIG["affine"]}
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
@@ -319,6 +319,23 @@ class FunctionAigTest(unittest.TestCase):
             case = self.write(directory, [3], 3, "def f(a): return a ^ 1")
             with self.assertRaisesRegex(ValueError, "differs"):
                 fa.compile_case(case, rows([3], 3, "def f(a): return a"), CONFIG, Path(directory) / "out")
+
+    def test_linear_structure_gives_small_starts(self):
+        # Decoder of a shortened Hamming code, and a function without any linear structure.
+        checks = [3, 5, 6, 7, 9, 10, 11, 1, 2, 4, 8]
+
+        def decode(x):
+            syndrome = 0
+            for i, check in enumerate(checks):
+                syndrome ^= (x >> i & 1) * check
+            return x ^ (1 << checks.index(syndrome) if syndrome in checks else 0)
+        table = [[decode(x) >> i & 1 for x in range(1 << 11)] for i in range(11)]
+        self.assertEqual(len(affine.structures([decode(x) for x in range(1 << 11)], 11)), 7)
+        found = list(affine.starts([bytes(48 + v for v in r) for r in table], 11, CONFIG["affine"], lambda: fa.aigwords.Builder(11)))
+        self.assertEqual(len(found), CONFIG["affine"]["tries"])
+        for graph, _ in found:
+            self.assertEqual(graph.simulate(0, 1 << 11), [sum(v << x for x, v in enumerate(r)) for r in table])
+        self.assertEqual(affine.structures([(x & 7) * (x >> 3) for x in range(64)], 6), [])
 
     def test_unsupported_code_is_refused(self):
         for source in (
