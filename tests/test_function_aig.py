@@ -320,6 +320,14 @@ class FunctionAigTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differs"):
                 fa.compile_case(case, rows([3], 3, "def f(a): return a"), CONFIG, Path(directory) / "out")
 
+    def test_constant_divisors(self):
+        for divisor in (3, 10, 37, 113, 255, 300, 511):
+            source = f"def f(a): return a // {divisor} << 9 | a % {divisor}"
+            for style in (dict(divisor="reciprocal"), dict(divisor="reciprocal", residue="folded")):
+                with self.subTest(divisor, **style):
+                    graph = self.graph(source, [9], 18, adder="timed0", multiplier="timed", **style)
+                    self.assertLess(graph.depth, 32)
+
     def test_unsupported_code_is_refused(self):
         for source in (
             "def f(a):\n while a:\n  a >>= 1\n return a",
