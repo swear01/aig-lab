@@ -26,6 +26,8 @@ def number(value):
 
 def check(engine):
     """Validate the `engine` section."""
+    if not isinstance(engine, dict) or not all(isinstance(engine.get(k), dict) for k in ("options", "search")):
+        raise ValueError("engine, options and search must be objects")
     if engine.keys() != {"repository", "commit", "flags", "options", "search"}:
         raise ValueError("unexpected or missing engine settings")
     if not isinstance(engine["repository"], str) or not re.fullmatch(r"[0-9a-f]{40}", engine["commit"]):

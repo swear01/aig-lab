@@ -16,7 +16,8 @@ SOURCES = ("bench/__init__.py", "bench/verify.py", "harness/__init__.py", "harne
            "harness/function_aig.py", "harness/relay_guest.py", "harness/relay_joint.py", "harness/relay_logic.py",
            "harness/relay_escape.py", "harness/relay_abc.py", "harness/relay_native.py", "harness/relay_native.cpp",
            "harness/relay_aiger.h", "harness/relay_walk.h", "harness/images/aigtools.py", "harness/images/aigwords.py")
-SHALLOW = "harness/relay_shallow.py", "harness/relay_shallow.cpp"  # Only for settings that use this engine.
+# Only for settings that use this engine; relay_shallow.py imports relay_engine.py.
+SHALLOW = "harness/relay_shallow.py", "harness/relay_shallow.cpp", "harness/relay_engine.py"
 # The batch that these settings come from, which the search itself does not read.
 BATCH = {"purpose", "cases", "seeds", "profiles", "cpu", "short", "long", "native_flags", "cpu_seconds", "wall_seconds",
          "jobs", "source_seed"}
@@ -35,6 +36,8 @@ def files(settings, function):
     builds = {"native.so": [*cfg["native_flags"], "harness/relay_native.cpp"]}
     if "shallow" in cfg:
         relay_shallow.check(cfg)
+        if "engine" in cfg:
+            raise ValueError("the kit does not build the engine of a cpu stage")
         builds["shallow"] = [*cfg["shallow"]["flags"], "harness/relay_shallow.cpp"]
     found = {name: (ROOT / name).read_bytes() for name in SOURCES + (SHALLOW if "shallow" in cfg else ())}
     text = found["harness/function_aig.py"].decode()

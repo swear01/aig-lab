@@ -33,6 +33,8 @@ class EngineTest(unittest.TestCase):
                        lambda c: c["engine"].pop("flags"), lambda c: c["engine"]["options"].update(epoch_ms=0),
                        lambda c: c["engine"]["search"].update(growth="2"), lambda c: c["engine"].update(search={}),
                        lambda c: c["engine"]["search"].update({"--out": 1}), lambda c: c.pop("engine"),
+                       lambda c: c["engine"].update(options=[]), lambda c: c["engine"].update(search=[1]),
+                       lambda c: c.update(engine=[]),
                        lambda c: c["shallow"].update(schedule=[["relay", 1]])):
             cfg = copy.deepcopy(self.cfg)
             change(cfg)
@@ -46,6 +48,7 @@ class EngineTest(unittest.TestCase):
             (origin / name).write_text("old")
         git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
         subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "config", "uploadpack.allowReachableSHA1InWant", "true"], check=True)
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-qm", "1"], check=True)
         commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()

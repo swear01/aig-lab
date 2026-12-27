@@ -101,13 +101,19 @@ class KitTests(unittest.TestCase):
     def test_the_kit_holds_every_module_that_it_imports(self):
         found, _ = kit.files(**EXTENDED["search"])
         for name in ("harness/relay_shallow.py", "harness/relay_guest.py", "harness/relay_native.py", "harness/relay_escape.py"):
-            for module in re.findall(r"^from harness\.(\w+) import", found[name].decode(), re.M):
+            text = found[name].decode()
+            together = ", ".join(re.findall(r"^from harness import (.+)", text, re.M))
+            for module in re.findall(r"^from harness\.(\w+) import", text, re.M) + re.findall(r"\w+", together):
                 if module != "containers":  # search.py stands in for it.
                     self.assertIn(f"harness/{module}.py", found)
 
+    def test_the_kit_refuses_a_stage_that_it_cannot_run(self):
+        with self.assertRaisesRegex(ValueError, "cpu stage"):
+            kit.files(**CFG["search"] | {"settings": "configs/baseline/relay/screen-cpu.json"})
+
     def test_only_settings_with_the_shallow_engine_add_it(self):
         first, second = (kit.files(**cfg["search"])[0] for cfg in (CFG, EXTENDED))
-        self.assertEqual(second.keys() - first.keys(), {"harness/relay_shallow.py", "harness/relay_shallow.cpp"})
+        self.assertEqual(second.keys() - first.keys(), {"harness/relay_shallow.py", "harness/relay_shallow.cpp", "harness/relay_engine.py"})
         self.assertIn("shallow", json.loads(second["search.json"]))
         self.assertNotIn("shallow", json.loads(first["search.json"]))
 

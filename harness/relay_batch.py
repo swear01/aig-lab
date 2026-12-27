@@ -92,10 +92,11 @@ def compile_native(out, image, resources, cpuset, command, container, shared):
                         "-v", f"{out}:/build", "--entrypoint", command[0], image, *command[1:]], check=True)
 
 
-def build_engine(out, image, resources, cpuset, engine, container, shared):
+def build_engine(out, image, resources, cpuset, engine, container, shared, gate):
     """Fetch the pinned commit of the CPU search on the host and build it like the native parts."""
     sources = relay_engine.fetch(engine, out / "aig_source")
     command = relay_engine.command(engine, sources, "/build/aig_source", "/build/aig_search")
+    gate.wait()
     compile_native(out, image, resources, cpuset, command, container, shared)
     return dict(command=command, repository=engine["repository"], commit=engine["commit"],
                 binary_sha256=hashlib.sha256((out / "aig_search").read_bytes()).hexdigest())
@@ -315,8 +316,8 @@ def main():
         done = {}
         cpus = pool["cpus"] if pool else args.cpusets[0]
         if "engine" in cfg:
-            gate.wait()
-            done["engine"] = build_engine(folder, image, resources, cpus, cfg["engine"], args.container, bool(pool))
+            done["engine"] = build_engine(folder, image, resources, cpus, cfg["engine"], args.container,
+                                          bool(pool), gate)
         for name, (flags, options) in engines.items():
             gate.wait()
             done[name] = build_native(folder, image, resources, cpus, flags,
