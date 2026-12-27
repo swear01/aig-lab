@@ -217,6 +217,18 @@ class FunctionAigTest(unittest.TestCase):
                  " return b >> t & 1 | (b >> (t ^ 1) & 1) << 1")
         self.assertEqual(self.ands(swaps, [2, 1, 1], 2), self.ands(source, [2, 1, 1], 2))
 
+    def test_used_styles_follow_product_order(self):
+        # Read a late key first; its value decides which earlier key is read.
+        config = KEEP_ALL | {key: [value] for key, value in BASE.items()}
+        config.update(adder=["ripple", "timed0"], select=["low", "high", "low"],
+                      chain=["written", "timed"])
+        seen = []
+        for style in fa.used_styles(config):
+            name = "adder" if style["select"] == "low" else "chain"
+            seen.append((style["select"], style[name]))
+        self.assertEqual(seen, [("low", "ripple"), ("high", "written"),
+                                ("high", "timed"), ("low", "timed0")])
+
     def test_choices_that_do_not_matter_are_built_once(self):
         every = KEEP_ALL | {name: list(choices) for name, choices in CHOICES.items()}
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(fa, "build", wraps=fa.build) as build:
