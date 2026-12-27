@@ -75,6 +75,15 @@ class FunctionAigTest(unittest.TestCase):
             dict(inputs=sum(fields), outputs=outputs, depth=64, fields=fields)))
         return case
 
+    def test_shared_cofactors(self):
+        source = "def f(x, y): return x // y if y else 31"
+        truth = rows([5, 5], 5, source)
+        with tempfile.TemporaryDirectory() as directory:
+            case = self.write(directory, [5, 5], 5, source)
+            one = KEEP_ALL | {key: [value] for key, value in BASE.items()}
+            records = fa.compile_case(case, truth, one, Path(directory) / "out")
+            self.assertLessEqual(min(r["depth"] for r in records), 12)
+
     def test_rotation_orbits(self):
         # Nontrivial stabilizers (including ties) and two-bit rather than one-bit symmetry.
         source = "def f(a): return (a ^ ((a >> 2) | (a << 4))) & 21"
@@ -162,6 +171,12 @@ class FunctionAigTest(unittest.TestCase):
             self.assertEqual(fast.depth, min(graph.depth for graph in graphs.values()))
             self.assertLess(slow.ands, fast.ands)
             self.assertLessEqual(slow.depth, fast.depth + 6)
+
+    def test_parallel_digit_selection(self):
+        source = "def f(a, b): return a % b if b else a"
+        graph = self.graph(source, [8, 4], 8, quotient_bits=4, adder="timed0")
+        self.assertLessEqual(graph.depth, 30)
+        self.assertLess(graph.ands, 850)
 
     def test_more_digits_at_once_are_shallower(self):
         root = "from math import isqrt\ndef f(a): return isqrt(a)"
