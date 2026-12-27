@@ -12,7 +12,8 @@ from harness import function_aig as fa, table_synth
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3"),
-                        "lookup": ("mux", "0", "6")}
+                        "lookup": ("mux", "0", "6"),
+                        "front": ("none", "6:0")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
 QUICK = CONFIG["table"] | {"slacks": [16, 2, 0], "tries": 2, "work": 20, "total": 40}
 KEEP_ALL = {"margin": 1000, "table": QUICK, "tail": CONFIG["tail"] | {"slacks": [3, 0]}}
@@ -355,6 +356,12 @@ class FunctionAigTest(unittest.TestCase):
         tails = [r["depth"] for r in records if "tail" in r["styles"][0]]
         plain = [r["depth"] for r in records if not {"tail", "truth"} & set(r["styles"][0])]
         self.assertLess(min(tails), min(plain))
+
+    def test_first_quotient_digits_come_from_a_table(self):
+        source = "def f(a, b): return a // b if b else 255"
+        plain, table = (self.graph(source, [8, 6], 8, quotient_bits=2, adder="timed0", front=f).depth
+                        for f in ("none", "10:0"))
+        self.assertLess(table, plain)
 
     def test_unsupported_code_is_refused(self):
         for source in (

@@ -75,6 +75,7 @@ STYLES = {
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
     "lookup": SLACK,
+    "front": re.compile("none|(1[0-2]|[2-9]):-?[0-9]+"),  # see Circuit.front
 }
 # Settings of Circuit.tails: words of at most so many bits, how many of them, rows for a first check.
 TAIL = {"bits", "words", "slacks", "sample"}
@@ -450,6 +451,7 @@ class Circuit:
         self.b = Builder(inputs)
         self.style = style
         self.synth = synth  # settings of harness/table_synth.py, a tuple
+        self.supports, self.input_cells = {}, {}
         self.values = {}  # every word of the function so far, for tail
 
     def lift(self, value):
@@ -709,7 +711,8 @@ class Circuit:
                 digit, rest = self._direct([*bits[-take:], *rest], y, take, 0, lambda c: 0, last)
             else:
                 digit, rest = self._digit([*bits[-take:], *rest], [m.bits if k else [0] for k, m in enumerate(multiples[:1 << take])], last)
-            bits, quotient, rest = bits[:-take], [*digit, *quotient], (rest or [])[:len(y.bits)]
+            digit, rest = self.front(digit, (rest or [])[:len(y.bits)])
+            bits, quotient = bits[:-take], [*digit, *quotient]
         # Division by zero has no Python value. Its bits only survive if the function lets them.
         return (self.make(quotient, 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
@@ -874,6 +877,44 @@ class Circuit:
             b.early = False
             result[slack] = [lits[x >> 1] ^ x & 1 for x in outputs]
         return result
+
+    def front(self, *words):
+        """The words with the late bits that depend on few inputs alone built again from their table. The style
+        is INPUTS:SLACK, at most so many inputs and a slack of harness/table_synth.py."""
+        if self.style["front"] == "none":
+            return words
+        b, groups, (most, slack) = self.b, [], map(int, self.style["front"].split(":"))
+        for lit in sorted({x & ~1 for word in words for x in word if b.level(x) > 1}, key=lambda x: (len(self.support(x)), x)):
+            for group in groups:
+                if len(group[0] | self.support(lit)) <= most:
+                    group[0] |= self.support(lit)
+                    group[1].append(lit)
+                    break
+            else:
+                if len(self.support(lit)) <= most:
+                    groups.append([set(self.support(lit)), [lit]])
+        new = {}
+        for inputs, lits in groups:
+            bits = [2 * v for v in sorted(inputs)]
+            key = tuple(bits)
+            if key not in self.input_cells:
+                self.input_cells[key] = self.cells(bits)
+            tables = []
+            for lit in lits:
+                t = b.table(lit)
+                on = sum(1 << k for k, cell in enumerate(self.input_cells[key]) if t & cell)
+                tables.append((on, on ^ (1 << (1 << len(bits))) - 1))
+            for found in self.tables(bits, tables, [slack]).values():
+                new.update((x, y) for x, y in zip(lits, found) if b.level(y) < b.level(x))
+        return tuple([new.get(x & ~1, x & ~1) ^ x & 1 for x in word] for word in words)
+
+    def support(self, lit):
+        """The inputs on which a literal depends."""
+        if lit >> 1 not in self.supports:
+            t, b = self.b.table(lit), self.b
+            self.supports[lit >> 1] = frozenset(v for v in range(1, b.inputs + 1) if (
+                (t & b.table(2 * v)) >> (1 << v - 1)) ^ (t & b.table(2 * v + 1)))
+        return self.supports[lit >> 1]
 
     def cells(self, bits):
         """The rows on which the bits have each value."""
