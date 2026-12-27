@@ -230,6 +230,12 @@ def main():
         parser.error("reserve a worker for exact search within the CPU profile")
     if not cfg["abc_workers"] and {"short", "mixed"} & set(cfg["profiles"]):
         parser.error("short and mixed run ABC flows on every worker")
+    if "abc_late" in cfg:
+        late = cfg["abc_late"]
+        if ("shallow" not in cfg or not isinstance(late, dict) or late.keys() != {"cpu_seconds", "workers"}
+                or type(late["cpu_seconds"]) not in (int, float) or not 0 < late["cpu_seconds"] < float("inf")
+                or type(late["workers"]) is not int or not 0 <= late["workers"] < cfg["jobs"]):
+            parser.error("abc_late needs a shallow schedule, positive cpu_seconds and fewer workers than jobs")
     if any(cfg[k] <= 0 for k in ("wall_seconds", "flow_seconds", "targets", "divisors", "walk_steps")):
         parser.error("positive budgets and window sizes required")
     if set(cfg["profiles"]) - {"short", "mixed", "delete", "greedy", "neutral", "walk", "spread", "joint"}:

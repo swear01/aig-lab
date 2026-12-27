@@ -9,7 +9,7 @@ import unittest
 from bench.verify import verify
 from harness.baseline_guest import bdd
 from harness.common import ROOT
-from harness.relay_guest import gain, keep
+from harness.relay_guest import abc_workers, gain, keep
 from harness.relay_logic import Window, cpu_pairs, encode
 
 
@@ -30,6 +30,11 @@ class RelayTest(unittest.TestCase):
         # A new shallowest point counts as a halved area at its own depth only.
         self.assertAlmostEqual(gain(front, (b"", 100, 3)), math.log(2) / 3)
         self.assertAlmostEqual(gain(front, (b"", 60, 7)), math.log(80 / 60) / 7)
+
+    def test_late_relay_stages_can_use_fewer_abc_workers(self):
+        self.assertEqual(abc_workers({"abc_workers": 3}, 500), 3)
+        cfg = {"abc_workers": 3, "abc_late": {"cpu_seconds": 150, "workers": 0}}
+        self.assertEqual([abc_workers(cfg, used) for used in (0, 149, 150, 300)], [3, 3, 0, 0])
 
     def test_one_gate_resynthesis(self):
         # (a & b) & (a & c) -> (a & b) & c

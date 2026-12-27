@@ -55,6 +55,12 @@ def spread(front, depth, spent):
     return min(eligible, key=lambda g: (spent[g[2]], g[2]))
 
 
+def abc_workers(cfg, used):
+    """Workers that run ABC flows in a relay stage that starts after `used` CPU seconds."""
+    late = cfg.get("abc_late")
+    return late["workers"] if late and used >= late["cpu_seconds"] else cfg["abc_workers"]
+
+
 def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     front = []
     templates = [(path.read_bytes(), *size(path)) for path in starts]
@@ -62,6 +68,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         keep(front, graph)
     flows = cfg["short_flows"]
     long = cfg["extra_flows"]
+    abc = abc_workers(cfg, cpu())
     lock = Lock()
     spent = {False: Counter(), True: Counter()}
     # Per ABC flow or kind of resynthesis step: how often it ran, how long, and what it added.
@@ -91,7 +98,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     def work(index, session):
         rng = random.Random(f"{seed}:{index}")
         stats = Counter()
-        exact = index >= cfg["abc_workers"] and mode not in ("short", "mixed")
+        exact = index >= abc and mode not in ("short", "mixed")
         archive = Alternatives(cfg["alternatives"], native) if exact and "alternatives" in cfg else None
         current = None
         balanced = mode in ("spread", "joint")
