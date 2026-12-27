@@ -642,6 +642,21 @@ class Circuit:
     def _pick(self, fits, left, last):
         b = self.b
 
+        if len(fits) >= 8:
+            # fits[i] means digit >= i. Bit k is set on alternate intervals
+            # of length 2^k. Unit intervals also select the remainder.
+            ends = fits + [0]
+            bits = []
+            for k in range(len(fits).bit_length() - 1):
+                step = 1 << k
+                bits.append(b.any_(b.and_(fits[i], ends[i + step] ^ 1)
+                                   for i in range(step, len(fits), 2 * step)))
+            if last:
+                return bits, None
+            enables = [b.and_(fit, ends[i + 1] ^ 1) for i, fit in enumerate(fits)]
+            return bits, [b.any_(b.and_(e, x) for e, x in zip(enables, column))
+                          for column in zip(*left)]
+
         def pick(low, high):  # low <= m < high, so fits[middle] is the next bit of m
             if high - low == 1:
                 return [], None if last else left[low]
