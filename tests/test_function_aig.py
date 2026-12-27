@@ -48,6 +48,14 @@ FUNCTIONS = {
     "controlled swap": ([4, 1], 4, "def f(a, k):\n d = (a ^ a >> 1) & k\n return a ^ d * 3"),
     "disjoint sum": ([3, 2], 8, "def f(a, k): return sum((a >> i & 1) << (i ^ k) for i in range(3))"),
     "operand of and, or": ([3, 3], 6, "def f(a, b): return (a or b) | (a and b + 1 and a ^ b) << 3 & 56"),
+    "elements of a list": ([2, 2, 2], 6, "def f(a, b, c):\n v = [a, b, [c]]\n w = v\n for i, j in ((0, 1), (0, 1)):\n"
+                           "  if v[i] > v[j]:\n   w[i], v[j] = v[j], v[i]\n  elif c & 1:\n   v[2][0] += 1\n"
+                           " return v[0] | v[1] << 2 | (v[2][0] & 3) << 4"),
+    "early return": ([3, 3], 6, "def g(a, b):\n if a == 0:\n  return 5\n c = a + b\n if b > 3:\n  if a > 4:\n"
+                     "   return c\n  c += 1\n else:\n  c ^= 2\n return c * 2 & 63\ndef f(a, b): return g(a, b) ^ g(b, a)"),
+    "chained comparison": ([3, 3], 2, "def f(a, b): return (1 < a <= b < 6) | (a == b != 3) << 1"),
+    "values within their range": ([3, 3], 8, "def f(a, b):\n if a < b:\n  a, b = b, a\n"
+                                  " return (b << a - b & 63) + [3, 1, 4, 1, 5, 9, 2, 6][a - b]"),
     "constant": ([2], 3, "def f(a): return 5"),
 }
 CASES = ("ex259", "ex264", "ex269", "ex274", "ex279", "ex284", "ex289", "ex294", "ex299")
@@ -324,10 +332,12 @@ class FunctionAigTest(unittest.TestCase):
         for source in (
             "def f(a):\n while a:\n  a >>= 1\n return a",
             "def f(a): return sum(range(a))",
-            "def f(a):\n if a:\n  return 1\n return 0",
+            "def f(a):\n if a:\n  return 1",
+            "def f(a):\n for i in range(3):\n  if a >> i & 1:\n   return i\n return 3",
+            "def f(a):\n v = [1]\n if a:\n  v = [2]\n  v[0] = 3\n return v[0]",
+            "def f(a):\n v = [1]\n if a:\n  v[1:] = [3]\n return v[0]",
             "def f(a): return (a - 3) // 3",
             "def f(a): return 1 << (a - 3)",
-            "def f(a): return 0 < a < 3",
             "def f(a): return [1, 2][a]",
             "def f(a): return a / 2.0",
             "def f(a):\n _old1 = 1\n if a:\n  _old1 = 2\n return _old1",
