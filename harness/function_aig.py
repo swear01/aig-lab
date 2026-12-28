@@ -31,6 +31,7 @@ import re
 import sys
 
 from bench.verify import MAX_INPUTS, truth_rows, verify
+from harness import partition
 
 
 def _load():
@@ -1557,8 +1558,12 @@ def _known(name, choice):
 
 def styles(config):
     """The listed choices by name, after a check of the whole config."""
-    if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
-        raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    if set(config) != {*STYLES, "margin", "partition"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+        raise ValueError(f"config needs partition, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    numbers = config["partition"]
+    if set(numbers) != partition.SETTINGS or not all(
+            type(v) is int and v >= 0 for k, v in numbers.items() if k != "powers"):
+        raise ValueError(f"partition needs exactly {', '.join(sorted(partition.SETTINGS))}")
     for name, choices in ((k, config[k]) for k in STYLES):
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
@@ -1770,6 +1775,17 @@ def compile_case(case_dir, truth, config, out):
                 graph = cofactor_start(rows, n, low, budget)
                 if graph is not None:
                     yield graph, {"truth": "cofactor", "low": low}
+            values = [sum((row[x] - ord("0")) << i for i, row in enumerate(rows)) for x in range(1 << n)]
+
+            def plane(style):
+                def build(b, wires, value, size):
+                    circuit = Circuit(n, style)
+                    circuit.b = b
+                    return circuit._plane(wires, value, size)
+                return build
+            yield from partition.starts(values, n, case["outputs"], config["partition"], lambda: Builder(n), {
+                (("plane", sums), ("outer", outer)): plane({"plane": sums, "outer": outer})
+                for sums in choices["plane"] for outer in choices["outer"]})
 
     for graph, style in candidates():
         temporary = out / "new.aig"

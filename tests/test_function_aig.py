@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness import function_aig as fa
+from harness import function_aig as fa, partition
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-KEEP_ALL = {"margin": 1000}
+KEEP_ALL = {"margin": 1000, "partition": {"tries": 0, "splits": 0, "cells": 0, "powers": []}}
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
@@ -61,7 +61,7 @@ FUNCTIONS = {
 CASES = ("ex259", "ex264", "ex269", "ex274", "ex279", "ex284", "ex289", "ex294", "ex299")
 
 
-def rows(fields, outputs, source):
+def python_values(fields, source):
     env = {}
     exec(source, env)
     values = []
@@ -71,6 +71,11 @@ def rows(fields, outputs, source):
             args.append(x & (1 << width) - 1)
             x >>= width
         values.append(env["f"](*args))
+    return values
+
+
+def rows(fields, outputs, source):
+    values = python_values(fields, source)
     return "".join("".join(str(v >> bit & 1) for v in reversed(values)) + "\n" for bit in range(outputs)).encode()
 
 
@@ -162,6 +167,28 @@ class FunctionAigTest(unittest.TestCase):
 
     def ands(self, source, fields, outputs, **style):
         return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style).ands
+
+    def test_inputs_that_belong_together_are_found(self):
+        # a c and b d take few values, so each pair is one group although its bits are apart.
+        source = "def f(a, b, c, d): return (a * c + 5) // (b * d + 1)"
+        fields, outputs = [2, 2, 2, 2], 4
+        values = python_values(fields, source)
+        cells, left, right = partition.splits(values, 8, 200, 0)[0]
+        self.assertEqual({tuple(left), tuple(right)}, {(0, 1, 4, 5), (2, 3, 6, 7)})
+        self.assertEqual(cells, 49)
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {
+            "plane": ["trees", "shared"], "outer": ["late", "early"],
+            "partition": {"tries": 50, "splits": 2, "cells": 65536, "powers": [1, 0.3]}}
+        with tempfile.TemporaryDirectory() as directory:
+            case = self.write(directory, fields, outputs, source)
+            records = fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out")
+            used = {style.get("truth") for record in records for style in record["styles"]}
+            self.assertLessEqual({"classes", "products"}, used)
+
+    def test_partition_settings_are_complete(self):
+        for wrong in ({}, CONFIG["partition"] | {"tries": -1}, CONFIG["partition"] | {"more": 1}):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "partition"):
+                fa.styles(CONFIG | {"partition": wrong})
 
     def test_products_modulo_a_prime_match_python(self):
         # Primes with one, two and three coprime parts below them, operands that reach the prime and wider
