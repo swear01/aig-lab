@@ -178,20 +178,23 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$BUILD:/build" --entrypoint bash 
 
 ### 小型電路的 CPU 引擎
 
-方法 A 目前的建議設定是 `configs/baseline/relay/screen-cpu.json`。它和 `screen-walk.json` 用相同題單、種子與額度，只把最後一段 `shallow` 換成 `cpu`：四段各占 25%，依序是接力、`shallow`、接力、`cpu`。這個階段執行 [swear01/AIG](https://github.com/swear01/AIG) 的 `aig-search`，做法見[該 repo 的架構規格](https://github.com/swear01/AIG/blob/main/docs/architecture.md#cpu-小型電路搜尋)。`cpu` 可和 `relay`、`shallow` 任意排列。
+方法 A 目前的建議設定是 `configs/baseline/relay/screen-cpu.json`。它和 `screen-walk.json` 用相同題單、種子與額度，只把兩段 `shallow` 都換成 `cpu`：四段各占 25%，依序是接力、`cpu`、接力、`cpu`。這個階段執行 [swear01/AIG](https://github.com/swear01/AIG) 的 `aig-search`，做法見[該 repo 的架構規格](https://github.com/swear01/AIG/blob/main/docs/architecture.md#cpu-小型電路搜尋)。`cpu` 可和 `relay`、`shallow` 任意排列。
 
 - `engine` 區塊固定 repo、完整 commit、編譯旗標、交換間隔和所有搜尋設定；升級引擎就是換 commit。批次開始時由主機抓取原始碼，在固定映像內編譯一次，commit 與執行檔雜湊記在 `batch.json` 的 `engine`。
 - 引擎寫檔前核對全部輸出，本 repo 再重算一次大小與深度，最後仍由 `bench/verify.py` 驗證。引擎紀錄在 `run.json` 的 `engine`。
-- 2026-12-28 確認：用 `extended-1800.json` 的 26 題（都不在篩選題單內）與額度，種子換成 601–605，其餘設定同各列的檔案，每次 1800 CPU 秒，三種設定各 130 組、全部完成，同一台共用主機。主要比較（第二列對第一列）事先講定。`front_score` 越低越好：
+- 2026-12-28 的兩次確認都用 `extended-1800.json` 的 26 題（都不在篩選題單內）與額度，每次 1800 CPU 秒，全部完成，同題的各種設定在同一台共用主機。主要比較事先講定，跑完才看。`front_score` 越低越好，兩次的分數不能互相比較：
 
-| 四段的順序 | `front_score` | 配對差（95% 信賴區間） |
-|---|---:|---:|
-| 接力、`shallow`、接力、`shallow`（`screen-walk.json`） | 0.089 | |
-| 接力、`shallow`、接力、`cpu`（`screen-cpu.json`） | 0.055 | −0.033 [−0.040, −0.026] |
-| 接力、`cpu`、接力、`cpu` | 0.052 | −0.036 [−0.043, −0.030] |
+| 種子（每組次數） | 四段的順序 | `front_score` | 對同一批第一列的配對差（95% 信賴區間） |
+|---|---|---:|---:|
+| 601–605（130） | 接力、`shallow`、接力、`shallow`（`screen-walk.json`） | 0.089 | |
+| | 接力、`shallow`、接力、`cpu`，`retries` 60 | 0.055 | −0.033 [−0.040, −0.026] |
+| | 接力、`cpu`、接力、`cpu`，`retries` 60 | 0.052 | −0.036 [−0.043, −0.030] |
+| 801–803（78） | 接力、`shallow`、接力、`cpu`，`retries` 60 | 0.070 | |
+| | 接力、`cpu`、接力、`cpu`，`retries` 200、`retry_moves` 4、`retry_walk` 200（`screen-cpu.json`） | 0.043 | −0.028 [−0.038, −0.017] |
 
-  `screen-cpu.json` 有 23 題變好、3 題變差（ex267 +0.010、ex277 +0.003、hash16 +0.001）。後兩列分不出高下：差 −0.003 [−0.008, +0.002]。區間只反映種子的變動；改對題目重抽時，主要比較是 [−0.044, −0.023]。
-- 改進主要來自引擎的 `retries`：篩選 15 題、種子 301–305、600 CPU 秒，同樣排程只開重試就有 −0.020 [−0.028, −0.012]，再加其他改動是 −0.031 [−0.040, −0.021]。較早的引擎沒有重試，排程是前 25% 接力（含 `walk`）、其餘 `cpu`，在同樣 26 題、種子 501–505 上比 `screen-walk.json` 差 0.015 [+0.010, +0.020]。
+- 現行設定有 22 題變好、4 題變差（ex272 +0.022、ex295 +0.014、hash16 +0.005、mul9x7 +0.001），78 次有 65 次走到該題出現過的最淺一層，對照組是 45 次。這次同時換了第二段和重試設定，沒有分開確認；只換第二段時分不出高下：−0.003 [−0.008, +0.002]。
+- 區間只反映種子的變動；改對題目重抽時，兩次的主要比較（601–605 的第二列對第一列、801–803）是 [−0.044, −0.023] 和 [−0.042, −0.015]。801–803 每組只有三個種子，標準誤改用題內的不偏變異數計算，因為重抽會低估。
+- 第一次確認的改進主要來自引擎的 `retries`：篩選 15 題、種子 301–305、600 CPU 秒，同樣排程只開重試就有 −0.020 [−0.028, −0.012]，再加其他改動是 −0.031 [−0.040, −0.021]。較早的引擎沒有重試，排程是前 25% 接力（含 `walk`）、其餘 `cpu`，在同樣 26 題、種子 501–505 上比 `screen-walk.json` 差 0.015 [+0.010, +0.020]。
 
 ### ABC 流程組合
 
