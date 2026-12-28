@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-KEEP_ALL = {"margin": 1000, "partition": {"tries": 0, "splits": 0, "cells": 0, "powers": [], "size": 0}}
+KEEP_ALL = {"margin": 1000, "affine": {"rank": 0, "tries": 0}, "symmetry": {"cells": 0, "shared_cells": 0},
+             "partition": {"tries": 0, "splits": 0, "cells": 0, "powers": [], "size": 0}}
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
