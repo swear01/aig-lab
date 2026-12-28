@@ -1637,7 +1637,7 @@ def styles(config):
         raise ValueError(f"config needs partition, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
     numbers = config["partition"]
     if set(numbers) != partition.SETTINGS or not all(
-            type(v) is int and v >= 0 for k, v in numbers.items() if k != "powers"):
+            type(v) in ((int, float) if k == "share" else (int,)) and v >= 0 for k, v in numbers.items() if k != "powers"):
         raise ValueError(f"partition needs exactly {', '.join(sorted(partition.SETTINGS))}")
     for name, choices in ((k, config[k]) for k in STYLES):
         if not all(_known(name, choice) for choice in choices):

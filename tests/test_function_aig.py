@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-KEEP_ALL = {"margin": 1000, "partition": {"tries": 0, "splits": 0, "cells": 0, "powers": [], "size": 0}}
+KEEP_ALL = {"margin": 1000, "partition": {"tries": 0, "splits": 0, "cells": 0, "share": 1, "powers": [], "size": 0}}
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
@@ -178,7 +178,7 @@ class FunctionAigTest(unittest.TestCase):
         self.assertEqual(cells, 49)
         some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {
             "plane": ["trees", "shared"], "outer": ["late", "early"],
-            "partition": {"tries": 50, "splits": 2, "cells": 65536, "powers": [1, 0.3], "size": 1000}}
+            "partition": {"tries": 50, "splits": 2, "cells": 65536, "share": 1, "powers": [1, 0.3], "size": 1000}}
         with tempfile.TemporaryDirectory() as directory:
             case = self.write(directory, fields, outputs, source)
             records = fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out")

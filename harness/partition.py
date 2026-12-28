@@ -8,10 +8,11 @@ are functions of one group and are built the same way from smaller groups.
 
 import random
 
-# tries for the search of a split, how many splits are built, the most class pairs of a split that is built,
-# the prices of a level when a split is built from products, and how many times the ANDs of the smallest start a
-# graph may have
-SETTINGS = {"tries", "splits", "cells", "powers", "size"}
+# tries for the search of a split, how many splits are built, the most class pairs of a split that is built, the
+# largest part they may be of all input values (a split that merges nearly nothing only builds the truth table), the
+# prices of a level when a split is built from products, and how many times the ANDs of the smallest start a graph
+# may have
+SETTINGS = {"tries", "splits", "cells", "share", "powers", "size"}
 
 
 def _classes(rows):
@@ -189,7 +190,7 @@ def starts(values, inputs, outputs, config, builder, planes, limit):
     A split is given up when its graph has more than limit ANDs."""
     found = splits(values, inputs, config["tries"], 0)[:config["splits"]]
     for k, (cells, left, right) in enumerate(found):
-        if cells > config["cells"]:
+        if cells > min(config["cells"], config["share"] * len(values)):
             continue
         rows, columns, matrix = _table(values, left, right)
         rows, matrix = _ordered(rows, matrix)
