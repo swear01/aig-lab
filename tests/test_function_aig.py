@@ -337,6 +337,16 @@ class FunctionAigTest(unittest.TestCase):
             self.assertEqual(graph.simulate(0, 1 << 11), [sum(v << x for x, v in enumerate(r)) for r in table])
         self.assertEqual(affine.structures([(x & 7) * (x >> 3) for x in range(64)], 6), [])
 
+        # A limit drops exactly the graphs above it, however early a try is given up.
+        def limit(depth):
+            return min(g.ands for g, _ in found if g.depth <= depth) if depth >= shallowest else float("inf")
+        shallowest = min(g.depth for g, _ in found)
+        some = affine.starts([bytes(48 + v for v in r) for r in table], 11, CONFIG["affine"],
+                             lambda: fa.aigwords.Builder(11), limit)
+        wanted = [style for g, style in found if g.ands <= limit(g.depth)]
+        self.assertLess(len(wanted), len(found))
+        self.assertEqual([style for _, style in some], wanted)
+
     def test_unsupported_code_is_refused(self):
         for source in (
             "def f(a):\n while a:\n  a >>= 1\n return a",

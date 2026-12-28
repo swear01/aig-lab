@@ -1263,7 +1263,8 @@ def compile_case(case_dir, truth, config, out):
                 graph = cofactor_start(rows, n, low, budget)
                 if graph is not None:
                     yield graph, {"truth": "cofactor", "low": low}
-            yield from affine.starts(rows, n, config["affine"], lambda: aigwords.Builder(n))
+            yield from affine.starts(rows, n, config["affine"], lambda: aigwords.Builder(n), lambda depth: (
+                1 + config["margin"]) * min((g["ands"] for g in graphs.values() if g["depth"] <= depth), default=math.inf))
 
     for graph, style in candidates():
         temporary = out / "new.aig"
