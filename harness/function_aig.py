@@ -6,9 +6,11 @@
 The Python function is executed once per style. Its integers become words of AIG
 literals with a known value range, and every operator is replaced by a fixed circuit
 template. Nodes that compute the same function of the inputs are merged while building.
-No LLM, random choice or search is involved, so the same function, style and
-code always give the same file. Every graph is checked against the full truth table and
-the run fails if one differs. starts.json lists the graphs and marks the Pareto front.
+Further graphs come from the truth table: shared cofactors, groups of inputs with few
+classes (partition.py), linear sums (affine.py) and rotations (symmetry.py). No LLM runs and random
+choices have fixed seeds, so the same function, style and code always give the same file. Every graph is checked against the full truth table and
+the run fails if one differs. starts.json lists the graphs and marks the Pareto front, triggers.json the
+choices that built any graph.
 
 Supported: + - * // % << >> & | ^ ~, comparisons, and/or/not, abs, isqrt, constant table
 lookup, conditional expressions, and if statements that only assign local variables or
@@ -1900,8 +1902,11 @@ def compile_case(case_dir, truth, config, out):
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
         graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
-    triggers = sorted({s["truth"] for g in graphs.values() for s in g["styles"] if "truth" in s})
-    (out / "triggers.json").write_text(json.dumps(triggers) + "\n")
+    triggers = {}  # {name: the choices that built a graph}, also of graphs that are dropped below
+    for name, choice in {(k, str(v)) for g in graphs.values() for s in g["styles"] for k, v in s.items()
+                         if k in STYLES or k == "truth"}:
+        triggers.setdefault(name, []).append(choice)
+    (out / "triggers.json").write_text(json.dumps({k: sorted(v) for k, v in sorted(triggers.items())}) + "\n")
     records = near(list(graphs.values()), config["margin"])
     for record in graphs.values():
         if record not in records:
