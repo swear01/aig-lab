@@ -1860,7 +1860,8 @@ def compile_case(case_dir, truth, config, out):
                 return build
             yield from partition.starts(values, n, case["outputs"], config["partition"], lambda: Builder(n), {
                 (("plane", sums), ("outer", outer)): plane({"plane": sums, "outer": outer})
-                for sums in (*choices["plane"], "thresholds") for outer in choices["outer"]})
+                for sums in (*choices["plane"], "thresholds") for outer in choices["outer"]},
+                config["partition"]["size"] * min(g["ands"] for g in graphs.values()))
 
     for graph, style in candidates():
         temporary = out / "new.aig"

@@ -9,8 +9,9 @@ are functions of one group and are built the same way from smaller groups.
 import random
 
 # tries for the search of a split, how many splits are built, the most class pairs of a split that is built,
-# and the prices of a level when a split is built from products
-SETTINGS = {"tries", "splits", "cells", "powers"}
+# the prices of a level when a split is built from products, and how many times the ANDs of the smallest start a
+# graph may have
+SETTINGS = {"tries", "splits", "cells", "powers", "size"}
 
 
 def _classes(rows):
@@ -171,9 +172,21 @@ class Synthesis:
         return chosen
 
 
-def starts(values, inputs, outputs, config, builder, planes):
+def _gates(b, literals):
+    """The number of ANDs below these literals."""
+    seen, stack = set(), [t >> 1 for t in literals]
+    while stack:
+        v = stack.pop()
+        if v in b._gates and v not in seen:
+            seen.add(v)
+            stack += [t >> 1 for t in b._gates[v]]
+    return len(seen)
+
+
+def starts(values, inputs, outputs, config, builder, planes, limit):
     """Yield graphs for the best splits. planes maps a name to a function that builds the outputs from one wire for
-    each class of a group. The first split is also built from products."""
+    each class of a group. The first split is also built from products.
+    A split is given up when its graph has more than limit ANDs."""
     found = splits(values, inputs, config["tries"], 0)[:config["splits"]]
     for k, (cells, left, right) in enumerate(found):
         if cells > config["cells"]:
@@ -197,8 +210,14 @@ def starts(values, inputs, outputs, config, builder, planes):
                 bits, group, _ = sides[side]
                 return synthesis.function(bits, sum(1 << i for i, c in enumerate(group) if c >= k))
             b.output(plane(b, wires, least, lambda index: matrix[index[0]][index[1]], outputs))
+            if _gates(b, b.outputs) > limit:
+                break  # the other ways to build it are not that much smaller
             yield b.aig(), {"truth": "classes", "left": left, **dict(name)}
         for power in config["powers"] if k == 0 else ():
             b, synthesis, mine, other = begin(power)
-            b.output([synthesis.output(mine, other, rows, columns, matrix, bit) for bit in range(outputs)])
-            yield b.aig(), {"truth": "products", "left": left, "power": power}
+            for bit in range(outputs):
+                b.output(synthesis.output(mine, other, rows, columns, matrix, bit))
+                if _gates(b, b.outputs) > limit:
+                    break
+            else:
+                yield b.aig(), {"truth": "products", "left": left, "power": power}
