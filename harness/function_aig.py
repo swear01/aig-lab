@@ -1132,9 +1132,11 @@ def styles(config):
     """The listed choices by name, after a check of the whole config."""
     if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
-    for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
+    for name, choices in ((k, config[k]) for k in STYLES):
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
+        if not choices or len(set(map(str, choices))) != len(choices):
+            raise ValueError(f"{name} needs at least one choice and none twice: {choices}")
     return {k: config[k] for k in STYLES}
 
 

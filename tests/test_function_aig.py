@@ -232,6 +232,9 @@ class FunctionAigTest(unittest.TestCase):
         for margin in ("0.1", None, True, -1):
             with self.subTest(margin), self.assertRaisesRegex(ValueError, "margin"):
                 fa.styles(CONFIG | {"margin": margin})
+        for choices in ([], ["written", "timed", "written"]):
+            with self.subTest(choices), self.assertRaisesRegex(ValueError, "chain"):
+                fa.styles(CONFIG | {"chain": choices})
 
     def test_digit_plans(self):
         for choice, count, plan in ((1, 3, [1, 1, 1]), (3, 8, [2, 3, 3]), ("1-2", 6, [1, 2, 2, 1]),
