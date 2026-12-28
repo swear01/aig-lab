@@ -1649,7 +1649,9 @@ def styles(config):
         if (not isinstance(opts, dict) or opts.keys() != module.SETTINGS
                 or any(type(v) is not int or v < 0 for v in opts.values())):
             raise ValueError(f"{key} needs nonnegative integers: {sorted(module.SETTINGS)}")
-    if set(config) != {*STYLES, "margin", "partition", "affine", "symmetry", "flat", "overlay"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+    if config.get("front") not in ("joint", "kind"):
+        raise ValueError("front must be joint or kind")
+    if set(config) != {*STYLES, "margin", "front", "partition", "affine", "symmetry", "flat", "overlay"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs partition, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
     numbers = config["partition"]
     if set(numbers) != partition.SETTINGS or not all(
@@ -1923,15 +1925,21 @@ def compile_case(case_dir, truth, config, out):
                          if k in STYLES or k == "truth"}:
         triggers.setdefault(name, []).append(choice)
     (out / "triggers.json").write_text(json.dumps({k: sorted(v) for k, v in sorted(triggers.items())}) + "\n")
-    records = near(list(graphs.values()), config["margin"])
+    kinds = {}  # a start that search improves a lot can be larger and deeper than one of another kind
+    for record in graphs.values():
+        kind = record["styles"][0].get("truth", "written") if config["front"] == "kind" else ""
+        kinds.setdefault(kind, []).append(record)
+    records = [r for kind in kinds.values() for r in near(kind, config["margin"])]
     for record in graphs.values():
         if record not in records:
             (out / record["file"]).unlink()
-    records = sorted(records, key=lambda r: (r["ands"], r["depth"], r["sha256"]))
-    shallowest = math.inf
-    for record in records:
-        record["pareto"] = record["depth"] < shallowest
-        shallowest = min(shallowest, record["depth"])
+    records.sort(key=lambda r: (r["ands"], r["depth"], r["sha256"]))
+    for kind in kinds.values():
+        shallowest = math.inf
+        for record in records:
+            if record in kind:
+                record["pareto"] = record["depth"] < shallowest
+                shallowest = min(shallowest, record["depth"])
     records = spread([r for r in records if r["pareto"]]) + [r for r in records if not r["pareto"]]
     (out / "starts.json").write_text(json.dumps(records, indent=2) + "\n")
     return records

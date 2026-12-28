@@ -57,7 +57,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
   - `symmetry`（`harness/symmetry.py`）：輸入旋轉時輸出跟著旋轉的函數，只用一部分輸入選代表、轉過去查較小的表，再轉回來。
 - `triggers.json` 記錄每題有哪些選擇建出過圖，包括後來被 `margin` 去掉的。
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
-- `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
+- `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。`front` 決定在哪個範圍內比：`joint` 把所有圖放在一起，`kind` 讓每種建法（程式樣板與各種真值表起點）各留自己的前緣，因為較大較深的起點經搜尋後可能反而較小。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
 - 只比起點、不跑搜尋：`python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out NEW_DIR`，輸出可直接交給 `front_score`，並記錄每題翻譯的 CPU 秒。repo 外的題目用 `--data DIR` 加入，`relay_batch` 也支援。
 - 比較不同版本的翻譯程式接上搜尋後的成績時，在 relay 設定加 `"charge_compile": true`：翻譯用掉的 CPU 秒會從該題的 `cpu_seconds` 扣掉。`--versions` 的各版本共用同一批起點，不能用來比較翻譯程式；請從各自的 checkout 分別送批次。

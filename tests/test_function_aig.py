@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-KEEP_ALL = {"margin": 1000, "affine": {"rank": 0, "tries": 0}, "symmetry": {"cells": 0, "shared_cells": 0},
+KEEP_ALL = {"margin": 1000, "front": "joint", "affine": {"rank": 0, "tries": 0}, "symmetry": {"cells": 0, "shared_cells": 0},
             "flat": {"selects": 0, "tries": 0, "joint_tries": 0}, "overlay": {"passes": 0, "levels": 0},
             "partition": {"tries": 0, "splits": 0, "cells": 0, "share": 1, "powers": [], "size": 0}}
 
@@ -234,6 +234,27 @@ class FunctionAigTest(unittest.TestCase):
         depths = range(min(r["depth"] for r in new), 40)
         self.assertTrue(all(least(both, d) <= least(new, d) for d in depths))
         self.assertTrue(any(least(both, d) < least(new, d) for d in depths))
+
+    def test_front_by_kind_keeps_the_best_starts_of_every_kind(self):
+        fields, outputs, source = FUNCTIONS["divmod"]
+        with tempfile.TemporaryDirectory() as directory:
+            case, truth = self.write(directory, fields, outputs, source), rows(fields, outputs, source)
+            every, joint, kind = (
+                fa.compile_case(case, truth, CONFIG | {"margin": margin, "front": front}, Path(directory) / f"{margin}{front}")
+                for margin, front in ((1000, "joint"), (0, "joint"), (0, "kind")))
+
+        def by_kind(records):
+            groups = {}
+            for r in records:
+                groups.setdefault(r["styles"][0].get("truth", "written"), []).append((r["ands"], r["depth"], r["pareto"]))
+            return groups
+        kept = by_kind(kind)
+        self.assertLess(len(by_kind(joint)), len(kept))
+        self.assertEqual(set(kept), set(by_kind(every)))
+        for name, records in by_kind(every).items():
+            best = {(a, d) for a, d, _ in records if not any((x < a and y <= d) or (x <= a and y < d) for x, y, _ in records)}
+            self.assertEqual({(a, d) for a, d, pareto in kept[name] if pareto}, best)
+        self.assertLessEqual({r["sha256"] for r in joint}, {r["sha256"] for r in kind})
 
     def test_flat_covers_every_function_of_four_inputs(self):
         for source in ("def f(a): return a * a & 7", "def f(a): return 0", "def f(a): return 7", "def f(a): return a >> 1"):

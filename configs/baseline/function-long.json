@@ -1,5 +1,6 @@
 {
   "margin": 0.1,
+  "front": "joint",
   "adder": ["ripple", "brent_kung", "kogge_stone", "timed0", "timed1", "timed2", "timed4", "timed6", "timed12"],
   "multiplier": ["radix4", "greedy", "dadda", "timed", "timed5"],
   "comparator": ["ripple", "tree", "timed"],
