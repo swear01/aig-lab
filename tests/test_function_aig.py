@@ -232,6 +232,9 @@ class FunctionAigTest(unittest.TestCase):
         for margin in ("0.1", None, True, -1):
             with self.subTest(margin), self.assertRaisesRegex(ValueError, "margin"):
                 fa.styles(CONFIG | {"margin": margin})
+        for choices in ([], ["written", "timed", "written"]):
+            with self.subTest(choices), self.assertRaisesRegex(ValueError, "chain"):
+                fa.styles(CONFIG | {"chain": choices})
 
     def test_digit_plans(self):
         for choice, count, plan in ((1, 3, [1, 1, 1]), (3, 8, [2, 3, 3]), ("1-2", 6, [1, 2, 2, 1]),
@@ -319,6 +322,14 @@ class FunctionAigTest(unittest.TestCase):
             case = self.write(directory, [3], 3, "def f(a): return a ^ 1")
             with self.assertRaisesRegex(ValueError, "differs"):
                 fa.compile_case(case, rows([3], 3, "def f(a): return a"), CONFIG, Path(directory) / "out")
+
+    def test_constant_divisors(self):
+        for divisor in (3, 10, 37, 113, 255, 300, 511):
+            source = f"def f(a): return a // {divisor} << 9 | a % {divisor}"
+            for style in (dict(divisor="reciprocal"), dict(divisor="reciprocal", residue="folded")):
+                with self.subTest(divisor, **style):
+                    graph = self.graph(source, [9], 18, adder="timed0", multiplier="timed", **style)
+                    self.assertLess(graph.depth, 32)
 
     def test_unsupported_code_is_refused(self):
         for source in (

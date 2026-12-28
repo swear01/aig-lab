@@ -60,6 +60,8 @@ aigwords = _load()
 # later than the fastest one and spends that time on fewer gates.
 TIMED = {f"timed{n}": n for n in (0, 1, 2, 4, 6, 12)}
 DIGITS = re.compile("[1-8](-[1-8])*")  # see _plan
+FAR = 2  # a reciprocal with this many times the ANDs worth having is not refined
+FOLD = 10  # most bits that a table of remainders reads
 # Column heights that end the stages of a timed sum, by the name of the multiplier.
 HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
 STYLES = {
@@ -70,6 +72,8 @@ STYLES = {
     "quotient_bits": DIGITS,
     "root_bits": DIGITS,
     "multiples": ("shared", "direct"),
+    "divisor": ("digits", "reciprocal"),  # for a constant one
+    "residue": ("product", "folded"),  # with a reciprocal
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
 }
@@ -695,6 +699,11 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
+        if y.low == y.high and y.low > 0:
+            # A quotient of 0 or 1 is no reason to try both ways, but it follows the choice made for others.
+            way = self.style["divisor"] if x.high >= 2 * y.low else self.style.get("divisor")
+            if way != "digits":
+                return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
         plan = _plan(self.style["quotient_bits"], len(bits))
         direct = self.style["multiples"] == "direct"
@@ -709,6 +718,53 @@ class Circuit:
         # Division by zero has no Python value. Its bits only survive if the function lets them.
         return (self.make(quotient, 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
+
+    def _constant_divmod(self, x, d, remainder):
+        """The quotient is the top of a product with a rounded reciprocal. The remainder is x minus d times
+        that, on the bits it can have, or comes from tables: they replace the high bits of x by what those
+        leave modulo d, until one table can finish."""
+        if x.high < d:
+            return 0, x
+        quotient = self._reciprocal(x, d)
+        if not remainder:
+            return quotient, 0
+        if self.style["residue"] == "product":
+            return quotient, self._less_multiple(x, d, quotient)
+        rest = x
+        while len(rest.bits) > FOLD:
+            low = max(d.bit_length(), len(rest.bits) - FOLD)
+            kept = self.lift(self.make(rest.bits[:low], 0, (1 << low) - 1))
+            high = self.lift(self.make(rest.bits[low:], 0, rest.high >> low))
+            folded = self.lift(self.add(kept, self.lift(self.lookup([(v << low) % d for v in range(high.high + 1)], high))))
+            if folded.high >= rest.high:  # the divisor is too wide for this
+                return quotient, self._less_multiple(rest, d, self._reciprocal(rest, d))
+            rest = folded
+        return quotient, self.lookup([v % d for v in range(rest.high + 1)], rest)
+
+    def _reciprocal(self, x, d):
+        def factor(k):  # floor(x r / 2^k) is exact when the excess of r stays below one part in x.high
+            r = -(-(1 << k) // d)
+            return r if (r * d - (1 << k)) * x.high < 1 << k else None
+        least = next(k for k in itertools.count() if factor(k))
+        k = min((k for k in range(least, least + 4) if factor(k)), key=lambda k: (len(_signed_digits(factor(k))), k))
+        return self.make(self._scaled([(x.bits, factor(k))], (x.high * factor(k)).bit_length())[k:], 0, x.high // d)
+
+    def _less_multiple(self, x, d, quotient):
+        """x - d quotient, known to be below d."""
+        terms = (x.bits, 1), (self.lift(quotient).bits, -d)
+        return self.make(self._scaled(terms, (d - 1).bit_length()), 0, d - 1)
+
+    def _scaled(self, terms, width):
+        """The sum of word times constant over the terms, modulo 2^width."""
+        columns, constant = [[] for _ in range(width)], 0
+        for bits, factor in terms:
+            for k, sign in _signed_digits(abs(factor)):
+                negative = (sign < 0) != (factor < 0)
+                if negative:  # -w = ~w + 1 - 2^n for n bits
+                    constant += 1 - (1 << len(bits)) << k
+                for column, bit in zip(columns[k:], bits):
+                    column.append(bit ^ negative)
+        return self._columns(columns, constant % (1 << width))
 
     def isqrt(self, x):
         if x.low < 0:
@@ -1073,13 +1129,29 @@ def _known(name, choice):
 
 
 def styles(config):
-    """Every combination of the listed choices, in a fixed order."""
+    """The listed choices by name, after a check of the whole config."""
     if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
-    for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
+    for name, choices in ((k, config[k]) for k in STYLES):
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
-    return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
+        if not choices or len(set(map(str, choices))) != len(choices):
+            raise ValueError(f"{name} needs at least one choice and none twice: {choices}")
+    return {k: config[k] for k in STYLES}
+
+
+def following(style, choices):
+    """The next style after a build with this one, or None. Only choices that the build looked up are
+    changed, the last one first: what a build looks up next depends on the choices before alone."""
+    used = list(style.used.items())
+    while used:
+        name, value = used.pop()
+        rest = choices[name][choices[name].index(value) + 1:]
+        if rest:
+            style = Style({k: v[0] for k, v in choices.items()} | dict(used) | {name: rest[0]})
+            style.used = dict(used) | {name: rest[0]}  # the build will look these up first
+            return style
+    return None
 
 
 def spread(items):
@@ -1237,16 +1309,27 @@ def compile_case(case_dir, truth, config, out):
     source = (case_dir / "function.py").read_text()
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
-    graphs, built = {}, {}
+    graphs, choices = {}, styles(config)
 
     def candidates():
-        for style in map(Style, styles(config)):
-            # Choices that a build never looked up cannot change it.
-            if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
-                continue
-            graph = build(source, case, style)
-            built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
-            yield graph, style.used
+        def limit(depth):
+            return (1 + config["margin"]) * min(
+                (g["ands"] for g in graphs.values() if g["depth"] <= depth), default=math.inf)
+        style, promising, both = Style({k: v[0] for k, v in choices.items()}), {}, False
+        while style:
+            # The timed multipliers are slow. They cannot save a reciprocal that is far too large with the others.
+            way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
+            if way and style.used.get("multiplier") in HEIGHTS and not promising.get(way, True):
+                if both:
+                    style.used["residue"] = way  # the other one is still to be tried
+            else:
+                graph = build(source, case, style)
+                yield graph, style.used
+                way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
+                both = both or "residue" in style.used
+                if way:
+                    promising[way] = promising.get(way, False) or graph.ands <= FAR * limit(graph.depth)
+            style = following(style, choices)
         if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
             graph = orbit_start(case, truth)
             if graph is not None and graph.depth <= case["depth"]:
