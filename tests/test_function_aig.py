@@ -347,6 +347,8 @@ class FunctionAigTest(unittest.TestCase):
             "def f(a):\n for i in range(3):\n  if a >> i & 1:\n   return i\n return 3",
             "def f(a):\n v = [1]\n if a:\n  v = [2]\n  v[0] = 3\n return v[0]",
             "def f(a):\n v = [1]\n if a:\n  v[1:] = [3]\n return v[0]",
+            "def f(a):\n v, w = [1], [2]\n if a:\n  (v if a & 1 else w)[0] = 3\n return v[0]",
+            "def f(a): return 0 < abs(a) < 3",
             "def f(a): return (a - 3) // 3",
             "def f(a): return 1 << (a - 3)",
             "def f(a): return [1, 2][a]",

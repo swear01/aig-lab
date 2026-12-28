@@ -1075,6 +1075,8 @@ class Rewrite(ast.NodeTransformer):
     def visit_Compare(self, node):
         if len(node.ops) > 1:  # a < b < c is a < b and b < c
             values = [node.left, *node.comparators]
+            if any(isinstance(n, (ast.Call, ast.NamedExpr)) for v in values[1:-1] for n in ast.walk(v)):
+                raise Unsupported("a call inside a chained comparison would run twice: split it with 'and'")
             return self.visit(ast.BoolOp(ast.And(), [
                 ast.Compare(copy.deepcopy(x), [op], [y]) for x, op, y in zip(values, node.ops, values[1:])]))
         self.generic_visit(node)
@@ -1112,12 +1114,12 @@ class Rewrite(ast.NodeTransformer):
         # Unbound names are read through locals() so that a branch may introduce a variable.
         lines = [f"{old} = _read(locals(), {written!r})", "BODY", f"{then} = _read(locals(), {written!r})"]
         lines += [f"{name} = {old}[{name!r}]" for name in written]
-        if lists:
+        if lists and plain:
             lines = [f"{kept} = _keep([{', '.join(lists)}])", *lines, f"{kept} = _swap({kept})"]
         lines += ["ORELSE"]
         lines += [f"{name} = _merge({test}, {then}[{name!r}], {name})"
                   for name in getattr(node, "needed", written)]
-        if lists:
+        if lists and plain:
             lines += [f"_join({test}, {kept})"]
         merged = []
         for line in lines if plain else [f"_refuse({node.lineno})"]:
