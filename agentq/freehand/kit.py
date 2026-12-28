@@ -13,7 +13,8 @@ from harness.baseline import settings as profile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ("bench/__init__.py", "bench/verify.py", "harness/__init__.py", "harness/baseline_guest.py",
-           "harness/function_aig.py", "harness/partition.py", "harness/relay_guest.py", "harness/relay_joint.py", "harness/relay_logic.py",
+           "harness/function_aig.py", "harness/affine.py", "harness/symmetry.py", "harness/partition.py",
+           "harness/relay_guest.py", "harness/relay_joint.py", "harness/relay_logic.py",
            "harness/relay_escape.py", "harness/relay_abc.py", "harness/relay_native.py", "harness/relay_native.cpp",
            "harness/relay_aiger.h", "harness/relay_walk.h", "harness/images/aigtools.py", "harness/images/aigwords.py")
 # Only for settings that use this engine; relay_shallow.py imports relay_engine.py.

@@ -31,7 +31,7 @@ import re
 import sys
 
 from bench.verify import MAX_INPUTS, truth_rows, verify
-from harness import partition
+from harness import affine, partition, symmetry
 
 
 def _load():
@@ -1633,7 +1633,12 @@ def _known(name, choice):
 
 def styles(config):
     """The listed choices by name, after a check of the whole config."""
-    if set(config) != {*STYLES, "margin", "partition"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+    for key, module in (("affine", affine), ("symmetry", symmetry)):
+        opts = config.get(key)
+        if (not isinstance(opts, dict) or opts.keys() != module.SETTINGS
+                or any(type(v) is not int or v < 0 for v in opts.values())):
+            raise ValueError(f"{key} needs nonnegative integers: {sorted(module.SETTINGS)}")
+    if set(config) != {*STYLES, "margin", "partition", "affine", "symmetry"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs partition, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
     numbers = config["partition"]
     if set(numbers) != partition.SETTINGS or not all(
@@ -1858,10 +1863,16 @@ def compile_case(case_dir, truth, config, out):
                     circuit.b = b
                     return circuit._plane(wires, value, size, (), least)
                 return build
-            yield from partition.starts(values, n, case["outputs"], config["partition"], lambda: Builder(n), {
+            planes = {
                 (("plane", sums), ("outer", outer)): plane({"plane": sums, "outer": outer})
-                for sums in (*choices["plane"], "thresholds") for outer in choices["outer"]},
-                config["partition"]["size"] * min(g["ands"] for g in graphs.values()))
+                for sums in (*choices["plane"], "thresholds") for outer in choices["outer"]}
+            outputs = case["outputs"]
+            yield from partition.starts(values, n, outputs, config["partition"], lambda: Builder(n), planes,
+                                        config["partition"]["size"] * min(g["ands"] for g in graphs.values()))
+            yield from affine.starts(values, n, outputs, config["affine"], lambda: aigwords.Builder(n),
+                                     lambda depth: min(aigwords.MAX_ANDS, limit(depth)))
+            yield from symmetry.starts(values, n, outputs, config["symmetry"], lambda: aigwords.Builder(n),
+                                       planes, aigwords.MAX_ANDS)
 
     for graph, style in candidates():
         temporary = out / "new.aig"
@@ -1878,6 +1889,8 @@ def compile_case(case_dir, truth, config, out):
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
         graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
+    triggers = sorted({s["truth"] for g in graphs.values() for s in g["styles"] if "truth" in s})
+    (out / "triggers.json").write_text(json.dumps(triggers) + "\n")
     records = near(list(graphs.values()), config["margin"])
     for record in graphs.values():
         if record not in records:

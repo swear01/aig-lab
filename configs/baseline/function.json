@@ -17,6 +17,8 @@
   "outer": ["late", "early"],
   "carry_save": ["none", "1-1", "2-1", "2-2"],
   "partition": {"tries": 600, "splits": 3, "cells": 17000, "share": 0.75, "powers": [0.6], "size": 14},
+  "affine": {"rank": 9, "tries": 24},
+  "symmetry": {"cells": 12500, "shared_cells": 512},
   "exchange": ["select", "together"],
   "chain": ["written", "blocks2", "blocks4", "timed"],
   "select": ["low", "high"]
