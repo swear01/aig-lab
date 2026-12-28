@@ -88,6 +88,25 @@ class FunctionAigTest(unittest.TestCase):
             dict(inputs=sum(fields), outputs=outputs, depth=64, fields=fields)))
         return case
 
+    def test_structural_starts(self):
+        # Rotating the first lane may have ties even when the second lane has none.
+        examples = [
+            ("symmetry", "def f(x): return (x ^ ((x >> 2) | (x << 4))) & 21"),
+            ("affine", "def f(x): return x ^ (((x ^ (x >> 3)) & 7) == 3)"),
+        ]
+        for option, source in examples:
+            with self.subTest(option), tempfile.TemporaryDirectory() as directory:
+                case = self.write(directory, [6], 6, source)
+                cfg = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {option: CONFIG[option]}
+                result = fa.compile_case(case, rows([6], 6, source), cfg, Path(directory) / "out")
+                self.assertIn(option, {s.get("truth") for r in result for s in r["styles"]})
+
+    def test_structure_settings(self):
+        for key in ("affine", "symmetry"):
+            for value in ({}, {**CONFIG[key], "unknown": 1}, {k: -1 for k in CONFIG[key]}):
+                with self.subTest(key), self.assertRaisesRegex(ValueError, key):
+                    fa.styles(CONFIG | {key: value})
+
     def test_shared_cofactors(self):
         source = "def f(x, y): return x // y if y else 31"
         truth = rows([5, 5], 5, source)
