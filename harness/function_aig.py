@@ -60,6 +60,7 @@ aigwords = _load()
 # later than the fastest one and spends that time on fewer gates.
 TIMED = {f"timed{n}": n for n in (0, 1, 2, 4, 6, 12)}
 DIGITS = re.compile("[1-8](-[1-8])*")  # see _plan
+FAR = 2  # a reciprocal with this many times the ANDs worth having is not refined
 FOLD = 10  # most bits that a table of remainders reads
 # Column heights that end the stages of a timed sum, by the name of the multiplier.
 HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
@@ -698,8 +699,11 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
-        if y.low == y.high and y.low > 0 and self.style["divisor"] != "digits":
-            return self._constant_divmod(x, y.low, remainder)
+        if y.low == y.high and y.low > 0:
+            # A quotient of 0 or 1 is no reason to try both ways, but it follows the choice made for others.
+            way = self.style["divisor"] if x.high >= 2 * y.low else self.style.get("divisor")
+            if way != "digits":
+                return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
         plan = _plan(self.style["quotient_bits"], len(bits))
         direct = self.style["multiples"] == "direct"
@@ -1142,7 +1146,9 @@ def following(style, choices):
         name, value = used.pop()
         rest = choices[name][choices[name].index(value) + 1:]
         if rest:
-            return Style({k: v[0] for k, v in choices.items()} | dict(used) | {name: rest[0]})
+            style = Style({k: v[0] for k, v in choices.items()} | dict(used) | {name: rest[0]})
+            style.used = dict(used) | {name: rest[0]}  # the build will look these up first
+            return style
     return None
 
 
@@ -1304,9 +1310,19 @@ def compile_case(case_dir, truth, config, out):
     graphs, choices = {}, styles(config)
 
     def candidates():
-        style = Style({k: v[0] for k, v in choices.items()})
+        def limit(depth):
+            return (1 + config["margin"]) * min(
+                (g["ands"] for g in graphs.values() if g["depth"] <= depth), default=math.inf)
+        style, promising = Style({k: v[0] for k, v in choices.items()}), {}
         while style:
-            yield build(source, case, style), style.used
+            # The timed multipliers are slow. They cannot save a reciprocal that is far too large with the others.
+            way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
+            if not (way and style.used.get("multiplier") in HEIGHTS and not promising.get(way, True)):
+                graph = build(source, case, style)
+                yield graph, style.used
+                way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
+                if way:
+                    promising[way] = promising.get(way, False) or graph.ands <= FAR * limit(graph.depth)
             style = following(style, choices)
         if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
             graph = orbit_start(case, truth)
