@@ -19,6 +19,8 @@
   "partition": {"tries": 600, "splits": 3, "cells": 17000, "share": 0.75, "powers": [0.6], "size": 14},
   "affine": {"rank": 10, "tries": 24},
   "symmetry": {"cells": 12500, "shared_cells": 512},
+  "flat": {"selects": 7, "tries": 90, "joint_tries": 60},
+  "overlay": {"passes": 2, "levels": 12},
   "exchange": ["select", "together"],
   "chain": ["written", "blocks2", "blocks4", "timed"],
   "select": ["low", "high"]

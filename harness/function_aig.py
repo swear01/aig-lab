@@ -7,7 +7,8 @@ The Python function is executed once per style. Its integers become words of AIG
 literals with a known value range, and every operator is replaced by a fixed circuit
 template. Nodes that compute the same function of the inputs are merged while building.
 Further graphs come from the truth table: shared cofactors, groups of inputs with few
-classes (partition.py), linear sums (affine.py) and rotations (symmetry.py). No LLM runs and random
+classes (partition.py), linear sums (affine.py), rotations (symmetry.py) and products of input groups (flat.py).
+overlay.py puts the cheapest parts of all graphs together. No LLM runs and random
 choices have fixed seeds, so the same function, style and code always give the same file. Every graph is checked against the full truth table and
 the run fails if one differs. starts.json lists the graphs and marks the Pareto front, triggers.json the
 choices that built any graph.
@@ -32,8 +33,8 @@ from pathlib import Path
 import re
 import sys
 
-from bench.verify import MAX_INPUTS, truth_rows, verify
-from harness import affine, partition, symmetry
+from bench.verify import MAX_INPUTS, _order, _parse, truth_rows, verify
+from harness import affine, flat, overlay, partition, symmetry
 
 
 def _load():
@@ -1643,12 +1644,12 @@ def _known(name, choice):
 
 def styles(config):
     """The listed choices by name, after a check of the whole config."""
-    for key, module in (("affine", affine), ("symmetry", symmetry)):
+    for key, module in (("affine", affine), ("symmetry", symmetry), ("flat", flat), ("overlay", overlay)):
         opts = config.get(key)
         if (not isinstance(opts, dict) or opts.keys() != module.SETTINGS
                 or any(type(v) is not int or v < 0 for v in opts.values())):
             raise ValueError(f"{key} needs nonnegative integers: {sorted(module.SETTINGS)}")
-    if set(config) != {*STYLES, "margin", "partition", "affine", "symmetry"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+    if set(config) != {*STYLES, "margin", "partition", "affine", "symmetry", "flat", "overlay"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs partition, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
     numbers = config["partition"]
     if set(numbers) != partition.SETTINGS or not all(
@@ -1886,6 +1887,21 @@ def compile_case(case_dir, truth, config, out):
                     planes[(("plane", "blocks"), ("outer", outer))] = plane({"plane": "blocks", "outer": outer})
             yield from symmetry.starts(values, n, outputs, config["symmetry"], lambda: aigwords.Builder(n),
                                        planes, aigwords.MAX_ANDS)
+
+            def early():
+                b = Builder(n)
+                b.early = True
+                return b
+            for b, style in flat.starts(values, n, outputs, config["flat"], early):
+                if partition._gates(b, b.outputs) <= aigwords.MAX_ANDS:
+                    yield b.aig(), style
+            if config["overlay"]["passes"]:
+                laid = []
+                for record in near(list(graphs.values()), config["margin"]):
+                    names, results, gates = _parse((out / record["file"]).read_bytes())
+                    laid.append((_order(names, results, gates)[0], gates, results))
+                for b, depth in overlay.starts(laid, n, config["overlay"], lambda: Builder(n)):
+                    yield b.aig(), {"truth": "overlay", "level": depth}
 
     for graph, style in candidates():
         temporary = out / "new.aig"

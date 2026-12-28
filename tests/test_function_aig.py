@@ -6,13 +6,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness import function_aig as fa, partition
+from harness import flat, function_aig as fa, partition
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
 KEEP_ALL = {"margin": 1000, "affine": {"rank": 0, "tries": 0}, "symmetry": {"cells": 0, "shared_cells": 0},
+            "flat": {"selects": 0, "tries": 0, "joint_tries": 0}, "overlay": {"passes": 0, "levels": 0},
             "partition": {"tries": 0, "splits": 0, "cells": 0, "share": 1, "powers": [], "size": 0}}
 
 # name: (fields, outputs, source)
@@ -210,6 +211,36 @@ class FunctionAigTest(unittest.TestCase):
             records = fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out")
             used = {style.get("truth") for record in records for style in record["styles"]}
             self.assertLessEqual({"classes", "products"}, used)
+
+    def test_select_inputs_are_found_and_give_shallow_starts(self):
+        # b has few values and every quotient is ready before b selects one, so the depth is far below the divider's.
+        source = "def f(a, b): return a // (b + 3) | a % (b + 3) << 7"
+        fields, outputs = [7, 3], 11
+        plain = KEEP_ALL | {key: [value] for key, value in BASE.items()}
+        flat = {"selects": 5, "tries": 60, "joint_tries": 30}
+        with tempfile.TemporaryDirectory() as directory:
+            case, truth = self.write(directory, fields, outputs, source), rows(fields, outputs, source)
+            old = fa.compile_case(case, truth, plain, Path(directory) / "old")
+            new = fa.compile_case(case, truth, plain | {"flat": flat}, Path(directory) / "new")
+            both = fa.compile_case(case, truth, plain | {"flat": flat, "overlay": {"passes": 2, "levels": 30}}, Path(directory) / "both")
+        shared = [style["selects"] for r in new for style in r["styles"] if len(style.get("selects", ())) == 3]
+        self.assertEqual([sorted(s) for s in shared], [[7, 8, 9]])
+        def depth(records, truth):
+            return min(r["depth"] for r in records if any(s.get("truth") == truth for s in r["styles"]))
+        self.assertLess(depth(new, "flat"), depth(old, None) // 2)
+
+        def least(records, depth):
+            return min((r["ands"] for r in records if r["depth"] <= depth), default=float("inf"))
+        depths = range(min(r["depth"] for r in new), 40)
+        self.assertTrue(all(least(both, d) <= least(new, d) for d in depths))
+        self.assertTrue(any(least(both, d) < least(new, d) for d in depths))
+
+    def test_flat_covers_every_function_of_four_inputs(self):
+        for source in ("def f(a): return a * a & 7", "def f(a): return 0", "def f(a): return 7", "def f(a): return a >> 1"):
+            values = python_values([4], source)
+            for b, _ in flat.starts(values, 4, 3, {"selects": 3, "tries": 9, "joint_tries": 9}, lambda: fa.Builder(4)):
+                got = [sum((b.table(o) >> x & 1) << k for k, o in enumerate(b.outputs)) for x in range(16)]
+                self.assertEqual(got, values)
 
     def test_exchange_matches_python_and_is_small(self):
         sort = "def f(a, b, c):\n if a > b:\n  a, b = b, a\n if not b <= c:\n  b, c = c, b\n return a | b << 3 | c << 6"

@@ -49,11 +49,13 @@ class PilotTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "whole budget"):
             list(prepare(cfg | dict(cpu_seconds=1), Path(tmp), None))
 
-    def test_long_budgets_add_only_partition_starts(self):
+    def test_long_budgets_only_add_large_shallow_starts(self):
         short, long = (read(ROOT / f"configs/baseline/{name}.json") for name in ("function", "function-long"))
         self.assertEqual(short["partition"]["splits"], 0)
         self.assertGreater(long["partition"]["splits"], 0)
-        self.assertEqual(short, long | dict(partition=long["partition"] | dict(splits=0)))
+        added = {"partition", "flat", "overlay"}
+        self.assertEqual({k: v for k, v in short.items() if k not in added}, {k: v for k, v in long.items() if k not in added})
+        self.assertEqual({v for key in ("flat", "overlay") for v in short[key].values()}, {0})
         cfg = read(RELAY / "pilot-1800.json") | dict(cases=["ex267"])
         truths = []
         for extra in ({}, {"templates": "configs/baseline/function-long.json"}):
