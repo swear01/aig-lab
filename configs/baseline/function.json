@@ -15,7 +15,7 @@
   "operand": ["table", "halved"],
   "plane": ["trees", "shared"],
   "outer": ["late", "early"],
-  "carry_save": ["none", "1-1", "2-1", "4-1", "2-2", "4-2", "all"],
+  "carry_save": ["none", "1-1", "2-1", "2-2"],
   "chain": ["written", "blocks2", "blocks4", "timed"],
   "select": ["low", "high"]
 }

@@ -66,7 +66,7 @@ FOLD = 10  # most bits that a table of remainders reads
 # Column heights that end the stages of a timed sum, by the name of the multiplier.
 HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
 # Most bits in a low and in a high column when the high ones are folded back
-CARRY_SAVE = {"1-1": (1, 1), "2-1": (2, 1), "4-1": (4, 1), "2-2": (2, 2), "4-2": (4, 2), "all": (99, 99)}
+CARRY_SAVE = {"1-1": (1, 1), "2-1": (2, 1), "2-2": (2, 2)}
 STYLES = {
     "adder": (*aigwords.ADDERS, *TIMED),
     "multiplier": ("radix4", "greedy", "dadda", *HEIGHTS),
@@ -497,6 +497,10 @@ class Circuit:
         self.b = Builder(inputs)
         self.style = style
 
+    def used(self, name):
+        """The choice that was looked up before, or None."""
+        return getattr(self.style, "used", {}).get(name)
+
     def lift(self, value):
         if isinstance(value, Int):
             return value
@@ -772,7 +776,10 @@ class Circuit:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
         if y.low == y.high and y.low > 0:
             # A quotient of 0 or 1 is no reason to try both ways, but it follows the choice made for others.
-            way = self.style["divisor"] if x.high >= 2 * y.low else self.style.get("divisor")
+            if self.used("carry_save") not in (None, "none"):
+                way = "reciprocal"  # folded remainders do not go with every kind of digits
+            else:
+                way = self.style["divisor"] if x.high >= 2 * y.low else self.style.get("divisor")
             if way != "digits":
                 return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
@@ -796,7 +803,7 @@ class Circuit:
             if len(factors) > 1 and self.style["modular"] == "logarithm":
                 return self._logarithm(x.factors(), y.low)
         if x.low >= 0 and y.low == y.high and y.low & y.low - 1 and x.high >= 4 * y.low and y.low > 0:
-            limits = self.style["carry_save"]
+            limits = "none" if self.used("divisor") == "digits" else self.style["carry_save"]
             if limits != "none":
                 return self._fold(x, y.low, *CARRY_SAVE[limits])
         return self.divmod(x, y)[1]
@@ -1053,7 +1060,7 @@ class Circuit:
         quotient = self._reciprocal(x, d)
         if not remainder:
             return quotient, 0
-        if self.style["residue"] == "product":
+        if self.used("carry_save") not in (None, "none") or self.style["residue"] == "product":
             return quotient, self._less_multiple(x, d, quotient)
         rest = x
         while len(rest.bits) > FOLD:
