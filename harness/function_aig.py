@@ -11,12 +11,13 @@ code always give the same file. Every graph is checked against the full truth ta
 the run fails if one differs. starts.json lists the graphs and marks the Pareto front.
 
 Supported: + - * // % << >> & | ^ ~, comparisons, and/or/not, abs, isqrt, constant table
-lookup, conditional expressions, and if statements that only assign local variables.
-Loop bounds must not depend on the input. Anything else raises Unsupported.
+lookup, conditional expressions, and if statements that only assign local variables or
+elements of lists, or return outside of loops. Loop bounds must not depend on the input. Anything else raises Unsupported.
 """
 
 import argparse
 import ast
+import copy
 from collections import deque
 import hashlib
 import heapq
@@ -456,6 +457,20 @@ class Circuit:
         """A plain int when only one value is possible."""
         return low if low == high else Int(self, bits, low, high)
 
+    def exact(self, x):
+        """x with the smallest and the largest value that it really takes."""
+        def extreme(largest):
+            rows, value = self.b._all, 0
+            for i in reversed(range(len(x.bits))):
+                sign = x.low < 0 and i == len(x.bits) - 1
+                ones = self.b.table(x.bits[i])
+                want = ones if largest != sign else ones ^ self.b._all
+                bit = (want == ones) == bool(rows & want)
+                rows = rows & want or rows
+                value += (-1 if sign else 1) * bit << i
+            return value
+        return self.lift(self.make(x.bits, extreme(False), extreme(True)))
+
     def bit(self, literal):
         return literal if literal < 2 else Int(self, [literal], 0, 1)
 
@@ -873,6 +888,8 @@ class Circuit:
 
     def shift(self, x, amount, right):
         if amount.low < 0:
+            amount = self.exact(amount)
+        if amount.low < 0:
             raise Unsupported("a shift amount can be negative")
         if amount.low == amount.high:
             k = amount.low
@@ -917,6 +934,10 @@ class Circuit:
     def lookup(self, table, index):
         if not isinstance(index, Int):
             return table[index]
+        if index.low < 0 or index.high >= len(table):
+            index = self.exact(index)
+        if index.low == index.high and 0 <= index.low < len(table):
+            return table[index.low]
         if index.low < 0 or index.high >= len(table):
             raise Unsupported(f"table index range {index.low}..{index.high} is outside 0..{len(table) - 1}")
         rows = [self.lift(v) for v in table[:index.high + 1]]
@@ -989,6 +1010,43 @@ def _operators():
 _operators()
 
 
+def _inside(nodes, *skip):
+    """Every node below, but not what is in a function or in a node of the types to skip."""
+    for node in nodes:
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.Lambda, *skip)):
+            yield from _inside(ast.iter_child_nodes(node), *skip)
+
+
+def _single_return(body):
+    """The statements with every return at the end, or as they are when no if outside of a loop returns. What
+    follows an if that returns moves into its branches."""
+    copies = 0
+
+    def returns(nodes):
+        return any(isinstance(n, ast.Return) for n in _inside(nodes, ast.For, ast.While))
+
+    def last(nodes):
+        nonlocal copies
+        for i, node in enumerate(nodes):
+            if isinstance(node, ast.Return):
+                value = node.value or ast.Constant(None)
+                return [*nodes[:i], ast.Assign([ast.Name("_result", ast.Store())], value)]
+            if isinstance(node, ast.If) and returns([node]):
+                copies += 1
+                if copies > 200:
+                    raise Unsupported("too many ways to a return")
+                rest = nodes[i + 1:]
+                new = ast.If(node.test, last(node.body + copy.deepcopy(rest)), last(node.orelse + rest))
+                new.needed = ["_result"]  # nothing else is read after it
+                return [*nodes[:i], ast.copy_location(new, node)]
+        return [*nodes, ast.Assign([ast.Name("_result", ast.Store())], ast.Constant(None))]
+
+    if not returns([n for n in body if isinstance(n, ast.If)]):
+        return body
+    return [*last(body), ast.Return(ast.Name("_result", ast.Load()))]
+
+
 class Rewrite(ast.NodeTransformer):
     """Replace the control flow Python cannot overload by calls that build multiplexers."""
 
@@ -1015,9 +1073,16 @@ class Rewrite(ast.NodeTransformer):
         return self.call("_not", node.operand) if isinstance(node.op, ast.Not) else node
 
     def visit_Compare(self, node):
+        if len(node.ops) > 1:  # a < b < c is a < b and b < c
+            values = [node.left, *node.comparators]
+            return self.visit(ast.BoolOp(ast.And(), [
+                ast.Compare(copy.deepcopy(x), [op], [y]) for x, op, y in zip(values, node.ops, values[1:])]))
         self.generic_visit(node)
-        if len(node.ops) > 1:
-            raise Unsupported("chained comparison: split it with 'and'")
+        return node
+
+    def visit_FunctionDef(self, node):
+        node.body = _single_return(node.body)
+        self.generic_visit(node)
         return node
 
     def visit_Subscript(self, node):
@@ -1027,20 +1092,33 @@ class Rewrite(ast.NodeTransformer):
         return node
 
     def visit_If(self, node):
-        written = sorted({n.id for part in node.body + node.orelse for n in ast.walk(part)
-                          if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)})
+        stores = [n for part in node.body + node.orelse for n in ast.walk(part)
+                  if isinstance(getattr(n, "ctx", None), ast.Store)]
+        written = sorted({n.id for n in stores if isinstance(n, ast.Name)})
+        lists = set()  # whose elements are assigned
+        for n in stores:
+            if isinstance(n, ast.Subscript):
+                while isinstance(n, ast.Subscript):
+                    n = n.value
+                lists.add(n.id if isinstance(n, ast.Name) else None)
+        lists = sorted(lists, key=str)
         plain = all(isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.If, ast.For, ast.Pass))
                     for part in node.body + node.orelse for n in ast.walk(part) if isinstance(n, ast.stmt))
-        plain = plain and not any(isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, ast.Store)
-                                  for part in node.body + node.orelse for n in ast.walk(part))
+        plain = plain and None not in lists and not set(lists) & set(written) and not any(
+            isinstance(n, ast.Attribute) for n in stores)
         self.generic_visit(node)
         self.count += 1
-        test, old, then = (f"_{word}{self.count}" for word in ("test", "old", "then"))
+        test, old, then, kept = (f"_{word}{self.count}" for word in ("test", "old", "then", "kept"))
         # Unbound names are read through locals() so that a branch may introduce a variable.
         lines = [f"{old} = _read(locals(), {written!r})", "BODY", f"{then} = _read(locals(), {written!r})"]
         lines += [f"{name} = {old}[{name!r}]" for name in written]
+        if lists:
+            lines = [f"{kept} = _keep([{', '.join(lists)}])", *lines, f"{kept} = _swap({kept})"]
         lines += ["ORELSE"]
-        lines += [f"{name} = _merge({test}, {then}[{name!r}], {name})" for name in written]
+        lines += [f"{name} = _merge({test}, {then}[{name!r}], {name})"
+                  for name in getattr(node, "needed", written)]
+        if lists:
+            lines += [f"_join({test}, {kept})"]
         merged = []
         for line in lines if plain else [f"_refuse({node.lineno})"]:
             merged += {"BODY": node.body, "ORELSE": node.orelse}.get(line) or (
@@ -1082,12 +1160,42 @@ def _helpers(circuit):
         return run
 
     def refuse(line):
-        raise Unsupported(f"line {line}: an if that depends on the input may only assign local variables")
+        raise Unsupported(f"line {line}: an if that depends on the input may only assign local variables or "
+                          "elements of lists, or return outside of loops")
+
+    def keep(lists):
+        """[(list, its elements now)] of these lists and the lists in them."""
+        kept, seen = [], set()
+
+        def visit(value):
+            if isinstance(value, list) and id(value) not in seen:
+                seen.add(id(value))
+                kept.append((value, list(value)))
+                for item in value:
+                    visit(item)
+        for value in lists:
+            if not isinstance(value, list):
+                raise Unsupported("an if that depends on the input may only assign elements of lists")
+            visit(value)
+        return kept
+
+    def swap(kept):
+        """Undo a branch and return what it left behind."""
+        left = [(value, list(value)) for value, _ in kept]
+        for value, items in kept:
+            value[:] = items
+        return left
+
+    def join(condition, left):
+        for value, items in left:
+            if len(value) != len(items):
+                raise Unsupported("the input decides the length of a list")
+            value[:] = [t if t is o else circuit.choose(condition, t, o) for t, o in zip(items, value)]
 
     return dict(
         _if=choose, _and=fold(False), _or=fold(True),
         _not=lambda v: circuit.bit(circuit.truth(v) ^ 1) if isinstance(v, Int) else not v,
-        _get=circuit.lookup, _merge=merge, _refuse=refuse, _symbolic=lambda v: isinstance(v, Int),
+        _get=circuit.lookup, _merge=merge, _refuse=refuse, _keep=keep, _swap=swap, _join=join, _symbolic=lambda v: isinstance(v, Int),
         _read=lambda scope, names: {name: scope.get(name, unbound) for name in names},
         isqrt=lambda v: circuit.isqrt(v) if isinstance(v, Int) else math.isqrt(v))
 
