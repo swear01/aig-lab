@@ -11,12 +11,13 @@ code always give the same file. Every graph is checked against the full truth ta
 the run fails if one differs. starts.json lists the graphs and marks the Pareto front.
 
 Supported: + - * // % << >> & | ^ ~, comparisons, and/or/not, abs, isqrt, constant table
-lookup, conditional expressions, and if statements that only assign local variables.
-Loop bounds must not depend on the input. Anything else raises Unsupported.
+lookup, conditional expressions, and if statements that only assign local variables or
+elements of lists, or return outside of loops. Loop bounds must not depend on the input. Anything else raises Unsupported.
 """
 
 import argparse
 import ast
+import copy
 from collections import deque
 import hashlib
 import heapq
@@ -60,6 +61,8 @@ aigwords = _load()
 # later than the fastest one and spends that time on fewer gates.
 TIMED = {f"timed{n}": n for n in (0, 1, 2, 4, 6, 12)}
 DIGITS = re.compile("[1-8](-[1-8])*")  # see _plan
+FAR = 2  # a reciprocal with this many times the ANDs worth having is not refined
+FOLD = 10  # most bits that a table of remainders reads
 # Column heights that end the stages of a timed sum, by the name of the multiplier.
 HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
 STYLES = {
@@ -70,6 +73,8 @@ STYLES = {
     "quotient_bits": DIGITS,
     "root_bits": DIGITS,
     "multiples": ("shared", "direct"),
+    "divisor": ("digits", "reciprocal"),  # for a constant one
+    "residue": ("product", "folded"),  # with a reciprocal
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
 }
@@ -452,6 +457,20 @@ class Circuit:
         """A plain int when only one value is possible."""
         return low if low == high else Int(self, bits, low, high)
 
+    def exact(self, x):
+        """x with the smallest and the largest value that it really takes."""
+        def extreme(largest):
+            rows, value = self.b._all, 0
+            for i in reversed(range(len(x.bits))):
+                sign = x.low < 0 and i == len(x.bits) - 1
+                ones = self.b.table(x.bits[i])
+                want = ones if largest != sign else ones ^ self.b._all
+                bit = (want == ones) == bool(rows & want)
+                rows = rows & want or rows
+                value += (-1 if sign else 1) * bit << i
+            return value
+        return self.lift(self.make(x.bits, extreme(False), extreme(True)))
+
     def bit(self, literal):
         return literal if literal < 2 else Int(self, [literal], 0, 1)
 
@@ -695,6 +714,11 @@ class Circuit:
             return self.shift(x, self.lift(shift), True), self.make(x.word(shift), 0, rest)
         if x.low < 0 or y.low < 0:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
+        if y.low == y.high and y.low > 0:
+            # A quotient of 0 or 1 is no reason to try both ways, but it follows the choice made for others.
+            way = self.style["divisor"] if x.high >= 2 * y.low else self.style.get("divisor")
+            if way != "digits":
+                return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
         plan = _plan(self.style["quotient_bits"], len(bits))
         direct = self.style["multiples"] == "direct"
@@ -709,6 +733,53 @@ class Circuit:
         # Division by zero has no Python value. Its bits only survive if the function lets them.
         return (self.make(quotient, 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
+
+    def _constant_divmod(self, x, d, remainder):
+        """The quotient is the top of a product with a rounded reciprocal. The remainder is x minus d times
+        that, on the bits it can have, or comes from tables: they replace the high bits of x by what those
+        leave modulo d, until one table can finish."""
+        if x.high < d:
+            return 0, x
+        quotient = self._reciprocal(x, d)
+        if not remainder:
+            return quotient, 0
+        if self.style["residue"] == "product":
+            return quotient, self._less_multiple(x, d, quotient)
+        rest = x
+        while len(rest.bits) > FOLD:
+            low = max(d.bit_length(), len(rest.bits) - FOLD)
+            kept = self.lift(self.make(rest.bits[:low], 0, (1 << low) - 1))
+            high = self.lift(self.make(rest.bits[low:], 0, rest.high >> low))
+            folded = self.lift(self.add(kept, self.lift(self.lookup([(v << low) % d for v in range(high.high + 1)], high))))
+            if folded.high >= rest.high:  # the divisor is too wide for this
+                return quotient, self._less_multiple(rest, d, self._reciprocal(rest, d))
+            rest = folded
+        return quotient, self.lookup([v % d for v in range(rest.high + 1)], rest)
+
+    def _reciprocal(self, x, d):
+        def factor(k):  # floor(x r / 2^k) is exact when the excess of r stays below one part in x.high
+            r = -(-(1 << k) // d)
+            return r if (r * d - (1 << k)) * x.high < 1 << k else None
+        least = next(k for k in itertools.count() if factor(k))
+        k = min((k for k in range(least, least + 4) if factor(k)), key=lambda k: (len(_signed_digits(factor(k))), k))
+        return self.make(self._scaled([(x.bits, factor(k))], (x.high * factor(k)).bit_length())[k:], 0, x.high // d)
+
+    def _less_multiple(self, x, d, quotient):
+        """x - d quotient, known to be below d."""
+        terms = (x.bits, 1), (self.lift(quotient).bits, -d)
+        return self.make(self._scaled(terms, (d - 1).bit_length()), 0, d - 1)
+
+    def _scaled(self, terms, width):
+        """The sum of word times constant over the terms, modulo 2^width."""
+        columns, constant = [[] for _ in range(width)], 0
+        for bits, factor in terms:
+            for k, sign in _signed_digits(abs(factor)):
+                negative = (sign < 0) != (factor < 0)
+                if negative:  # -w = ~w + 1 - 2^n for n bits
+                    constant += 1 - (1 << len(bits)) << k
+                for column, bit in zip(columns[k:], bits):
+                    column.append(bit ^ negative)
+        return self._columns(columns, constant % (1 << width))
 
     def isqrt(self, x):
         if x.low < 0:
@@ -817,6 +888,8 @@ class Circuit:
 
     def shift(self, x, amount, right):
         if amount.low < 0:
+            amount = self.exact(amount)
+        if amount.low < 0:
             raise Unsupported("a shift amount can be negative")
         if amount.low == amount.high:
             k = amount.low
@@ -861,6 +934,10 @@ class Circuit:
     def lookup(self, table, index):
         if not isinstance(index, Int):
             return table[index]
+        if index.low < 0 or index.high >= len(table):
+            index = self.exact(index)
+        if index.low == index.high and 0 <= index.low < len(table):
+            return table[index.low]
         if index.low < 0 or index.high >= len(table):
             raise Unsupported(f"table index range {index.low}..{index.high} is outside 0..{len(table) - 1}")
         rows = [self.lift(v) for v in table[:index.high + 1]]
@@ -933,6 +1010,43 @@ def _operators():
 _operators()
 
 
+def _inside(nodes, *skip):
+    """Every node below, but not what is in a function or in a node of the types to skip."""
+    for node in nodes:
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.Lambda, *skip)):
+            yield from _inside(ast.iter_child_nodes(node), *skip)
+
+
+def _single_return(body):
+    """The statements with every return at the end, or as they are when no if outside of a loop returns. What
+    follows an if that returns moves into its branches."""
+    copies = 0
+
+    def returns(nodes):
+        return any(isinstance(n, ast.Return) for n in _inside(nodes, ast.For, ast.While))
+
+    def last(nodes):
+        nonlocal copies
+        for i, node in enumerate(nodes):
+            if isinstance(node, ast.Return):
+                value = node.value or ast.Constant(None)
+                return [*nodes[:i], ast.Assign([ast.Name("_result", ast.Store())], value)]
+            if isinstance(node, ast.If) and returns([node]):
+                copies += 1
+                if copies > 200:
+                    raise Unsupported("too many ways to a return")
+                rest = nodes[i + 1:]
+                new = ast.If(node.test, last(node.body + copy.deepcopy(rest)), last(node.orelse + rest))
+                new.needed = ["_result"]  # nothing else is read after it
+                return [*nodes[:i], ast.copy_location(new, node)]
+        return [*nodes, ast.Assign([ast.Name("_result", ast.Store())], ast.Constant(None))]
+
+    if not returns([n for n in body if isinstance(n, ast.If)]):
+        return body
+    return [*last(body), ast.Return(ast.Name("_result", ast.Load()))]
+
+
 class Rewrite(ast.NodeTransformer):
     """Replace the control flow Python cannot overload by calls that build multiplexers."""
 
@@ -959,9 +1073,18 @@ class Rewrite(ast.NodeTransformer):
         return self.call("_not", node.operand) if isinstance(node.op, ast.Not) else node
 
     def visit_Compare(self, node):
+        if len(node.ops) > 1:  # a < b < c is a < b and b < c
+            values = [node.left, *node.comparators]
+            if any(isinstance(n, (ast.Call, ast.NamedExpr)) for v in values[1:-1] for n in ast.walk(v)):
+                raise Unsupported("a call inside a chained comparison would run twice: split it with 'and'")
+            return self.visit(ast.BoolOp(ast.And(), [
+                ast.Compare(copy.deepcopy(x), [op], [y]) for x, op, y in zip(values, node.ops, values[1:])]))
         self.generic_visit(node)
-        if len(node.ops) > 1:
-            raise Unsupported("chained comparison: split it with 'and'")
+        return node
+
+    def visit_FunctionDef(self, node):
+        node.body = _single_return(node.body)
+        self.generic_visit(node)
         return node
 
     def visit_Subscript(self, node):
@@ -971,20 +1094,33 @@ class Rewrite(ast.NodeTransformer):
         return node
 
     def visit_If(self, node):
-        written = sorted({n.id for part in node.body + node.orelse for n in ast.walk(part)
-                          if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)})
+        stores = [n for part in node.body + node.orelse for n in ast.walk(part)
+                  if isinstance(getattr(n, "ctx", None), ast.Store)]
+        written = sorted({n.id for n in stores if isinstance(n, ast.Name)})
+        lists = set()  # whose elements are assigned
+        for n in stores:
+            if isinstance(n, ast.Subscript):
+                while isinstance(n, ast.Subscript):
+                    n = n.value
+                lists.add(n.id if isinstance(n, ast.Name) else None)
+        lists = sorted(lists, key=str)
         plain = all(isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.If, ast.For, ast.Pass))
                     for part in node.body + node.orelse for n in ast.walk(part) if isinstance(n, ast.stmt))
-        plain = plain and not any(isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, ast.Store)
-                                  for part in node.body + node.orelse for n in ast.walk(part))
+        plain = plain and None not in lists and not set(lists) & set(written) and not any(
+            isinstance(n, ast.Attribute) for n in stores)
         self.generic_visit(node)
         self.count += 1
-        test, old, then = (f"_{word}{self.count}" for word in ("test", "old", "then"))
+        test, old, then, kept = (f"_{word}{self.count}" for word in ("test", "old", "then", "kept"))
         # Unbound names are read through locals() so that a branch may introduce a variable.
         lines = [f"{old} = _read(locals(), {written!r})", "BODY", f"{then} = _read(locals(), {written!r})"]
         lines += [f"{name} = {old}[{name!r}]" for name in written]
+        if lists and plain:
+            lines = [f"{kept} = _keep([{', '.join(lists)}])", *lines, f"{kept} = _swap({kept})"]
         lines += ["ORELSE"]
-        lines += [f"{name} = _merge({test}, {then}[{name!r}], {name})" for name in written]
+        lines += [f"{name} = _merge({test}, {then}[{name!r}], {name})"
+                  for name in getattr(node, "needed", written)]
+        if lists and plain:
+            lines += [f"_join({test}, {kept})"]
         merged = []
         for line in lines if plain else [f"_refuse({node.lineno})"]:
             merged += {"BODY": node.body, "ORELSE": node.orelse}.get(line) or (
@@ -1026,12 +1162,42 @@ def _helpers(circuit):
         return run
 
     def refuse(line):
-        raise Unsupported(f"line {line}: an if that depends on the input may only assign local variables")
+        raise Unsupported(f"line {line}: an if that depends on the input may only assign local variables or "
+                          "elements of lists, or return outside of loops")
+
+    def keep(lists):
+        """[(list, its elements now)] of these lists and the lists in them."""
+        kept, seen = [], set()
+
+        def visit(value):
+            if isinstance(value, list) and id(value) not in seen:
+                seen.add(id(value))
+                kept.append((value, list(value)))
+                for item in value:
+                    visit(item)
+        for value in lists:
+            if not isinstance(value, list):
+                raise Unsupported("an if that depends on the input may only assign elements of lists")
+            visit(value)
+        return kept
+
+    def swap(kept):
+        """Undo a branch and return what it left behind."""
+        left = [(value, list(value)) for value, _ in kept]
+        for value, items in kept:
+            value[:] = items
+        return left
+
+    def join(condition, left):
+        for value, items in left:
+            if len(value) != len(items):
+                raise Unsupported("the input decides the length of a list")
+            value[:] = [t if t is o else circuit.choose(condition, t, o) for t, o in zip(items, value)]
 
     return dict(
         _if=choose, _and=fold(False), _or=fold(True),
         _not=lambda v: circuit.bit(circuit.truth(v) ^ 1) if isinstance(v, Int) else not v,
-        _get=circuit.lookup, _merge=merge, _refuse=refuse, _symbolic=lambda v: isinstance(v, Int),
+        _get=circuit.lookup, _merge=merge, _refuse=refuse, _keep=keep, _swap=swap, _join=join, _symbolic=lambda v: isinstance(v, Int),
         _read=lambda scope, names: {name: scope.get(name, unbound) for name in names},
         isqrt=lambda v: circuit.isqrt(v) if isinstance(v, Int) else math.isqrt(v))
 
@@ -1073,13 +1239,29 @@ def _known(name, choice):
 
 
 def styles(config):
-    """Every combination of the listed choices, in a fixed order."""
+    """The listed choices by name, after a check of the whole config."""
     if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
-    for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
+    for name, choices in ((k, config[k]) for k in STYLES):
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
-    return [dict(zip(STYLES, choice)) for choice in itertools.product(*(config[k] for k in STYLES))]
+        if not choices or len(set(map(str, choices))) != len(choices):
+            raise ValueError(f"{name} needs at least one choice and none twice: {choices}")
+    return {k: config[k] for k in STYLES}
+
+
+def following(style, choices):
+    """The next style after a build with this one, or None. Only choices that the build looked up are
+    changed, the last one first: what a build looks up next depends on the choices before alone."""
+    used = list(style.used.items())
+    while used:
+        name, value = used.pop()
+        rest = choices[name][choices[name].index(value) + 1:]
+        if rest:
+            style = Style({k: v[0] for k, v in choices.items()} | dict(used) | {name: rest[0]})
+            style.used = dict(used) | {name: rest[0]}  # the build will look these up first
+            return style
+    return None
 
 
 def spread(items):
@@ -1237,16 +1419,27 @@ def compile_case(case_dir, truth, config, out):
     source = (case_dir / "function.py").read_text()
     case = json.loads((case_dir / "case.json").read_text())
     out.mkdir(parents=True)
-    graphs, built = {}, {}
+    graphs, choices = {}, styles(config)
 
     def candidates():
-        for style in map(Style, styles(config)):
-            # Choices that a build never looked up cannot change it.
-            if any(tuple(style.get(k) for k in names) in seen for names, seen in built.items()):
-                continue
-            graph = build(source, case, style)
-            built.setdefault(tuple(style.used), set()).add(tuple(style.used.values()))
-            yield graph, style.used
+        def limit(depth):
+            return (1 + config["margin"]) * min(
+                (g["ands"] for g in graphs.values() if g["depth"] <= depth), default=math.inf)
+        style, promising, both = Style({k: v[0] for k, v in choices.items()}), {}, False
+        while style:
+            # The timed multipliers are slow. They cannot save a reciprocal that is far too large with the others.
+            way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
+            if way and style.used.get("multiplier") in HEIGHTS and not promising.get(way, True):
+                if both:
+                    style.used["residue"] = way  # the other one is still to be tried
+            else:
+                graph = build(source, case, style)
+                yield graph, style.used
+                way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
+                both = both or "residue" in style.used
+                if way:
+                    promising[way] = promising.get(way, False) or graph.ands <= FAR * limit(graph.depth)
+            style = following(style, choices)
         if graphs and min(g["depth"] for g in graphs.values()) > case.get("depth", math.inf):
             graph = orbit_start(case, truth)
             if graph is not None and graph.depth <= case["depth"]:
