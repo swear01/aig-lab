@@ -186,7 +186,7 @@ def _least_depth(levels):
     return (sum(1 << v for v in levels) - 1).bit_length() if levels else 0
 
 
-def starts(values, inputs, outputs, config, builder, limit):
+def starts(values, inputs, outputs, config, builder, limit, max_ands):
     """Graphs that compute some sums of the inputs first, then ANDs of these, their ORs, and one last sum for
     each output. values packs the output bits for each input. builder makes an empty Builder.
     limit(depth) is the most ANDs worth having at that depth. A try is given up once it must end above it."""
@@ -267,7 +267,7 @@ def starts(values, inputs, outputs, config, builder, limit):
             products.update(frozenset(term) for term in large)
             levels = [_least_depth([heavy[u] for u, _ in term]) for term in large]
             depth = max(depth, _least_depth(levels) + (2 if large and ends[-1][0] else 0))
-            most = limit(depth)
+            most = min(max_ands, limit(depth))
             least = len(products) + sum(weights[u] > 1 for u in used)
             if least > most:
                 break
@@ -294,11 +294,34 @@ def starts(values, inputs, outputs, config, builder, limit):
             sums = {0: 0} | dict(zip(wanted, sums))
             found = [[sums[masks[u]] ^ 1 ^ v for u, v in term] or [1] for term in terms]
             found = _joined(found, b.level, counted(b.and_))
-            values = _joined([[found[k] for k in mine] or [0] for mine in users], b.level, counted(b.or_))
+            residuals = _joined([[found[k] for k in mine] or [0] for mine in users], b.level, counted(b.or_))
         except _TooLarge:
             continue
-        for value, (mask, flip) in zip(values, ends):
+        for value, (mask, flip) in zip(residuals, ends):
             b.output(b.xor(value, sums[mask]) ^ flip)
+        if len(b._gates) > max_ands:
+            continue
         graph = b.aig()
         if graph.ands <= limit(graph.depth):
             yield graph, {"truth": "affine", "try": t}
+
+        # A single product can drop a test: L XOR (P AND Q) selects
+        # L XOR Q or L with P. Compute the cheaper prediction directly
+        # from the inputs, in parallel with the remaining tests.
+        changed = False
+        for i, (mine, (mask, flip)) in enumerate(zip(users, ends)):
+            if not mask or len(mine) != 1 or len(terms[mine[0]]) < 2:
+                continue
+            row = terms[mine[0]]
+            q, bit = min(row, key=lambda test: ((mask ^ masks[test[0]]).bit_count(), test))
+            pred = mask ^ masks[q]
+            value = b.parity(x[j] for j in range(inputs) if pred >> j & 1) ^ 1 ^ bit
+            control = b.all_(sums[masks[u]] ^ 1 ^ v for u, v in row if u != q)
+            b.outputs[i] = b.mux(control, value, sums[mask]) ^ flip
+            changed = True
+        if changed and len(b._gates) <= max_ands:
+            # The first graph and the mux graph share a builder, so now
+            # count just the nodes reachable from the new output literals.
+            graph = b.aig()
+            if graph.ands <= limit(graph.depth):
+                yield graph, {"truth": "affine", "try": t, "select": "prediction"}
