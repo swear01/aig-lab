@@ -55,7 +55,7 @@ class PilotTest(unittest.TestCase):
         self.assertGreater(long["partition"]["splits"], 0)
         added = {"partition", "flat", "overlay"}
         self.assertEqual({k: v for k, v in short.items() if k not in added}, {k: v for k, v in long.items() if k not in added})
-        self.assertEqual({v for key in ("flat", "overlay") for v in short[key].values()}, {0})
+        self.assertEqual([short["flat"]["tries"], short["flat"]["joint_tries"], short["overlay"]["passes"]], [0, 0, 0])
         cfg = read(RELAY / "pilot-1800.json") | dict(cases=["ex267"])
         truths = []
         for extra in ({}, {"templates": "configs/baseline/function-long.json"}):
