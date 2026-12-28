@@ -1315,14 +1315,18 @@ def compile_case(case_dir, truth, config, out):
         def limit(depth):
             return (1 + config["margin"]) * min(
                 (g["ands"] for g in graphs.values() if g["depth"] <= depth), default=math.inf)
-        style, promising = Style({k: v[0] for k, v in choices.items()}), {}
+        style, promising, both = Style({k: v[0] for k, v in choices.items()}), {}, False
         while style:
             # The timed multipliers are slow. They cannot save a reciprocal that is far too large with the others.
             way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
-            if not (way and style.used.get("multiplier") in HEIGHTS and not promising.get(way, True)):
+            if way and style.used.get("multiplier") in HEIGHTS and not promising.get(way, True):
+                if both:
+                    style.used["residue"] = way  # the other one is still to be tried
+            else:
                 graph = build(source, case, style)
                 yield graph, style.used
                 way = style.used.get("divisor", "digits") != "digits" and style.get("residue")
+                both = both or "residue" in style.used
                 if way:
                     promising[way] = promising.get(way, False) or graph.ands <= FAR * limit(graph.depth)
             style = following(style, choices)
