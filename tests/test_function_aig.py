@@ -163,6 +163,54 @@ class FunctionAigTest(unittest.TestCase):
     def ands(self, source, fields, outputs, **style):
         return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style).ands
 
+    def test_products_modulo_a_prime_match_python(self):
+        # Primes with one, two and three coprime parts below them, operands that reach the prime and wider
+        # ones, zeros, squares, constant factors and a chain of products.
+        functions = {
+            "above the prime": ([4, 4], 4, "def f(a, b): return a * b % 13"),
+            "below the prime": ([4, 4], 5, "def f(a, b): return a * b % 17"),
+            "wide operands": ([5, 5], 3, "def f(a, b): return a * b % 7"),
+            "no power of four": ([4, 4], 5, "def f(a, b): return a * b % 23"),
+            "three parts": ([5, 5], 5, "def f(a, b): return a * b % 31"),
+            "cube with a constant": ([5], 5, "def f(a): return 3 * a * a * a % 29"),
+            "square and another": ([4, 4], 4, "def f(a, b): return a * a * b % 11"),
+            "never zero": ([3, 3], 5, "def f(a, b): return (a + 1) * (b + 2) % 19"),
+            "two steps": ([3, 3, 3], 4, "def f(a, b, c): return a * b % 11 * c % 11"),
+            "constant that vanishes": ([3, 3], 4, "def f(a, b): return 11 * a * b % 11"),
+        }
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {"modular": ["logarithm"]} | {
+            key: list(CHOICES[key]) for key in ("exponent", "inverse", "operand", "plane", "outer")} | {
+            "adder": ["ripple", "timed0"]}
+        for name, (fields, outputs, source) in functions.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                case = self.write(directory, fields, outputs, source)
+                self.assertTrue(fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out"))
+
+    def test_logarithms_need_a_product_and_a_prime(self):
+        shapes = {}
+        for modulus in (13, 15):
+            for source in (f"def f(a, b): return a * b % {modulus}", f"def f(a, b): return (a * b + 1) % {modulus}"):
+                style = fa.Style(BASE | {"modular": "logarithm"})
+                fa.build(source, dict(inputs=8, outputs=4, fields=[4, 4]), style)
+                shapes[source] = "modular" in style.used
+        self.assertEqual(list(shapes.values()), [True, False, False, False])
+
+    def test_logarithms_are_shallow(self):
+        source = "def f(a, b): return a * b % 61"
+        product = min(self.graph(source, [6, 6], 6, adder="timed0", multiplier="timed", divisor=d).depth
+                      for d in fa.STYLES["divisor"])
+        self.assertLess(self.graph(source, [6, 6], 6, modular="logarithm").depth * 3, product * 2)
+
+    def test_remainder_in_carry_save_form_matches_python(self):
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {
+            key: list(CHOICES[key]) for key in ("carry_save", "comparator")} | {"adder": ["ripple", "timed0"]}
+        for divisor in (3, 5, 7, 12, 37, 100, 113):
+            for source in (f"def f(a, b): return a * b % {divisor}", f"def f(a, b): return (a << 5 | b) % {divisor}",
+                           f"def f(a, b):\n p = a * b\n return p % {divisor} ^ p >> 8"):
+                with self.subTest(source), tempfile.TemporaryDirectory() as directory:
+                    case = self.write(directory, [5, 5], 7, source)
+                    self.assertTrue(fa.compile_case(case, rows([5, 5], 7, source), some, Path(directory) / "out"))
+
     def test_square_is_folded(self):
         square = self.ands("def f(a): return a * a", [8], 16)
         self.assertLess(square * 3, self.ands("def f(a, b): return a * b", [8, 8], 16) * 2)

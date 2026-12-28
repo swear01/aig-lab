@@ -860,7 +860,11 @@ class Circuit:
             if q > first:
                 fits.append(b.less(word, start, arch=self.style["comparator"]) ^ 1)
             left.append(b.sub(word, start, adder)[0][:n])
-        return self.make(self._pick(fits, left, False)[1], 0, d - 1)
+
+        def pick(low, high):
+            middle = (low + high) // 2
+            return left[low] if high - low == 1 else b.mux_word(fits[middle], pick(middle, high), pick(low, middle))
+        return self.make(pick(0, len(fits)), 0, d - 1)
 
     def _logarithm(self, factors, p):
         """The product of the factors modulo the prime p. Every other residue than 0 is a power of one base,
