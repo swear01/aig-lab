@@ -1,5 +1,5 @@
 {
-  "purpose": "Relay with the CPU engine as the last stage (swear01/AIG issue 163): the settings of screen-walk.json otherwise. Model-free.",
+  "purpose": "Relay with the CPU engine as second and last stage (swear01/AIG issue 163): the settings of screen-walk.json otherwise. Model-free.",
   "cases": [
     "ex259",
     "ex264",
@@ -69,7 +69,7 @@
         0.25
       ],
       [
-        "shallow",
+        "cpu",
         0.5
       ],
       [
@@ -169,9 +169,9 @@
       "remap_probability": 0.2,
       "remap_leaves": 6,
       "remap_cuts": 8,
-      "retries": 60,
-      "retry_moves": 2,
-      "retry_walk": 50
+      "retries": 200,
+      "retry_moves": 4,
+      "retry_walk": 200
     }
   }
 }
