@@ -9,6 +9,11 @@
   "multiples": ["shared", "direct"],
   "divisor": ["digits", "reciprocal"],
   "residue": ["product", "folded"],
+  "modular": ["product", "logarithm"],
+  "exponent": ["onehot", "binary", "odd", "even"],
+  "inverse": ["table", "negated"],
+  "plane": ["trees", "shared"],
+  "outer": ["late", "early"],
   "chain": ["written", "blocks2", "blocks4", "timed"],
   "select": ["low", "high"]
 }
