@@ -65,6 +65,8 @@ FAR = 2  # a reciprocal with this many times the ANDs worth having is not refine
 FOLD = 10  # most bits that a table of remainders reads
 # Column heights that end the stages of a timed sum, by the name of the multiplier.
 HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
+# Most bits in a low and in a high column when the high ones are folded back
+CARRY_SAVE = {"1-1": (1, 1), "2-1": (2, 1), "4-1": (4, 1), "2-2": (2, 2), "4-2": (4, 2), "all": (99, 99)}
 STYLES = {
     "adder": (*aigwords.ADDERS, *TIMED),
     "multiplier": ("radix4", "greedy", "dadda", *HEIGHTS),
@@ -78,8 +80,10 @@ STYLES = {
     "modular": ("product", "logarithm"),  # a product modulo a prime, see Circuit._logarithm
     "exponent": ("onehot", "binary", "odd", "even"),  # the parts of a logarithm that are one-hot
     "inverse": ("table", "negated"),
+    "operand": ("table", "halved"),
     "plane": ("trees", "shared"),
     "outer": ("late", "early"),
+    "carry_save": ("none", *CARRY_SAVE),  # a remainder that is folded before it is added up, see Circuit._fold
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
 }
@@ -791,12 +795,79 @@ class Circuit:
             factors = [f for f in x.factors() if f.low < f.high]
             if len(factors) > 1 and self.style["modular"] == "logarithm":
                 return self._logarithm(x.factors(), y.low)
+        if x.low >= 0 and y.low == y.high and y.low & y.low - 1 and x.high >= 4 * y.low and y.low > 0:
+            limits = self.style["carry_save"]
+            if limits != "none":
+                return self._fold(x, y.low, *CARRY_SAVE[limits])
         return self.divmod(x, y)[1]
+
+    def _fold(self, x, d, low, high):
+        """x modulo d. The bits of x, or the partial products of a product, stay apart in columns. Those above
+        d go back to the lower columns as what they are worth modulo d. One adder takes the sum in the end."""
+        b, adder, n = self.b, self.style["adder"], d.bit_length()
+        if isinstance(x, Product) and x.built is None and x.pair[0].low < x.pair[0].high and x.pair[1].low < x.pair[1].high:
+            left, right = x.pair[0].bits, x.pair[1].bits
+            columns = [[] for _ in range(len(left) + len(right))]
+            for i, s in enumerate(left):
+                for j, t in enumerate(right):
+                    columns[i + j].append(b.and_(s, t))
+        else:
+            columns = [[t] for t in x.bits]
+
+        def compress(limits):
+            for k, limit in enumerate(limits):
+                column = columns[k]
+                while len(column) > limit:
+                    column.sort(key=b.level, reverse=True)
+                    z = column.pop(-3) if len(column) > max(2, limit + (limit > 1)) else None
+                    total, carry = self._cell(column.pop(), column.pop(), z, adder != "ripple")
+                    column.append(total)
+                    if carry:
+                        if k + 1 == len(columns):
+                            columns.append([])
+                        columns[k + 1].append(carry)
+
+        excess = 0  # the columns add up to this much more than x, modulo d
+        most = sum(len(column) << k for k, column in enumerate(columns))
+        while most >= 9 * d:
+            compress([low] * n + [high] * (len(columns) - n))
+            compress([low] * n + [high] * (len(columns) - n))  # the columns that the carries added
+            folded = columns[:n] + [[]]
+            for k in range(n, len(columns)):
+                worth = pow(2, k, d)
+                digits = min(((_signed_digits(abs(v)), v < 0) for v in (worth, worth - d)), key=lambda t: len(t[0]))
+                for t in columns[k]:
+                    for i, sign in digits[0]:
+                        negative = (sign < 0) != digits[1]
+                        folded[i].append(t ^ negative)
+                        excess += negative << i  # -t = (1 - t) - 1
+            columns = [[t for t in column if t] for column in folded]
+            now = sum(len(column) << k for k, column in enumerate(columns))
+            if now >= most:
+                low = high = 1  # fewer bits before the next round
+            most = now
+        columns.append([])
+        width = most.bit_length()
+        columns = (columns + [[]] * width)[:width]
+        total = self.exact(Int(self, self._columns(columns), 0, (1 << width) - 1))
+        excess %= d
+        first, last = (total.low - excess) // d, (total.high - excess) // d
+        size = len(total.bits) + 1
+        fits, left = [1], []
+        for q in range(first, last + 1):
+            start = b.constant((excess + q * d) % (1 << size), size)
+            word = b.extend(total.bits, size)
+            if q > first:
+                fits.append(b.less(word, start, arch=self.style["comparator"]) ^ 1)
+            left.append(b.sub(word, start, adder)[0][:n])
+        return self.make(self._pick(fits, left, False)[1], 0, d - 1)
 
     def _logarithm(self, factors, p):
         """The product of the factors modulo the prime p. Every other residue than 0 is a power of one base,
         so the exponents are looked up, added modulo p - 1 and turned back into a residue. Each coprime
-        part of p - 1 is added on its own: as one wire for each value, or as a binary number."""
+        part of p - 1 is added on its own: as one wire for each value, or as a binary number.
+        Half of p - 1 more in an exponent changes the sign. "negated" keeps the sign apart, which halves the table
+        back and the part that is a power of two. "halved" first makes every operand even."""
         b, logs, constant, words = self.b, _logs(p), 1, {}
         for x in factors:
             if x.low == x.high:
@@ -805,75 +876,114 @@ class Circuit:
                 words.setdefault(tuple(x.bits), [x, 0])[1] += 1
         if not constant:
             return 0
-        form, tables, valid = self.style["exponent"], [], []
-        parts = _coprime(p - 1)  # the power of two comes first
+        form, signed = self.style["exponent"], self.style["inverse"] == "negated"
+        whole = _coprime(p - 1)  # the power of two comes first
+        parts = [m for m in (whole[0] // (1 + signed), *whole[1:]) if m > 1]
         single = [form == "onehot" or form == ("odd" if m % 2 else "even") for m in parts]
+        halved = signed and self.style["operand"] == "halved"
+        sign, valid, terms = 0, [], [[] for _ in parts]
         for i, (x, times) in enumerate(words.values()):
             if len(x.bits) > FOLD:
                 x = self.lift(self.divmod(x, self.lift(p))[1])
             offset = 0 if i else logs[constant]
-            pairs, tables_x = [[t ^ 1, t] for t in x.bits], []
+            values = {v: v % p for v in range(x.low, x.high + 1)}
+            zero = 0 in values.values()
+            if halved and len(x.bits) > 2 and x.high < 2 * p:
+                pairs, flip = self._halve(x, p)
+                sign = b.xor(sign, flip) if times % 2 else sign
+                step = len(pairs[0])
+                values = {v: 2 * v % p for v in range((max(x.high, p) >> 1) + 1)}
+            else:
+                pairs, step = [[t ^ 1, t] for t in x.bits], 2
 
-            def residue(index):
-                value = sum(bit << k for k, bit in enumerate(index))
-                return value % p if x.low <= value <= x.high else None
+            def table(size, entry, free=False):
+                """The entry for the residue of each index. That of 0 is 0 or free."""
+                def value(index):
+                    r = values.get(sum(digit * step ** k for k, digit in enumerate(index)))
+                    return None if r is None or r == 0 and free else 0 if r == 0 else entry(logs[r] * times + offset)
+                return self._plane(pairs, value, size)
 
-            for m, alone in zip(parts, single):
-                def entry(index):
-                    r = residue(index)
-                    if not r:
-                        return 0 if r == 0 and alone else None
-                    log = (logs[r] * times + offset) % m
-                    return 1 << log if alone else log
-                tables_x.append(self._plane(pairs, entry, m if alone else (m - 1).bit_length()))
-            tables.append(tables_x)
-            if x.high >= p or x.low == 0:
-                valid.append(self._plane(pairs, lambda index: None if residue(index) is None else residue(index) > 0, 1)[0])
-        vectors, meaning, sign = [], [], 0
-        for k, (m, alone) in enumerate(zip(parts, single)):
-            terms = [row[k] for row in tables]
-            while len(terms) > 1:
-                terms.sort(key=lambda word: max(map(b.level, word)), reverse=True)
-                terms.append(self._add_modulo(terms.pop(), terms.pop(), m, alone))
-            word = terms[0]
+            for column, m, alone in zip(terms, parts, single):
+                column.append(table(m, lambda log: 1 << log % m) if alone else
+                              table((m - 1).bit_length(), lambda log: log % m, True))
+            if signed:
+                sign = b.xor(sign, table(1, lambda log: log % whole[0] >= whole[0] // 2, True)[0])
+            for v, r in values.items():
+                if zero and not r:  # 0 has no logarithm
+                    valid.append(b.all_(wires[v // step ** k % step] for k, wires in enumerate(pairs)) ^ 1)
+        vectors, meaning = [], []
+        for k, (column, m, alone) in enumerate(zip(terms, parts, single)):
+            while len(column) > 1:
+                column.sort(key=lambda word: max(map(b.level, word)), reverse=True)
+                word, carry = self._add_modulo(column.pop(), column.pop(), m, alone)
+                column.append(word)
+                if signed and m % 2 == 0:
+                    sign = b.xor(sign, carry)
             if alone:
-                vectors.append(word)
-                meaning.append((m, k, 1))
-                continue
-            if m % 2 == 0 and self.style["inverse"] == "negated":
-                sign = word.pop()  # half of p - 1 more in the exponent changes the sign
-            for i, t in enumerate(word):
-                vectors.append([t ^ 1, t])
-                meaning.append((m, k, 1 << i))
-        powers = {tuple(log % m for m in parts): r for r, log in logs.items()}
+                vectors.append(column[0])
+                meaning.append((k, 1))
+            else:
+                for i, t in enumerate(column[0]):
+                    vectors.append([t ^ 1, t])
+                    meaning.append((k, 1 << i))
+        powers = {tuple(log % m for m in parts): r for r, log in logs.items()
+                  if not signed or log % whole[0] < whole[0] // 2}
 
         def value(index):
             sums = [0] * len(parts)
-            for i, (m, k, weight) in zip(index, meaning):
+            for i, (k, weight) in zip(index, meaning):
                 sums[k] += i * weight
             if any(t >= m and m & m + 1 for t, m in zip(sums, parts)):
                 return None  # only a sum modulo 2^k - 1 can be written in two ways
             return powers[tuple(t % m for t, m in zip(sums, parts))]
         size = (p - 1).bit_length()
-        result = self._plane(vectors, value, size, valid)
-        if sign:
+        result = self._plane(vectors, value, size, () if signed else valid)
+        if signed:
             negative = b.sub(b.constant(p, size), result, self.style["adder"])[0]
-            result = [b.and_(b.all_(valid), t) for t in b.mux_word(sign, negative, result)]
+            result = [b.all_([t, *valid]) for t in b.mux_word(sign, negative, result)]
         return self.make(result, 0, p - 1)
 
+    def _halve(self, x, p):
+        """An odd x becomes |p - x|. Return half of that as a low and a high digit, each as one wire for each
+        value, and 1 when the sign changed. A subtraction from a constant only permutes such wires."""
+        b, odd, bits, c = self.b, x.bits[0], x.bits[1:], p >> 1
+        cut = len(bits) // 2
+        step, count = 1 << cut, 1 << len(bits) - cut
+        low, high = b.decode(bits[:cut]), b.decode(bits[cut:])
+        c_low, c_high = c % step, c // step
+        less, more = b.any_(low[:c_low]), b.any_(low[c_low + 1:])
+        above = b.any_([*high[c_high + 1:], b.and_(high[c_high], more)] if c_high < count else [])
+        below = b.and_(odd, above ^ 1)
+        above = b.and_(odd, above)
+        ways = [(b.and_(below, more ^ 1), lambda i: c_high - i), (b.and_(below, more), lambda i: c_high - 1 - i),
+                (b.and_(above, less ^ 1), lambda i: c_high + i), (b.and_(above, less), lambda i: c_high + 1 + i)]
+
+        def digit(wires, ways, i):
+            found = {i: [odd ^ 1]}
+            for select, source in ways:
+                if 0 <= source(i) < len(wires):
+                    found.setdefault(source(i), []).append(select)
+            return b.any_(b.and_(b.any_(selects), wires[k]) for k, selects in found.items())
+        top = max(count, c_high + 1)
+        return [[digit(low, [(below, lambda i: (c_low - i) % step), (above, lambda i: (c_low + i) % step)], i)
+                 for i in range(step)], [digit(high + [0] * (top - count), ways, i) for i in range(top)]], below
+
     def _add_modulo(self, x, y, m, alone):
+        """(x + y modulo m, 1 when that is less than the sum). The second value is right for powers of two only."""
         b = self.b
         if alone:
-            return [b.any_(b.and_(x[i], y[(k - i) % m]) for i in range(m)) for k in range(m)]
+            pairs = [[b.and_(x[i], y[(k - i) % m]) for i in range(m)] for k in range(m)]
+            carry = b.any_(t for k, row in enumerate(pairs) for t in row[k + 1:]) if m % 2 == 0 else 0
+            return [b.any_(row) for row in pairs], carry
         adder = self.style["adder"]
         total, carry = b.add(x, y, arch=adder)
         if m & m - 1 == 0:
-            return total
+            return total, carry
         if m & m + 1 == 0:  # the carry out counts as one, and m itself stands for 0
-            return b.add(total, [0] * len(x), carry)[0] if adder == "ripple" else b.add(x, y, carry, adder)[0]
+            return b.add(total, [0] * len(x), carry)[0] if adder == "ripple" else b.add(x, y, carry, adder)[0], 0
         total = [*total, carry]
         less, borrow = b.sub(total, b.constant(m, len(total)), adder)
-        return b.mux_word(borrow, total, less)[:len(x)]
+        return b.mux_word(borrow, total, less)[:len(x)], 0
 
     def _plane(self, vectors, value, size, valid=()):
         """A table of size bits as ORs of ANDs. One literal of each vector is 1 and their positions select
