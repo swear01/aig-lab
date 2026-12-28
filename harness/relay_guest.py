@@ -61,6 +61,11 @@ def abc_workers(cfg, used):
     return late["workers"] if late and used >= late["cpu_seconds"] else cfg["abc_workers"]
 
 
+def runs_abc(index, workers, quota, flows):
+    """Whether a worker runs ABC now: all `workers` until the stage has run `quota["flows"]` flows, then fewer."""
+    return index < (min(workers, quota["workers"]) if quota and flows >= quota["flows"] else workers)
+
+
 def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     front = []
     templates = [(path.read_bytes(), *size(path)) for path in starts]
@@ -69,6 +74,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
     flows = cfg["short_flows"]
     long = cfg["extra_flows"]
     abc = abc_workers(cfg, cpu())
+    quota = cfg.get("abc_quota")
+    flows_run = 0
     lock = Lock()
     spent = {False: Counter(), True: Counter()}
     # Per ABC flow or kind of resynthesis step: how often it ran, how long, and what it added.
@@ -96,6 +103,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                 session.close()
 
     def work(index, session):
+        nonlocal flows_run
         rng = random.Random(f"{seed}:{index}")
         stats = Counter()
         exact = index >= abc and mode not in ("short", "mixed")
@@ -109,6 +117,8 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
         while remaining_time() > 0:
             if current is None or steps >= cfg["walk_steps"] or rng.random() < cfg["restart"]:
                 with lock:
+                    if quota:
+                        exact = not runs_abc(index, abc, quota, flows_run)
                     if rng.random() < cfg["template_probability"]:
                         current = rng.choice(templates)
                         stats["template"] += 1
@@ -189,6 +199,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                     with lock:
                         spent[exact][bucket] += seconds
                         sources[recipe].update(runs=1, seconds=seconds)
+                        flows_run += 1
                 op = "long" if slow else "short"
             with lock:
                 if remaining_time() <= 0:

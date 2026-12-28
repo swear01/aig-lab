@@ -231,6 +231,14 @@ def main():
         parser.error("reserve a worker for exact search within the CPU profile")
     if not cfg["abc_workers"] and {"short", "mixed"} & set(cfg["profiles"]):
         parser.error("short and mixed run ABC flows on every worker")
+    if "abc_quota" in cfg:
+        quota = cfg["abc_quota"]
+        if (not isinstance(quota, dict) or quota.keys() != {"flows", "workers"} or "alternatives" in cfg
+                or set(cfg["profiles"]) & {"short", "mixed"}
+                or any(type(v) is not int for v in quota.values()) or quota["flows"] < 1
+                or not 0 <= quota["workers"] <= cfg["jobs"]):
+            parser.error("abc_quota needs positive flows, at most jobs workers and a profile with resynthesis, "
+                         "and does not work with alternatives")
     if "spread_power" in cfg and (type(cfg["spread_power"]) not in (int, float) or not 0 <= cfg["spread_power"] <= 10):
         parser.error("spread_power must be in [0,10]")
     if "abc_late" in cfg:

@@ -9,7 +9,7 @@ import unittest
 from bench.verify import verify
 from harness.baseline_guest import bdd
 from harness.common import ROOT
-from harness.relay_guest import abc_workers, gain, keep, spread
+from harness.relay_guest import abc_workers, gain, keep, runs_abc, spread
 from harness.relay_logic import Window, cpu_pairs, encode
 
 
@@ -35,6 +35,14 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(abc_workers({"abc_workers": 3}, 500), 3)
         cfg = {"abc_workers": 3, "abc_late": {"cpu_seconds": 150, "workers": 0}}
         self.assertEqual([abc_workers(cfg, used) for used in (0, 149, 150, 300)], [3, 3, 0, 0])
+
+    def test_abc_workers_turn_to_resynthesis_after_the_quota(self):
+        quota = {"flows": 100, "workers": 1}
+        self.assertEqual([runs_abc(i, 3, None, 10**6) for i in range(4)], [True, True, True, False])
+        self.assertEqual([runs_abc(i, 3, quota, 99) for i in range(4)], [True, True, True, False])
+        self.assertEqual([runs_abc(i, 3, quota, 100) for i in range(4)], [True, False, False, False])
+        # The quota never adds workers.
+        self.assertEqual([runs_abc(i, 0, quota, 100) for i in range(4)], [False] * 4)
 
     def test_spread_power_gives_shallow_points_a_larger_share(self):
         front = [(b"", 100, 4), (b"", 50, 8), (b"", 10, 20)]
