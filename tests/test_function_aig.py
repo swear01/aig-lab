@@ -229,7 +229,8 @@ class FunctionAigTest(unittest.TestCase):
         self.assertEqual(self.ands(source, [4, 4], 8, exchange="together"), 28)
 
     def test_partition_settings_are_complete(self):
-        for wrong in ({}, CONFIG["partition"] | {"tries": -1}, CONFIG["partition"] | {"more": 1}):
+        for wrong in ({}, CONFIG["partition"] | {"tries": -1}, CONFIG["partition"] | {"powers": 1},
+                      CONFIG["partition"] | {"powers": ["1"]}, CONFIG["partition"] | {"more": 1}):
             with self.subTest(wrong), self.assertRaisesRegex(ValueError, "partition"):
                 fa.styles(CONFIG | {"partition": wrong})
 

@@ -188,6 +188,8 @@ def starts(values, inputs, outputs, config, builder, planes, limit):
     """Yield graphs for the best splits. planes maps a name to a function that builds the outputs from one wire for
     each class of a group. The first split is also built from products.
     A split is given up when its graph has more than limit ANDs."""
+    if not config["splits"]:
+        return
     found = splits(values, inputs, config["tries"], 0)[:config["splits"]]
     for k, (cells, left, right) in enumerate(found):
         if cells > min(config["cells"], config["share"] * len(values)):

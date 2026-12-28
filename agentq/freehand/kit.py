@@ -21,7 +21,7 @@ SOURCES = ("bench/__init__.py", "bench/verify.py", "harness/__init__.py", "harne
 SHALLOW = "harness/relay_shallow.py", "harness/relay_shallow.cpp", "harness/relay_engine.py"
 # The batch that these settings come from, which the search itself does not read.
 BATCH = {"purpose", "cases", "seeds", "profiles", "cpu", "short", "long", "native_flags", "cpu_seconds", "wall_seconds",
-         "jobs", "source_seed"}
+         "jobs", "source_seed", "templates"}
 # Names of public benchmarks and of this project's records must not reach the model.
 LEAK = re.compile(r"\bex\d+|iwls|issue|#\d\d|virtual.best|baseline/", re.I)
 
