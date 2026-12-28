@@ -17,6 +17,7 @@
   "outer": ["late", "early"],
   "carry_save": ["none", "1-1", "2-1", "2-2"],
   "partition": {"tries": 600, "splits": 3, "cells": 25000, "powers": [0.6]},
+  "exchange": ["select", "together"],
   "chain": ["written", "blocks2", "blocks4", "timed"],
   "select": ["low", "high"]
 }

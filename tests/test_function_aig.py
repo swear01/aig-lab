@@ -185,6 +185,23 @@ class FunctionAigTest(unittest.TestCase):
             used = {style.get("truth") for record in records for style in record["styles"]}
             self.assertLessEqual({"classes", "products"}, used)
 
+    def test_exchange_matches_python_and_is_small(self):
+        sort = "def f(a, b, c):\n if a > b:\n  a, b = b, a\n if not b <= c:\n  b, c = c, b\n return a | b << 3 | c << 6"
+        functions = {
+            "swaps": ([3, 3, 3], 9, sort),
+            "signed": ([4, 4], 8, "def f(a, b):\n a -= 8\n b -= 5\n return ((a if a <= b else b) & 15) | ((b if b > a else a) & 15) << 4"),
+            "other branch": ([4, 4], 8, "def f(a, b): return (a if a >= b else b) | (b if a >= b else a ^ 1) << 4"),
+            "comparison as a number": ([4, 4], 5, "def f(a, b): return (a if a < b else b) + (a < b) + (a >= b)"),
+        }
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {"exchange": ["select", "together"]}
+        for name, (fields, outputs, source) in functions.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                case = self.write(directory, fields, outputs, source)
+                records = fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out")
+                self.assertIn("together", {style.get("exchange") for r in records for style in r["styles"]})
+        source = "def f(a, b): return (a if a < b else b) | (b if a < b else a) << 4"
+        self.assertEqual(self.ands(source, [4, 4], 8, exchange="together"), 28)
+
     def test_partition_settings_are_complete(self):
         for wrong in ({}, CONFIG["partition"] | {"tries": -1}, CONFIG["partition"] | {"more": 1}):
             with self.subTest(wrong), self.assertRaisesRegex(ValueError, "partition"):

@@ -35,6 +35,13 @@ def _table(values, left, right):
     return row_class, column_class, list(zip(*columns))
 
 
+def _ordered(classes, rows):
+    """Number the classes by the sum of their outputs. Classes that stand for numbers then follow their order."""
+    order = sorted(range(len(rows)), key=lambda i: (sum(rows[i]), rows[i]))
+    place = {c: i for i, c in enumerate(order)}
+    return [place[c] for c in classes], [rows[i] for i in order]
+
+
 def splits(values, inputs, tries, seed):
     """The best split found for each size of the left group, best first, as (classes left x right, left, right)."""
     pick, best, known = random.Random(seed), {}, {}
@@ -172,15 +179,24 @@ def starts(values, inputs, outputs, config, builder, planes):
         if cells > config["cells"]:
             continue
         rows, columns, matrix = _table(values, left, right)
+        rows, matrix = _ordered(rows, matrix)
+        columns, turned = _ordered(columns, list(zip(*matrix)))
+        matrix = list(zip(*turned))
 
         def begin(power):
             b = builder()
             return b, Synthesis(b, power, 1, 0), [b.words[0][i] for i in left], [b.words[0][i] for i in right]
         for name, plane in planes.items():
             b, synthesis, mine, other = begin(1)
+            sides = (mine, rows, len(matrix)), (other, columns, len(matrix[0]))
             wires = [[synthesis.function(bits, sum(1 << i for i, c in enumerate(group) if c == k)) for k in range(count)]
-                     for bits, group, count in ((mine, rows, len(matrix)), (other, columns, len(matrix[0])))]
-            b.output(plane(b, wires, lambda index: matrix[index[0]][index[1]], outputs))
+                     for bits, group, count in sides]
+
+            def least(side, k):
+                """1 when the class of this side is k or a later one."""
+                bits, group, _ = sides[side]
+                return synthesis.function(bits, sum(1 << i for i, c in enumerate(group) if c >= k))
+            b.output(plane(b, wires, least, lambda index: matrix[index[0]][index[1]], outputs))
             yield b.aig(), {"truth": "classes", "left": left, **dict(name)}
         for power in config["powers"] if k == 0 else ():
             b, synthesis, mine, other = begin(power)

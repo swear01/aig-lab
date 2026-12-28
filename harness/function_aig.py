@@ -85,6 +85,7 @@ STYLES = {
     "plane": ("trees", "shared"),
     "outer": ("late", "early"),
     "carry_save": ("none", *CARRY_SAVE),  # a remainder that is folded before it is added up, see Circuit._fold
+    "exchange": ("select", "together"),  # the smaller and the larger of two words, see Circuit._exchange
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
 }
@@ -372,6 +373,7 @@ class Int:
         self.c, self.low, self.high = circuit, low, high
         self.bits = circuit.b.extend(bits or [0], width, low < 0)
         self.origin = None  # (base, function) when self = function(base), see _derive
+        self.compared = None  # (x, y) when self is 1 for x < y and 0 for x > y
 
     def __bool__(self):
         raise Unsupported("the input decides a loop, a slice or another native Python branch")
@@ -387,7 +389,8 @@ class Product(Int):
     """A product of factors that cannot be negative. It is only built when its bits are read."""
 
     def __init__(self, circuit, x, y):
-        self.c, self.low, self.high, self.origin = circuit, x.low * y.low, x.high * y.high, None
+        self.c, self.low, self.high = circuit, x.low * y.low, x.high * y.high
+        self.origin = self.compared = None
         self.pair, self.built = (x, y), None
 
     @property
@@ -398,6 +401,28 @@ class Product(Int):
 
     def factors(self):
         return [f for x in self.pair for f in (x.factors() if isinstance(x, Product) else [x])]
+
+
+class Comparison(Int):
+    """The bit x < y, or its inverse for which x and y are given in the other order. Ties do not matter to an
+    exchange of x and y."""
+
+    def __init__(self, circuit, x, y, build):
+        self.c, self.low, self.high, self.origin, self.compared, self.build, self.built = circuit, 0, 1, None, (x, y), build, None
+
+    @property
+    def bits(self):
+        if self.built is None:
+            self.built = [self.build()]
+        return self.built
+
+    def inverse(self):
+        x, y = self.compared
+        return Comparison(self.c, y, x, lambda: self.bits[0] ^ 1)
+
+
+def _not(value):
+    return value.inverse() if isinstance(value, Comparison) else 1 - value
 
 
 def _prime(p):
@@ -497,6 +522,7 @@ class Circuit:
     def __init__(self, inputs, style):
         self.b = Builder(inputs)
         self.style = style
+        self.exchanged = {}
 
     def used(self, name):
         """The choice that was looked up before, or None."""
@@ -997,9 +1023,10 @@ class Circuit:
         less, borrow = b.sub(total, b.constant(m, len(total)), adder)
         return b.mux_word(borrow, total, less)[:len(x)], 0
 
-    def _plane(self, vectors, value, size, valid=()):
+    def _plane(self, vectors, value, size, valid=(), least=None):
         """A table of size bits as ORs of ANDs. One literal of each vector is 1 and their positions select
-        the entry, where None is free. The result is 0 when a literal of valid is 0."""
+        the entry, where None is free. The result is 0 when a literal of valid is 0.
+        For two vectors, least(i, k) may give 1 when the position in vector i is k or a later one."""
         b = self.b
         order = sorted(range(len(vectors)), key=lambda i: max(map(b.level, vectors[i])), reverse=self.style["outer"] == "early")
         total = math.prod(map(len, vectors))
@@ -1024,13 +1051,32 @@ class Circuit:
                 if ones:
                     key = (frozenset(), 1) if not zeros else (ones, 0) if len(ones) <= len(zeros) else (zeros, 1)
                     rows.setdefault(key, [[] for _ in range(size)])[bit].append(t)
-        sums = self._sums({ones for ones, _ in rows}, [t for _, t in inner])
+        if self.style["plane"] == "thresholds":
+            sums = {ones: self._intervals(ones, [t for _, t in inner], lambda k: least(order[0], k)) for ones, _ in rows}
+        else:
+            sums = self._sums({ones for ones, _ in rows}, [t for _, t in inner])
+        def chosen(selects):
+            if self.style["plane"] != "thresholds":
+                return b.any_(selects)
+            place = {t: k for k, (_, t) in enumerate(outer)}
+            return self._intervals({place[t] for t in selects}, [t for _, t in outer], lambda k: least(order[1], k))
         terms = [[] for _ in range(size)]
         for (ones, flip), uses in rows.items():
             for bit, selects in enumerate(uses):
                 if selects:
-                    terms[bit].append(b.and_(b.any_(selects), sums[ones] ^ flip))
+                    terms[bit].append(b.and_(chosen(selects), sums[ones] ^ flip))
         return [b.all_([b.any_(t), *valid]) for t in terms]
+
+    def _intervals(self, places, literals, least):
+        """The OR of the literals at these places, where a run of three or more takes two thresholds."""
+        b, terms, places = self.b, [], sorted(places)
+        for _, run in itertools.groupby(enumerate(places), lambda item: item[1] - item[0]):
+            run = [k for _, k in run]
+            if len(run) < 3:
+                terms += [literals[k] for k in run]
+            else:
+                terms.append(b.and_(least(run[0]), least(run[-1] + 1) ^ 1))
+        return b.any_(terms)
 
     def _sums(self, sets, literals):
         """The OR of the literals in each set. When shared, the pair that is in most sets is built first."""
@@ -1196,7 +1242,31 @@ class Circuit:
             return 0
         signed = x.low < 0 or y.low < 0
         width = max(len(x.bits), len(y.bits)) + signed
-        return self.bit(self.b.less(x.word(width), y.word(width), signed, self.style["comparator"]))
+        return self._comparison(x, y, lambda: self.b.less(x.word(width), y.word(width), signed, self.style["comparator"]))
+
+    def _comparison(self, x, y, build):
+        """An Int that is only built when its bits are read, since an exchange may do without it."""
+        return Comparison(self, x, y, build)
+
+    def _exchange(self, x, y):
+        """(smaller, larger) of two words. They are compared and sorted in one pass from the highest bit, so the
+        early high bits do not wait for the low ones. One flag for each word says that it is ahead so far."""
+        key = tuple(x.bits), tuple(y.bits)
+        if key not in self.exchanged:
+            b, first, second, low, high = self.b, 0, 0, [], []
+            signed = x.low < 0 or y.low < 0
+            width = _width(min(x.low, y.low), max(x.high, y.high))
+            for k, (s, t) in reversed(list(enumerate(zip(x.word(width), y.word(width))))):
+                turn = signed and k == width - 1  # the sign bit counts the other way
+                s, t = s ^ turn, t ^ turn
+                p, q, r, u = b.or_(s, first), b.or_(t, second), b.and_(s, second ^ 1), b.and_(t, first ^ 1)
+                low.append(b.and_(p, q) ^ turn)
+                high.append(b.or_(r, u) ^ turn)
+                ahead = b.and_(p, second ^ 1)
+                first, second = b.and_(ahead, u ^ 1), b.and_(ahead ^ 1, q)
+            self.exchanged[key] = (self.make(low[::-1], min(x.low, y.low), min(x.high, y.high)),
+                                   self.make(high[::-1], max(x.low, y.low), max(x.high, y.high)))
+        return self.exchanged[key]
 
     def equal(self, x, y):
         if x.high < y.low or y.high < x.low:
@@ -1242,6 +1312,11 @@ class Circuit:
         if then is other:
             return then
         x, y = self.lift(then), self.lift(other)
+        pair = isinstance(condition, Int) and condition.compared
+        if pair and x.low < x.high and y.low < y.high:
+            for k, (p, q) in enumerate(((x, y), (y, x))):
+                if p.bits == pair[0].bits and q.bits == pair[1].bits and self.style["exchange"] == "together":
+                    return self._exchange(*pair)[k]
         low, high = min(x.low, y.low), max(x.high, y.high)
         width = _width(low, high)
         return self.make(self.b.mux_word(self.truth(condition), x.word(width), y.word(width)), low, high)
@@ -1314,7 +1389,7 @@ def _operators():
         setattr(Int, f"__r{name}__", reverse)
     for name, function in {
         "lt": Circuit.less, "gt": lambda c, x, y: c.less(y, x),
-        "le": lambda c, x, y: 1 - c.less(y, x), "ge": lambda c, x, y: 1 - c.less(x, y),
+        "le": lambda c, x, y: _not(c.less(y, x)), "ge": lambda c, x, y: _not(c.less(x, y)),
         "eq": Circuit.equal, "ne": lambda c, x, y: 1 - c.equal(x, y),
     }.items():
         setattr(Int, f"__{name}__", binary(function)[0])
@@ -1778,14 +1853,14 @@ def compile_case(case_dir, truth, config, out):
             values = [sum((row[x] - ord("0")) << i for i, row in enumerate(rows)) for x in range(1 << n)]
 
             def plane(style):
-                def build(b, wires, value, size):
+                def build(b, wires, least, value, size):
                     circuit = Circuit(n, style)
                     circuit.b = b
-                    return circuit._plane(wires, value, size)
+                    return circuit._plane(wires, value, size, (), least)
                 return build
             yield from partition.starts(values, n, case["outputs"], config["partition"], lambda: Builder(n), {
                 (("plane", sums), ("outer", outer)): plane({"plane": sums, "outer": outer})
-                for sums in choices["plane"] for outer in choices["outer"]})
+                for sums in (*choices["plane"], "thresholds") for outer in choices["outer"]})
 
     for graph, style in candidates():
         temporary = out / "new.aig"
