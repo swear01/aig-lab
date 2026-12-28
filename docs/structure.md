@@ -52,6 +52,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
   - `exchange`：同一對數取較小和較大者時，`together` 從最高位同時比較和交換，高位不必等低位。
 - 另有三種只看真值表的起點，不必列在樣板裡，設定值都在 `function.json`：
   - `partition`（`harness/partition.py`）：找出把輸入分成兩組、使「效果相同的設定」最少的分法，各組先算出屬於哪一類，再由兩邊的類別合成輸出。類別有順序時也試「大於等於第 k 類」的門檻訊號。類別對數超過 `cells` 或超過全部輸入組合的 `share` 倍就不建；圖比最小起點大 `size` 倍以上也放棄。
+    它的圖很淺但很大，會佔掉短搜尋的時間，所以 `function.json` 預設關閉（`splits` 為 0）。長預算請在 relay 設定加 `"templates": "configs/baseline/function-long.json"`，兩份設定只差這一項。在 18 題開發題上，600 CPU 秒開啟多半變差，7,200 CPU 秒平均持平，但有 4 題能到更淺的深度；中間的預算沒有量過。
   - `affine`（`harness/affine.py`）：輸出沿某些輸入方向只會固定翻轉時，先用 XOR 換座標，再對剩下的非線性部分找仿射子空間的覆蓋。
   - `symmetry`（`harness/symmetry.py`）：輸入旋轉時輸出跟著旋轉的函數，只用一部分輸入選代表、轉過去查較小的表，再轉回來。
 - `triggers.json` 記錄每題有哪些選擇建出過圖，包括後來被 `margin` 去掉的。
