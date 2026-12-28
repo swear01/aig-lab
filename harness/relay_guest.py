@@ -47,12 +47,12 @@ def gain(front, graph):
     return total
 
 
-def spread(front, depth, spent):
-    """Least time served first, including a separate bucket for each shallow point."""
+def spread(front, depth, spent, power=0):
+    """Least time served first, one bucket per depth; a point's fair share falls as depth**-power."""
     eligible = [g for g in front if g[2] <= depth]
     if not eligible:
         return min(front, key=lambda g: g[2])
-    return min(eligible, key=lambda g: (spent[g[2]], g[2]))
+    return min(eligible, key=lambda g: (spent[g[2]] * g[2] ** power, g[2]))
 
 
 def abc_workers(cfg, used):
@@ -113,7 +113,7 @@ def run(cfg, mode, seed, starts, depth, pairs=cpu_pairs):
                         current = rng.choice(templates)
                         stats["template"] += 1
                     elif balanced:
-                        current = spread(front, depth, spent[exact])
+                        current = spread(front, depth, spent[exact], cfg.get("spread_power", 0))
                     elif rng.random() < cfg["headline_probability"]:
                         current = min(front, key=lambda g: (max(0, g[2] - depth), g[1]))
                     else:

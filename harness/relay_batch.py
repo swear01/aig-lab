@@ -231,6 +231,8 @@ def main():
         parser.error("reserve a worker for exact search within the CPU profile")
     if not cfg["abc_workers"] and {"short", "mixed"} & set(cfg["profiles"]):
         parser.error("short and mixed run ABC flows on every worker")
+    if "spread_power" in cfg and (type(cfg["spread_power"]) not in (int, float) or not 0 <= cfg["spread_power"] <= 10):
+        parser.error("spread_power must be in [0,10]")
     if "abc_late" in cfg:
         late = cfg["abc_late"]
         if ("shallow" not in cfg or not isinstance(late, dict) or late.keys() != {"cpu_seconds", "workers"}

@@ -9,7 +9,7 @@ import unittest
 from bench.verify import verify
 from harness.baseline_guest import bdd
 from harness.common import ROOT
-from harness.relay_guest import abc_workers, gain, keep
+from harness.relay_guest import abc_workers, gain, keep, spread
 from harness.relay_logic import Window, cpu_pairs, encode
 
 
@@ -35,6 +35,16 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(abc_workers({"abc_workers": 3}, 500), 3)
         cfg = {"abc_workers": 3, "abc_late": {"cpu_seconds": 150, "workers": 0}}
         self.assertEqual([abc_workers(cfg, used) for used in (0, 149, 150, 300)], [3, 3, 0, 0])
+
+    def test_spread_power_gives_shallow_points_a_larger_share(self):
+        front = [(b"", 100, 4), (b"", 50, 8), (b"", 10, 20)]
+        for power, shares in ((0, (600, 600)), (1, (800, 400)), (2, (960, 240))):
+            spent = Counter()
+            for _ in range(1200):
+                spent[spread(front, 10, spent, power)[2]] += 1
+            self.assertEqual(spent.total(), 1200)
+            self.assertAlmostEqual(spent[4], shares[0], delta=2)
+            self.assertAlmostEqual(spent[8], shares[1], delta=2)
 
     def test_one_gate_resynthesis(self):
         # (a & b) & (a & c) -> (a & b) & c
