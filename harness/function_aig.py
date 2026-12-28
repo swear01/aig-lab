@@ -1081,6 +1081,14 @@ class Circuit:
     def _sums(self, sets, literals):
         """The OR of the literals in each set. When shared, the pair that is in most sets is built first."""
         b, literals = self.b, list(literals)
+        if self.style["plane"] == "blocks":
+            # Equal subsets inside a fixed block share their OR tree by hashing.
+            # The dictionary of such subsets grows exponentially with block size.
+            width = max(1, len(sets).bit_length())
+            def blocked(s):
+                groups = itertools.groupby(sorted(s), lambda i: i // width)
+                return b.any_(b.any_(literals[i] for i in group) for _, group in groups)
+            return {s: blocked(s) for s in sorted(sets, key=sorted)}
         work = {s: set(s) for s in sorted(sets, key=sorted)}
         if self.style["plane"] == "shared":
             while True:
@@ -1870,7 +1878,10 @@ def compile_case(case_dir, truth, config, out):
             yield from partition.starts(values, n, outputs, config["partition"], lambda: Builder(n), planes,
                                         config["partition"]["size"] * min(g["ands"] for g in graphs.values()))
             yield from affine.starts(values, n, outputs, config["affine"], lambda: aigwords.Builder(n),
-                                     lambda depth: min(aigwords.MAX_ANDS, limit(depth)))
+                                     limit, aigwords.MAX_ANDS)
+            if "shared" in choices["plane"]:
+                for outer in choices["outer"]:
+                    planes[(("plane", "blocks"), ("outer", outer))] = plane({"plane": "blocks", "outer": outer})
             yield from symmetry.starts(values, n, outputs, config["symmetry"], lambda: aigwords.Builder(n),
                                        planes, aigwords.MAX_ANDS)
 

@@ -13,7 +13,7 @@ CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
 KEEP_ALL = {"margin": 1000, "affine": {"rank": 0, "tries": 0}, "symmetry": {"cells": 0, "shared_cells": 0},
-             "partition": {"tries": 0, "splits": 0, "cells": 0, "share": 1, "powers": [], "size": 0}}
+            "partition": {"tries": 0, "splits": 0, "cells": 0, "share": 1, "powers": [], "size": 0}}
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
@@ -99,7 +99,13 @@ class FunctionAigTest(unittest.TestCase):
             with self.subTest(option), tempfile.TemporaryDirectory() as directory:
                 case = self.write(directory, [6], 6, source)
                 cfg = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {option: CONFIG[option]}
+                cfg.update(plane=["trees", "shared"], outer=["late", "early"])
                 result = fa.compile_case(case, rows([6], 6, source), cfg, Path(directory) / "out")
+                styles = [s for r in result for s in r["styles"] if s.get("truth") == option]
+                if option == "symmetry":
+                    self.assertEqual({s["plane"] for s in styles}, {"trees", "shared", "blocks"})
+                else:
+                    self.assertTrue(any(s.get("select") == "prediction" for s in styles))
                 self.assertIn(option, {s.get("truth") for r in result for s in r["styles"]})
 
     def test_structure_settings(self):
