@@ -1,0 +1,31 @@
+{
+  "purpose": "Short-flow Pareto exploration for issue 88. Development only.",
+  "resources": "configs/resources/e0-cpu.json",
+  "jobs": 4,
+  "checkpoints_cpu_seconds": [
+    60,
+    600
+  ],
+  "wall_seconds": 600,
+  "job_cpu_seconds": 300,
+  "slack": 0.02,
+  "restart_probability": 0.25,
+  "synthesis": "read_verilog ref.v; synth -top top; aigmap; write_aiger start.aig",
+  "templates": "configs/baseline/function.json",
+  "flows": [
+    "resyn2; compress2rs",
+    "resub -K 12 -N 3; rewrite -z; refactor -z; drwsat",
+    "if -g -K 6; strash; if -g -K 6; strash",
+    "balance; rewrite -z; balance; refactor -z; balance",
+    "resub -K 8 -N 2 -z; dc2; balance",
+    "if -g -K 4; strash; balance",
+    "permute -S {seed}; strash; if -g -K 4 -R 10; strash; resyn2rs; unpermute",
+    "permute -S {seed}; strash; if -g -K 4; strash; resyn2rs; unpermute",
+    "permute -S {seed}; strash; dch; if -g -K 5; strash; resyn2rs; unpermute",
+    "permute -S {seed}; strash; dch; if -x -K 6; dsd_free; strash; resyn2rs; unpermute",
+    "permute -S {seed}; strash; dch; if -x -K 5 -R 15; dsd_free; strash; resyn2rs; unpermute",
+    "&get; &dsdb; &st; &put; resyn2rs",
+    "&get; &sopb -W 1; &st; &put; resyn2rs",
+    "rewrite -z; refactor -z; resub -K 12 -N 3 -z; resub -K 12 -N 3"
+  ]
+}
