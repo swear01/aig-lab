@@ -1150,7 +1150,7 @@ class Circuit:
 def _derive(result, x, function):
     """Remember that result = function(x) on plain numbers, unless x has more bits than result."""
     base, inner = x.origin or (x, lambda value: value)
-    if isinstance(result, Int) and result is not x and len(base.bits) <= len(result.bits):
+    if isinstance(result, Int) and result is not x and _width(base.low, base.high) <= _width(result.low, result.high):
         def composed(value):
             try:
                 return function(inner(value))
