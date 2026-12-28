@@ -30,6 +30,7 @@ import re
 import sys
 
 from bench.verify import MAX_INPUTS, truth_rows, verify
+from harness import affine
 
 
 def _load():
@@ -1074,8 +1075,10 @@ def _known(name, choice):
 
 def styles(config):
     """Every combination of the listed choices, in a fixed order."""
-    if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
-        raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    if set(config) != {*STYLES, "margin", "affine"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+        raise ValueError(f"config needs affine, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    if set(config["affine"]) != affine.SETTINGS or not all(type(v) is int and v >= 0 for v in config["affine"].values()):
+        raise ValueError(f"affine needs exactly these integers: {', '.join(sorted(affine.SETTINGS))}")
     for name, choices in ((k, config[k]) for k in STYLES):  # a choice that no graph uses is never built
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
@@ -1260,6 +1263,7 @@ def compile_case(case_dir, truth, config, out):
                 graph = cofactor_start(rows, n, low, budget)
                 if graph is not None:
                     yield graph, {"truth": "cofactor", "low": low}
+            yield from affine.starts(rows, n, config["affine"], lambda: aigwords.Builder(n))
 
     for graph, style in candidates():
         temporary = out / "new.aig"

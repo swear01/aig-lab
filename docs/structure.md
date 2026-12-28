@@ -46,6 +46,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
   - `multiples`：一次決定多位時怎麼減倍數。`shared` 先算好各倍數；`direct` 把倍數拆成帶正負號的 2 的次方，用進位保留加法直接併入餘數，較淺但較大。
   - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用；`timed` 依各項到達時間排出最早完成的樹，同樣早時保留最長的共用前綴。`select`：查表與移位先看最低或最高位元。
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
+- 另從真值表找線性結構（`harness/affine.py`）：若有些輸入差值對所有輸出的影響固定，函數就能寫成輸入的 XOR 和，加上一個只看少數幾個 XOR 和的小函數，解碼器常是這樣。`affine` 的 `rank` 是小函數最多幾個輸入，`tries` 是試幾種 XOR 和與乘積的選法。
 - `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
 - 只比起點、不跑搜尋：`python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out NEW_DIR`，輸出可直接交給 `front_score`，並記錄每題翻譯的 CPU 秒。repo 外的題目用 `--data DIR` 加入，`relay_batch` 也支援。
