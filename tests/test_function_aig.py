@@ -228,6 +228,11 @@ class FunctionAigTest(unittest.TestCase):
         source = "def f(a, b): return (a if a < b else b) | (b if a < b else a) << 4"
         self.assertEqual(self.ands(source, [4, 4], 8, exchange="together"), 28)
 
+    def test_config_must_be_an_object(self):
+        for wrong in (None, [], "function"):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "object"):
+                fa.styles(wrong)
+
     def test_partition_settings_are_complete(self):
         for wrong in ({}, CONFIG["partition"] | {"tries": -1}, CONFIG["partition"] | {"powers": 1},
                       CONFIG["partition"] | {"powers": ["1"]}, CONFIG["partition"] | {"more": 1}):

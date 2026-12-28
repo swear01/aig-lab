@@ -1643,6 +1643,8 @@ def _known(name, choice):
 
 def styles(config):
     """The listed choices by name, after a check of the whole config."""
+    if not isinstance(config, dict):
+        raise ValueError("config must be an object")
     for key, module in (("affine", affine), ("symmetry", symmetry)):
         opts = config.get(key)
         if (not isinstance(opts, dict) or opts.keys() != module.SETTINGS
