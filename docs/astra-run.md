@@ -1,6 +1,6 @@
 # Astra 自主研究執行手冊
 
-**正式評測已暫停，資料保留，不自動續派。** 本手冊保留當時的程序。目前的工作見[任務總表 #142](https://github.com/swear01/aig-lab/issues/142)。
+**已停止（2026-12-29）。使用者決定停止，正式評測未完成，不再執行。** 封存的題目與部分結果維持封存，不用來下任何結論。資料原處封存，程式固定在 commit `4ed5954` 與 `8f9182c`，兩者都在 main 的歷史裡。本手冊只保留當時的程序。目前的工作見[任務總表 #142](https://github.com/swear01/aig-lab/issues/142)。
 
 適用於[研究提案](proposal.md#astra-自主研究)、[執行規格](protocol.md#astra-自主研究)及[環境邊界](environment.md#astra-自主研究)。僅使用合併後乾淨的固定 commit。現有 E 系列仍用原本的 CLI 和配置，不可拿既有 high 成績當起點。
 

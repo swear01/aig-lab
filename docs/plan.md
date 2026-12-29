@@ -7,7 +7,7 @@
 - The study compares software search (A) with direct solving (B). The [proposal](proposal.md#寫程式還是直接解題), [protocol](protocol.md#寫程式與直接解題) and [environment](environment.md#直接解題試跑) govern it.
 - Model runs need explicit user authorization. The authorized batches are listed in [AGENTS.md](../AGENTS.md) and the protocol. Software search calls no model.
 - E3 dispatch is closed. Keep the drain markers and incomplete work intact, and do not resume or backfill. See the [audited results](e3-results.md).
-- The Astra study is paused and its data is kept. The [runbook](astra-run.md) describes its procedure.
+- The Astra study was stopped by the user on 2026-12-29. Its final evaluation is incomplete and will not run. The sealed data stays sealed and supports no conclusion. The [runbook](astra-run.md) describes its procedure.
 
 ## Historical E-series operations
 

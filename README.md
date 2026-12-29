@@ -18,7 +18,7 @@
 - [B 的執行環境與隔離](./docs/environment.md#直接解題試跑)
 - [A 的搜尋方法與用法](./docs/structure.md#非-llm-基準)
 
-先前的研究已停止派題，紀錄保留：[E 系列結案](./docs/e3-results.md)、[Astra 自主研究](./docs/astra-run.md)。
+先前的研究已停止派題，紀錄保留：[E 系列結案](./docs/e3-results.md)、[Astra 自主研究](./docs/astra-run.md)（使用者決定停止，正式評測未完成）。
 
 Agent 規則見 [AGENTS.md](./AGENTS.md)，目錄分工見 [docs/structure.md](./docs/structure.md)。容器資源只由 [configs/resources/](./configs/resources/) 決定。
 
