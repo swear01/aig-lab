@@ -72,6 +72,22 @@ class EngineTest(unittest.TestCase):
         self.assertIn("-I/build/src/src/refactor/include", command)
         self.assertEqual(command[-2:], ["-o", "/build/x"])
 
+    def test_every_source_folder_of_a_later_commit_is_fetched(self):
+        origin = self.root / "origin"
+        for name in ("src/aig/aig.cpp", "src/refactor/include/factor.hpp", "src/rwr/rwr.cpp", "src/search/main.cpp",
+                     "src/cpu/mapper.cpp", "src/cpu/include/cpu/mapper.hpp", "src/gpu/gpu.cpp"):
+            (origin / name).parent.mkdir(parents=True, exist_ok=True)
+            (origin / name).write_text("new")
+        git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "1"], check=True)
+        commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        sources = relay_engine.fetch(self.engine | dict(repository=str(origin), commit=commit), self.root / "copy")
+        self.assertIn("src/cpu/mapper.cpp", sources)
+        self.assertFalse((self.root / "copy/src/gpu").exists())
+        self.assertIn("-I/s/src/cpu/include", relay_engine.command(self.engine, sources, "/s", "/x"))
+
     def test_every_setting_reaches_the_engine(self):
         binary = self.root / "engine"
         binary.write_text(FAKE)

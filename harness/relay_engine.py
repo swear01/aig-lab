@@ -16,7 +16,8 @@ import subprocess
 from harness.baseline_guest import size
 
 BINARY = "/aig_search"
-SOURCES = "src/aig", "src/refactor", "src/rwr", "src/search"
+# A pinned commit from before the passes moved to src/cpu has no such folder.
+SOURCES = "src/aig", "src/cpu", "src/refactor", "src/rwr", "src/search"
 INCLUDES = tuple(f"{path}/include" for path in SOURCES)
 
 
@@ -46,8 +47,10 @@ def fetch(engine, folder):
     folder.mkdir()
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "fetch", "-q", "--depth=1", engine["repository"], engine["commit"]], check=True)
-    subprocess.run([*git, "checkout", "-q", engine["commit"], "--", *SOURCES], check=True)
-    return sorted(str(p.relative_to(folder)) for s in SOURCES for p in (folder / s).glob("*.cpp"))
+    present = subprocess.check_output([*git, "ls-tree", "--name-only", engine["commit"], "--", *SOURCES],
+                                      text=True).split()
+    subprocess.run([*git, "checkout", "-q", engine["commit"], "--", *present], check=True)
+    return sorted(str(p.relative_to(folder)) for s in present for p in (folder / s).glob("*.cpp"))
 
 
 def command(engine, sources, folder, binary):
