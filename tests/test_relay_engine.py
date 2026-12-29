@@ -43,7 +43,8 @@ class EngineTest(unittest.TestCase):
 
     def test_only_the_pinned_sources_are_fetched(self):
         origin = self.root / "origin"
-        for name in ("src/aig/aig.cpp", "src/aig/include/aig.hpp", "src/search/main.cpp", "src/gpu/gpu.cpp", "top"):
+        for name in ("src/aig/aig.cpp", "src/aig/include/aig.hpp", "src/refactor/include/factor.hpp",
+                     "src/rwr/rwr.cpp", "src/search/main.cpp", "src/gpu/gpu.cpp", "top"):
             (origin / name).parent.mkdir(parents=True, exist_ok=True)
             (origin / name).write_text("old")
         git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
@@ -56,11 +57,13 @@ class EngineTest(unittest.TestCase):
         subprocess.run([*git, "commit", "-qam", "2"], check=True)
         engine = self.engine | dict(repository=str(origin), commit=commit)
         sources = relay_engine.fetch(engine, self.root / "copy")
-        self.assertEqual(sources, ["src/aig/aig.cpp", "src/search/main.cpp"])
+        self.assertEqual(sources, ["src/aig/aig.cpp", "src/rwr/rwr.cpp", "src/search/main.cpp"])
+        self.assertTrue((self.root / "copy/src/refactor/include/factor.hpp").exists())
         self.assertEqual((self.root / "copy/src/aig/aig.cpp").read_text(), "old")
         self.assertFalse((self.root / "copy/src/gpu").exists())
         command = relay_engine.command(engine, sources, "/build/src", "/build/x")
         self.assertIn("/build/src/src/search/main.cpp", command)
+        self.assertIn("-I/build/src/src/refactor/include", command)
         self.assertEqual(command[-2:], ["-o", "/build/x"])
 
     def test_every_setting_reaches_the_engine(self):

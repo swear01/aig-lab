@@ -203,6 +203,8 @@ def main():
             args.source or "cpu_seconds" not in cfg):
         parser.error("charge_compile is true or false and needs cpu_seconds and no --source")
     if "templates" in cfg:
+        if args.source:
+            parser.error("templates has no effect with --source")
         try:
             function_aig.styles(read(ROOT / cfg["templates"]))
         except (KeyError, OSError, TypeError, ValueError) as error:

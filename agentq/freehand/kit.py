@@ -14,6 +14,7 @@ from harness.baseline import settings as profile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ("bench/__init__.py", "bench/verify.py", "harness/__init__.py", "harness/baseline_guest.py",
            "harness/function_aig.py", "harness/affine.py", "harness/symmetry.py", "harness/partition.py",
+           "harness/flat.py", "harness/overlay.py",
            "harness/relay_guest.py", "harness/relay_joint.py", "harness/relay_logic.py",
            "harness/relay_escape.py", "harness/relay_abc.py", "harness/relay_native.py", "harness/relay_native.cpp",
            "harness/relay_aiger.h", "harness/relay_walk.h", "harness/images/aigtools.py", "harness/images/aigwords.py")
@@ -21,7 +22,7 @@ SOURCES = ("bench/__init__.py", "bench/verify.py", "harness/__init__.py", "harne
 SHALLOW = "harness/relay_shallow.py", "harness/relay_shallow.cpp", "harness/relay_engine.py"
 # The batch that these settings come from, which the search itself does not read.
 BATCH = {"purpose", "cases", "seeds", "profiles", "cpu", "short", "long", "native_flags", "cpu_seconds", "wall_seconds",
-         "jobs", "source_seed"}
+         "jobs", "source_seed", "templates"}
 # Names of public benchmarks and of this project's records must not reach the model.
 LEAK = re.compile(r"\bex\d+|iwls|issue|#\d\d|virtual.best|baseline/", re.I)
 

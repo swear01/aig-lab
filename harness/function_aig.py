@@ -1262,7 +1262,7 @@ class Circuit:
     def _exchange(self, x, y):
         """(smaller, larger) of two words. They are compared and sorted in one pass from the highest bit, so the
         early high bits do not wait for the low ones. One flag for each word says that it is ahead so far."""
-        key = tuple(x.bits), tuple(y.bits)
+        key = tuple(x.bits), x.low, x.high, tuple(y.bits), y.low, y.high
         if key not in self.exchanged:
             b, first, second, low, high = self.b, 0, 0, [], []
             signed = x.low < 0 or y.low < 0
@@ -1644,6 +1644,8 @@ def _known(name, choice):
 
 def styles(config):
     """The listed choices by name, after a check of the whole config."""
+    if not isinstance(config, dict):
+        raise ValueError("config must be an object")
     for key, module in (("affine", affine), ("symmetry", symmetry), ("flat", flat), ("overlay", overlay)):
         opts = config.get(key)
         if (not isinstance(opts, dict) or opts.keys() != module.SETTINGS
@@ -1654,8 +1656,9 @@ def styles(config):
     if set(config) != {*STYLES, "margin", "front", "partition", "affine", "symmetry", "flat", "overlay"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
         raise ValueError(f"config needs partition, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
     numbers = config["partition"]
-    if set(numbers) != partition.SETTINGS or not all(
-            type(v) in ((int, float) if k == "share" else (int,)) and v >= 0 for k, v in numbers.items() if k != "powers"):
+    if set(numbers) != partition.SETTINGS or type(numbers["powers"]) is not list or not all(
+            type(v) in ((int, float) if k in ("share", "powers") else (int,)) and v >= 0
+            for k, own in numbers.items() for v in (own if k == "powers" else [own])):
         raise ValueError(f"partition needs exactly {', '.join(sorted(partition.SETTINGS))}")
     for name, choices in ((k, config[k]) for k in STYLES):
         if not all(_known(name, choice) for choice in choices):
@@ -1881,7 +1884,8 @@ def compile_case(case_dir, truth, config, out):
                 for sums in (*choices["plane"], "thresholds") for outer in choices["outer"]}
             outputs = case["outputs"]
             yield from partition.starts(values, n, outputs, config["partition"], lambda: Builder(n), planes,
-                                        config["partition"]["size"] * min(g["ands"] for g in graphs.values()))
+                                        min(aigwords.MAX_ANDS, config["partition"]["size"] * min(
+                                            g["ands"] for g in graphs.values())))
             yield from affine.starts(values, n, outputs, config["affine"], lambda: aigwords.Builder(n),
                                      limit, aigwords.MAX_ANDS)
             if "shared" in choices["plane"]:

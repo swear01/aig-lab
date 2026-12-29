@@ -16,8 +16,8 @@ import subprocess
 from harness.baseline_guest import size
 
 BINARY = "/aig_search"
-SOURCES = "src/aig", "src/search"
-INCLUDES = "src/aig/include", "src/search/include"
+SOURCES = "src/aig", "src/refactor", "src/rwr", "src/search"
+INCLUDES = tuple(f"{path}/include" for path in SOURCES)
 
 
 def number(value):
