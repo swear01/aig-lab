@@ -88,6 +88,7 @@ def transcript(path):
             if event["type"] not in ("tool", "result"):
                 continue
             text = str(event.get("result", ""))
+            # Broad screen only. Manually check suspected user-program timeouts.
             if any(word in text for word in ("BackendError", "container runtime failed", "timed out",
                                              "exit code 97\n", "process vanished", "could not read the files:",
                                              "refused: 500", "broken reply")):
@@ -100,9 +101,7 @@ def transcript(path):
 def annotate(root, data):
     dirs = {h[k]: root / h[k] for h in json.loads((root / "pool-hosts.json").read_text()) for k in ("prefix", "pool")}
     for task, item in data["tasks"].items():
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", task):
-            raise ValueError("invalid task id")
-        folder = dirs.get(task.split("-")[0])
+        folder = dirs.get(task.split("-")[0]) if re.fullmatch(r"[a-zA-Z0-9_-]+", task) else None
         if folder is None:
             item["events"] = dict(complete=False, flags={"unknown": 1})
             continue
@@ -123,7 +122,7 @@ def sustained(counts, minute, limits):
 
 
 def watch(log, limits):
-    """Alert on a new sustained burst. Wait on log writes, not a timer loop."""
+    """Alert on a new sustained burst. Use the broker timezone and its non-rotating log."""
     libc = ctypes.CDLL(None, use_errno=True)
     start = time.time()
     counts = Counter()

@@ -1,4 +1,5 @@
 from collections import Counter
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -23,7 +24,7 @@ class Audit(unittest.TestCase):
             task = "p-t01-1-1"
             (root / "log").write_text(f"2026-01-01 11:12:13,000 WARNING {task}: BackendError('POST /exec/fff/start: timed out')\n")
             (root / "api").write_text('"POST /v1.41/exec/fff/start HTTP/1.1" 200 0 "" ""\n')
-            with sqlite3.connect(root / "state.db") as db:
+            with closing(sqlite3.connect(root / "state.db")) as db, db:
                 db.execute("CREATE TABLE tasks(id,state,cpu,oom)")
                 db.execute("CREATE TABLE jobs(task,key,state,exit)")
                 db.execute("INSERT INTO tasks VALUES(?,?,?,?)", (task,"closed",1.5,0))
@@ -41,12 +42,12 @@ class Audit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             log = root / "log"
-            log.write_text("other timed out\ninvalid ERROR line\n2026-01-01 11:12:13,000 WARNING x: BackendError('POST /exec/fff/start: timed out')\n2026-01-01 11:12:")
+            log.write_text("other timed out\ninvalid ERROR line\n2026-01-01 11:12:13,000 WARNING p.x: BackendError('POST /exec/fff/start: timed out')\n2026-01-01 11:12:")
             (root / "pool-hosts.json").write_text("[]")
-            with sqlite3.connect(root / "state.db") as db:
+            with closing(sqlite3.connect(root / "state.db")) as db, db:
                 db.execute("CREATE TABLE tasks(id,state,cpu,oom)")
                 db.execute("CREATE TABLE jobs(task,key,state,exit)")
-            row = annotate(root, snapshot(root, log))["tasks"]["x"]
+            row = annotate(root, snapshot(root, log))["tasks"]["p.x"]
             self.assertIsNone(row["state"])
             self.assertFalse(row["events"]["complete"])
 
