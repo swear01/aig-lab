@@ -1,0 +1,14 @@
+{
+  "plan": ["docs/proposal.md §寫程式還是直接解題", "docs/protocol.md §寫程式與直接解題/計分、獨立判定", "docs/environment.md §直接解題試跑 (full host verification)"],
+  "models": [], "billing": "none",
+  "purpose": "Development screen only. Four arithmetic functions, no external reference. Freeze a common virtual best over all verified starts and final fronts, then compare each menu with and without annealing. Equal weight per seed, case and menu. Advance only if mean final score falls by >=0.01 for each menu and >=3/4 cases improve averaged over menus and seeds. Otherwise stop. Starts alone never qualify.",
+  "base": "configs/baseline/relay/screen-cpu.json",
+  "score": "configs/baseline/score.json",
+  "menus": {"short":"configs/baseline/function.json","long":"configs/baseline/function-long.json"},
+  "cases": ["mul7","smul6x8","mul10x6","square13"],
+  "seeds": [301,302],
+  "cpu_seconds": 120,
+  "charge_compile": true,
+  "search": {"seed": 170, "steps": 100, "temperature": 6, "cooling": 0.96, "penalty": 24,
+             "depth_offsets": [0,4], "slacks": [0,1,2,4,6,12]}
+}

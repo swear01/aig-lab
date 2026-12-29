@@ -1605,7 +1605,7 @@ def _helpers(circuit):
         isqrt=lambda v: circuit.isqrt(v) if isinstance(v, Int) else math.isqrt(v))
 
 
-def build(source, case, style):
+def build(source, case, style, *, circuit_type=Circuit):
     """Return the aigtools.Aig of function f in source. A Style notes the choices it used."""
     if set(style) != set(STYLES) or not all(_known(*item) for item in style.items()):
         raise ValueError(f"style needs one of the known choices for each of {', '.join(STYLES)}: {style}")
@@ -1619,7 +1619,7 @@ def build(source, case, style):
         name = getattr(node, "id", None) or getattr(node, "arg", None) or getattr(node, "name", None)
         if isinstance(name, str) and name.startswith("_") and name != "_":
             raise Unsupported(f"name {name}: names that start with an underscore are reserved")
-    circuit = Circuit(case["inputs"], style)
+    circuit = circuit_type(case["inputs"], style)
     env = _helpers(circuit)
     exec(compile(ast.fix_missing_locations(Rewrite().visit(tree)), "function.py", "exec"), env)
     bits, args = circuit.b.words[0], []
@@ -1828,7 +1828,7 @@ def orbit_start(case, truth):
     return b.aig() if len(b._gates) <= aigwords.MAX_ANDS else None
 
 
-def compile_case(case_dir, truth, config, out):
+def compile_case(case_dir, truth, config, out, *, extra=None):
     """Write each distinct graph once. Return the records with the Pareto front first, in an
     order that gives the first few search workers starts far apart."""
     source = (case_dir / "function.py").read_text()
@@ -1890,6 +1890,9 @@ def compile_case(case_dir, truth, config, out):
                     planes[(("plane", "blocks"), ("outer", outer))] = plane({"plane": "blocks", "outer": outer})
             yield from symmetry.starts(values, n, outputs, config["symmetry"], lambda: aigwords.Builder(n),
                                        planes, aigwords.MAX_ANDS)
+
+        if extra is not None:
+            yield from extra(source, case, choices, graphs)
 
     for graph, style in candidates():
         temporary = out / "new.aig"

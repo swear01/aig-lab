@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -27,3 +26,14 @@ class StructureTest(unittest.TestCase):
             def contents(folder):
                 return {p.name: p.read_bytes() for p in folder.iterdir()}
             self.assertEqual(contents(first), contents(second))
+
+    def test_search(self):
+        from harness import structure_search
+        config = read(ROOT / "configs/baseline/function.json")
+        cfg = read(ROOT / "configs/baseline/structure170.json")["search"] | {"steps": 10}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("relay/mul7", "templates/smul6x8", "templates/square13"):
+                case = ROOT / "data" / name
+                out = Path(tmp) / case.name
+                structure_search.compile_case(case, table(case), config, out, cfg=cfg)
+                self.assertIn("structure", read(out / "triggers.json")["truth"])
