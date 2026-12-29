@@ -1,24 +1,25 @@
-"""The CPU search engine of the AIG repository (aig-search) as a stage of the relay schedule.
+"""The CPU search engine of the AIG repository (aig run search) as a stage of the relay schedule.
 
 A batch configuration selects it with an `engine` section and a "cpu" stage in the schedule:
 
 - repository, commit: where the source comes from. The batch builds exactly this commit.
 - flags: compiler flags, on the batch host inside the pinned image.
-- options: `epoch_ms`, the estimated work of a thread between exchanges.
-- search: every search setting by name; `aig-search --settings` lists them.
+- options: `epoch_ms`, the estimated work of a thread between exchanges, and its address/memory budget in MiB.
+- search: every search setting by name; `aig run search --settings` lists them.
 """
 
+import json
 import math
 from pathlib import Path
 import re
+import shlex
 import subprocess
 
 from harness.baseline_guest import size
 
-BINARY = "/aig_search"
-# A pinned commit from before the passes moved to src/cpu has no such folder.
-SOURCES = "src/aig", "src/cpu", "src/refactor", "src/rwr", "src/search"
-INCLUDES = tuple(f"{path}/include" for path in SOURCES)
+BINARY = "/relay-aig"
+SOURCES = ("CMakeLists.txt", "cmake", "src/aig", "src/analysis", "src/cpu", "src/eval", "src/flow",
+           "src/refactor", "src/resub", "src/run", "src/rwr", "src/search")
 
 
 def number(value):
@@ -35,14 +36,17 @@ def check(engine):
         raise ValueError("the engine needs a repository and a full commit")
     if not isinstance(engine["flags"], list) or not all(type(x) is str for x in engine["flags"]):
         raise ValueError("flags must be compiler flags")
-    if engine["options"].keys() != {"epoch_ms"} or not number(engine["options"]["epoch_ms"]) or not engine["options"]["epoch_ms"]:
+    options = engine["options"]
+    if options.keys() != {"epoch_ms", "memory_mib"} or type(options["memory_mib"]) is not int or options["memory_mib"] <= 0:
+        raise ValueError("the engine needs epoch_ms and a positive memory_mib")
+    if not number(options["epoch_ms"]) or not options["epoch_ms"]:
         raise ValueError("the engine needs a positive epoch_ms")
     if not engine["search"] or not all(re.fullmatch(r"[a-z_]+", k) and number(v) for k, v in engine["search"].items()):
         raise ValueError("invalid engine search settings")
 
 
 def fetch(engine, folder):
-    """Put the source of the pinned commit below folder and return its C++ files, relative to it."""
+    """Fetch the pinned offline build inputs, including the SDK header generator."""
     git = ["git", "-C", str(folder)]
     folder.mkdir()
     subprocess.run([*git, "init", "-q"], check=True)
@@ -50,28 +54,40 @@ def fetch(engine, folder):
     present = subprocess.check_output([*git, "ls-tree", "--name-only", engine["commit"], "--", *SOURCES],
                                       text=True).split()
     subprocess.run([*git, "checkout", "-q", engine["commit"], "--", *present], check=True)
-    return sorted(str(p.relative_to(folder)) for s in present for p in (folder / s).glob("*.cpp"))
 
 
-def command(engine, sources, folder, binary):
-    """Compiler command for the fetched source."""
-    return ["g++", *engine["flags"], *(f"-I{folder}/{path}" for path in INCLUDES),
-            *(f"{folder}/{path}" for path in sources), "-o", str(binary)]
+def commands(engine, folder, cpus):
+    """Let the pinned project build its own flow ABI and CPU-only executable."""
+    build = f"{folder}/aig_build"
+    return [
+        ["cmake", "-S", f"{folder}/aig_source", "-B", build, "-G", "Ninja",
+         "-DAIG_CPU_ONLY=ON", "-DBUILD_TESTING=OFF", "-DAIG_ALLOW_OTHER_COMPILER=ON",
+         "-DCMAKE_CXX_COMPILER=g++", "-DAIG_SEARCH_NATIVE=OFF",
+         f"-DCMAKE_CXX_FLAGS={shlex.join(engine['flags'])}"],
+        ["cmake", "--build", build, "--target", "aig", "--parallel", str(cpus)],
+    ]
 
 
 def search(binary, out, engine, jobs, seed, depth, starts, seconds, wall):
-    """Run the engine for a CPU budget and return [(graph, ands, depth)] and its log."""
-    arguments = ["--out", out, "--cpu", seconds, "--wall", wall, "--threads", jobs, "--seed", seed,
-                 "--max-depth", depth, "--epoch-ms", engine["options"]["epoch_ms"]]
+    """Use the trusted built-in flow in the read-only, offline solver container."""
+    arguments = ["run", "search", "--out", out, "--cpu-seconds", seconds, "--seconds", wall,
+                 "--threads", jobs, "--seed", seed, "--max-depth", depth,
+                 "--epoch-ms", engine["options"]["epoch_ms"], "--memory-mib", engine["options"]["memory_mib"],
+                 "--cpu", "--no-sandbox"]
     for name, value in engine["search"].items():
         arguments += ["--set", f"{name}={value}"]
     done = subprocess.run([str(x) for x in (binary, *arguments, *starts)], check=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    summary = json.loads((Path(out) / "summary.json").read_bytes())
+    if summary["status"] != "ok" or not summary["results"]:
+        raise ValueError("engine failed or returned no verified front")
     front = []
-    for line in done.stdout.splitlines():
-        level, area, name = line.split()
+    for item in summary["results"]:
+        name, area, level = item["file"], item["ands"], item["depth"]
+        if item["verified"] is not True or name != f"d{level}.aig" or type(level) is not int or type(area) is not int:
+            raise ValueError(f"invalid engine result {name}")
         path = Path(out) / name
-        if size(path) != (int(area), int(level)):
+        if path.is_symlink() or size(path) != (area, level):
             raise ValueError(f"engine misreported {name}")
-        front.append((path.read_bytes(), int(area), int(level)))
-    return front, done.stderr.splitlines()
+        front.append((path.read_bytes(), area, level))
+    return front, [*done.stderr.splitlines(), json.dumps(summary, separators=(",", ":"))]

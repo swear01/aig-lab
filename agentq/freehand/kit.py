@@ -36,9 +36,9 @@ def files(settings, function):
         extra_flows=[flow for flow in profile(ROOT / cfg["long"])["flows"] if flow not in short])
     builds = {"native.so": [*cfg["native_flags"], "harness/relay_native.cpp"]}
     if "shallow" in cfg:
-        relay_shallow.check(cfg)
         if "engine" in cfg:
             raise ValueError("the kit does not build the engine of a cpu stage")
+        relay_shallow.check(cfg)
         builds["shallow"] = [*cfg["shallow"]["flags"], "harness/relay_shallow.cpp"]
     found = {name: (ROOT / name).read_bytes() for name in SOURCES + (SHALLOW if "shallow" in cfg else ())}
     text = found["harness/function_aig.py"].decode()

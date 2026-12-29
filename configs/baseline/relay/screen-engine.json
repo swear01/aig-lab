@@ -111,7 +111,7 @@
   },
   "engine": {
     "repository": "https://github.com/swear01/AIG.git",
-    "commit": "a0c124a26ce28f283e5a9b1d0714bb24197f00a1",
+    "commit": "0a3a161df76a3de555df8d4c51f06e52d41fff1a",
     "flags": [
       "-std=c++23",
       "-O3",
@@ -119,7 +119,8 @@
       "-pthread"
     ],
     "options": {
-      "epoch_ms": 500
+      "epoch_ms": 500,
+      "memory_mib": 4096
     },
     "search": {
       "divisors": 1024,
