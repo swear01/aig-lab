@@ -34,3 +34,28 @@ class Audit(unittest.TestCase):
             self.assertEqual(row["timeouts"][0]["http"], {"200": 1})
             self.assertEqual(row["events"]["flags"], {"suspect": 1})
             self.assertNotIn("private", json.dumps(data))
+
+    def test_missing_and_partial(self):
+        from unittest.mock import patch
+        from harness.v4.timeouts import watch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "log"
+            log.write_text("other timed out\ninvalid ERROR line\n2026-01-01 11:12:13,000 WARNING x: BackendError('POST /exec/fff/start: timed out')\n2026-01-01 11:12:")
+            (root / "pool-hosts.json").write_text("[]")
+            with sqlite3.connect(root / "state.db") as db:
+                db.execute("CREATE TABLE tasks(id,state,cpu,oom)")
+                db.execute("CREATE TABLE jobs(task,key,state,exit)")
+            row = annotate(root, snapshot(root, log))["tasks"]["x"]
+            self.assertIsNone(row["state"])
+            self.assertFalse(row["events"]["complete"])
+
+            def finish(*args):
+                with log.open("a") as out:
+                    out.write("14,000 ERROR failure\n")
+
+            with patch("harness.v4.timeouts.time.time", return_value=0), patch(
+                "harness.v4.timeouts.select.select", side_effect=finish):
+                with patch("builtins.print") as output:
+                    watch(log, dict(per_minute=5, consecutive_minutes=2))
+                    output.assert_called_once_with("broker error")
