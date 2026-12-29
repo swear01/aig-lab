@@ -17,7 +17,7 @@
 | `agentq/freehand/` | Freehand pilot of [issue #88](protocol.md#寫程式與直接解題) on that service: batch runner, budgets, verified submissions, the packed search program, isolation check and image script. |
 | `configs/agentq/` | Its host configurations, synthetic load, small-model stress test and the Freehand batch (`freehand*.json`). |
 | `scripts/` | Generators, e.g. `generate_cases.py`. |
-| `data/` | Public, checked-in data (IWLS widths, family audit). |
+| `data/` | Public, checked-in data (IWLS widths, family audit). `data/unseen/` holds the 16 cases of issue #145, public since 2026-12-29. |
 | `tests/` | `python3 -m unittest discover -s tests`. Docker tests skip without a local Docker and `python:3.12-slim`. |
 
 Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
