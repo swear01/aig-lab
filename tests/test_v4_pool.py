@@ -1,0 +1,88 @@
+"""Only local fake responses and dummy parent/child processes."""
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from harness.v4 import pool
+from tests import fake_provider as fake, test_agentq_codex
+
+
+class Handoff(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("codex") and shutil.which("openssl") and hasattr(os, "pidfd_open"),
+                         "requires Linux and the local fake provider client")
+    def test_pause_only_launcher_during_fake_request(self):
+        case = test_agentq_codex.ClientTests()
+        self.addCleanup(case.doCleanups)
+        command = [sys.executable, "-c", "import subprocess; subprocess.run(['cat'])"]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as leader:
+            def echo():
+                leader.stdin.write(b"tunnel\n")
+                leader.stdin.flush()
+                self.assertTrue(select.select([leader.stdout], [], [], 5)[0])
+                self.assertEqual(leader.stdout.readline(), b"tunnel\n")
+
+            def respond(body, number):
+                if number == 1:
+                    pool.freeze(leader.pid, pool.proc(leader.pid)[2], command)
+                    echo()
+                    return test_agentq_codex.CALL
+                return fake.say()
+
+            try:
+                echo()
+                outcome, _, provider = case.solve(respond)
+                self.assertEqual((outcome, len(provider.requests)), ("complete", 2))
+                self.assertEqual(pool.proc(leader.pid)[0], "T")
+                echo()
+            finally:
+                leader.stdin.close()
+                leader.kill()
+
+    def test_live_first_seed_and_quota_retry(self):
+        # A second client can start before the original returns. Its quota
+        # interruption must not cause the completed client to be repeated.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, out = root / "old", root / "new"
+            old.mkdir()
+            out.mkdir()
+            keys = [("a", 1), ("a", 2), ("a", 3)]
+            opened = []
+            lane = Mock(host=dict(prefix="old", pool="new"), old=old, out=out,
+                        active={}, bad=False, old_reviewed=0)
+            lane.old_active.side_effect = lambda: int(not (old / "runs.jsonl").exists())
+            lane.sample.side_effect = lambda now: len(lane.active) + lane.old_active() < 2
+
+            def complete(parent, seed):
+                path = parent / "a" / f"freehand-{seed}"
+                path.mkdir(parents=True)
+                (path / "run.json").write_text("{}")
+                pool.append(parent / "runs.jsonl", outcome="complete")
+
+            def work(key):
+                opened.append(key)
+                if len(opened) == 1:
+                    self.assertEqual(lane.old_active(), 1)
+                    complete(old, 1)
+                    (root / "quota.stop").touch()
+                    pool.append(out / "runs.jsonl", outcome="infrastructure")
+                else:
+                    complete(out, key[1])
+
+            def start(key, executor):
+                lane.active[executor.submit(work, key)] = key
+            lane.start.side_effect = start
+            with patch.object(pool, "check_account", return_value=True):
+                pool.schedule(root, [lane], keys, dict(seeds=[1,2,3], quota_retry_seconds=.01),
+                              dict(ceilings=[2], admission_seconds=.01))
+            self.assertEqual(opened, [keys[1], keys[1], keys[2]])
+            self.assertTrue(all((root / f"complete-{s}").exists() for s in [1,2,3]))
+            complete(out, 1)
+            with self.assertRaises(RuntimeError):
+                pool.route(root, [lane.host], keys)

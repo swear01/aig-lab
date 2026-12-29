@@ -10,7 +10,11 @@ import time
 
 
 def counts(root, hosts, seeds):
-    return {s: [sum((root / h["prefix"] / c / f"freehand-{s}/run.json").is_file() for c in h["cases"])
+    if (root / "pool-hosts.json").exists():
+        hosts = json.loads((root / "pool-hosts.json").read_text())
+    cases = [c for h in hosts for c in h["cases"]]
+    return {s: [sum((root / prefix / c / f"freehand-{s}/run.json").is_file() for c in cases
+                    for prefix in (h["prefix"], h.get("pool")) if prefix)
                 for h in hosts] for s in seeds}
 
 
@@ -29,7 +33,9 @@ def watch(root, hosts, seeds, event, deadline):
                         raise OSError(ctypes.get_errno(), str(path))
                     watched.add(path)
             now = time.time()
-            if event == "first":
+            if event == "pool":
+                ready = (root / "pool.error").exists() or (root / f"complete-{seeds[-1]}").exists()
+            elif event == "first":
                 ready = all((root / h["prefix"] / "runs.jsonl").exists() for h in hosts)
             elif event == "failure":
                 ready = (root / "quota.stop").exists() or (root / f"complete-{seeds[-1]}").exists()
@@ -64,6 +70,6 @@ if __name__ == "__main__":
         parser.error("include UTC offset")
     hosts = json.loads((args.root / "hosts.json").read_text())
     plan = json.loads(Path("configs/agentq/v4.json").read_text())
-    if args.event not in {"first", "failure", "time", *map(str, plan["seeds"])}:
+    if args.event not in {"pool", "first", "failure", "time", *map(str, plan["seeds"])}:
         parser.error("unexpected milestone")
     watch(args.root, hosts, plan["seeds"], args.event, args.at and args.at.timestamp())

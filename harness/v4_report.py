@@ -132,15 +132,24 @@ def report(root, plan, seeds):
     same, traces = {}, {}
     if seeds:
         methods["V4"] = {}
-        for h in read(root / "hosts.json"):
-            for name in h["cases"]:
-                if any((name, s) not in old for s in seeds):
+        pooled = root / "pool-hosts.json"
+        hosts = read(pooled if pooled.exists() else root / "hosts.json")
+        for name in refs["best"]:
+            same[name] = []
+            group = methods["V4"][name] = {}
+            for seed in seeds:
+                if (name, seed) not in old:
                     raise ValueError("missing historical host for a selected pair")
-                same[name] = [s for s in seeds if old[name, s] in h["same_type"]]
-                group = methods["V4"][name] = {}
-                for seed in seeds:
-                    folder = root / h["prefix"] / name / f"freehand-{seed}"
-                    group[str(seed)], traces[f"{name}-{seed}"] = audit(folder, seed)
+                candidates = [(h, root / prefix / name / f"freehand-{seed}") for h in hosts
+                              for prefix in (h["prefix"], h.get("pool")) if prefix]
+                matches = [(h, folder) for h, folder in candidates if (folder / "run.json").exists()]
+                if len(matches) != 1:
+                    raise ValueError("missing or duplicate completion")
+                h, folder = matches[0]
+                if old[name, seed] in h["same_type"]:
+                    same[name].append(seed)
+                group[str(seed)], traces[f"{name}-{seed}"] = audit(folder, seed)
+                traces[f"{name}-{seed}"]["host"] = h["host"]
     if any(set(data) != set(refs["best"]) for data in methods.values()):
         raise ValueError("case sets differ from reference")
     used = seeds or plan["seeds"]
