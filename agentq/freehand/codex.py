@@ -158,7 +158,7 @@ def blank(command, own, env):
             proc.kill()
 
 
-def main():
+def main(conversation=Conversation):
     s, prompt, out = json.loads(sys.argv[1]), sys.stdin.read(), Path(sys.argv[2])
     (out / "circuits").mkdir(exist_ok=True)
     tools = Tools(Client(s["socket"], patience=60), s["task"], s["tools"], s["hold_seconds"], out, s["case"], s["chunk"],
@@ -177,7 +177,7 @@ def main():
     for attempt in range(s["max_retries"] + 1):
         ready, error = False, None
         with subprocess.Popen(command, cwd=own, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-            run = Conversation(s, tools, proc)
+            run = conversation(s, tools, proc)
             try:
                 run.start()
                 ready = True
