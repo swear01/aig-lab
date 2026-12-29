@@ -15,7 +15,7 @@ The comparison is in development: its cases were seen while A was built, so resu
 ## Earlier Studies
 Both are closed to dispatch and keep their own rules.
 - **E series**: researcher-assisted versions of the tool environment (E0 to E3), compared on the same cases. See the [closeout](./e3-results.md).
-- **Astra study**: an outer loop in which the model changes its own environment between frozen snapshots. See the [runbook](./astra-run.md).
+- **Astra study**: an outer loop in which the model changes its own environment between frozen snapshots. Stopped by the user before its final evaluation was complete, so it has no result. See the [runbook](./astra-run.md).
 
 ## External Resources
 - IWLS 2026 contest benchmarks: https://github.com/alanminko/iwls2026-ls-contest
