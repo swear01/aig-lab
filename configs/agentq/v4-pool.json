@@ -1,0 +1,8 @@
+{
+  "decision": "2026-12-29 23:37 +08:00. Deadline change, before looking at any scores. Keep the first seed in place. Dispatch remaining pairs once, in seed then configuration order, to the next host with capacity.",
+  "ceilings": [28, 16, 13, 45],
+  "psi_some_avg10": 1,
+  "ramp_fraction": 0.25,
+  "admission_seconds": 2,
+  "controller_min_available_mib": 12288
+}
