@@ -41,6 +41,12 @@ class EngineTest(unittest.TestCase):
             with self.assertRaises((KeyError, ValueError)):
                 check(cfg)
 
+    def test_the_recommended_settings_never_run_abc(self):
+        cfg = read(ROOT / "configs/baseline/relay/screen-engine.json")
+        check(cfg)
+        self.assertEqual(cfg["abc_workers"], 0)
+        self.assertEqual({stage for stage, _ in cfg["shallow"]["schedule"]}, {"cpu"})
+
     def test_only_the_pinned_sources_are_fetched(self):
         origin = self.root / "origin"
         for name in ("src/aig/aig.cpp", "src/aig/include/aig.hpp", "src/refactor/include/factor.hpp",
