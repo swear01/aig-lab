@@ -9,6 +9,17 @@
   "multiples": ["shared", "direct"],
   "divisor": ["digits", "reciprocal"],
   "residue": ["product", "folded"],
+  "modular": ["product", "logarithm"],
+  "exponent": ["onehot", "binary", "odd", "even"],
+  "inverse": ["table", "negated"],
+  "operand": ["table", "halved"],
+  "plane": ["trees", "shared"],
+  "outer": ["late", "early"],
+  "carry_save": ["none", "1-1", "2-1", "2-2"],
+  "partition": {"tries": 600, "splits": 0, "cells": 17000, "share": 0.75, "powers": [0.6], "size": 14},
+  "affine": {"rank": 10, "tries": 24},
+  "symmetry": {"cells": 12500, "shared_cells": 512},
+  "exchange": ["select", "together"],
   "chain": ["written", "blocks2", "blocks4", "timed"],
   "select": ["low", "high"]
 }

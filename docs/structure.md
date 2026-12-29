@@ -35,7 +35,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
 - 流程、預算與單次上限都在 `configs/baseline/cpu.json`。目前是草稿，還沒用公開的 IWLS 最佳值校準，結果不能稱為最強的非 LLM 方法。
 - 短預算可另選 `configs/baseline/fast.json`（開發批次 `fast-dev.json`）。改用短流程、提高從前緣重啟的機率，讓搜尋多走幾步；偏重淺層，不取代原設定，深度寬鬆時可能反而較差。
 - 選用的 CPU 精修：`python3 -m harness.baseline_polish --case CASE_JSON --truth TRUTH --graph GRAPH --max-ands LIMIT --out NEW_DIR`。只給已通過深度限制的單張圖。逐一翻轉 AND，用所有輸入找出會影響任一輸出的樣式；只在這些樣式上比對相同或反相的訊號。替代訊號不能更深。每次成功後用主機驗收器重驗，從頭搜尋直到沒有可替換的節點。這只能刪節點，不能合成新邏輯。每輪時間最壞與節點數平方及輸入樣式數成正比，請先依容量限制 AND 數。輸出 `result.aiger` 和 `run.json`（每步結果、耗時）；時間另計，不能回填原 CPU 檢查點。
-- `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM、亂數或搜尋。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。建圖時每個節點都帶著完整真值表，等於常數或既有節點的 gate 不會重建，因此多餘位寬與恆成立的條件會自動消失。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
+- `python3 -m harness.function_aig` 直接把題目的 `function.py` 轉成起始 AIG，不需要 RTL，也沒有 LLM 或電路搜尋；用到的亂數種子固定，同樣的輸入會得到同樣的起點。做法是用符號整數執行函數，每種運算套固定電路樣板，`configs/baseline/function.json` 列出的樣板組合各產生一張。建圖時每個節點都帶著完整真值表，等於常數或既有節點的 gate 不會重建，因此多餘位寬與恆成立的條件會自動消失。每張都用完整真值表核對，`starts.json` 標出其中的 Pareto front。支援的語法見檔頭，不支援的會直接報錯。
   除了照函數翻譯，每題另外從完整真值表合成幾張起點：依低位輸入分組，相同的子函數只建一次，再遞迴合成各組的選擇條件。除法與開根號一次決定三位以上時，商的各位元並行選出。兩者合起來在 24 題沒看過的新題上確認，每題 600 CPU 秒（含翻譯）、五個種子：`front_score` 0.291 → 0.127，差 −0.164 [−0.279, −0.068]，17 題變好、7 題變差。改善集中在部分題目，約半數幾乎沒變。
   - 所有樣板都超過題目深度上限時，若輸入、輸出等寬，另從完整真值表檢查循環移位對稱性。若存在非平凡的同步旋轉，電路先選最小旋轉代表，再以每次至多兩位的 Shannon 分解合成代表上的多輸出函數，最後把輸出轉回原方向。只有達到深度限制且在驗收器面積範圍內的圖才加入起點（`truth: orbit`）。面積可能大幅增加，原有樣板仍保留。
 - 樣板都不看題目名稱，也不限位寬。`function.json` 的每個鍵是一種結構選擇，沒用到的選擇不會重複建圖：
@@ -46,12 +46,22 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
   - `multiples`：一次決定多位時怎麼減倍數。`shared` 先算好各倍數；`direct` 把倍數拆成帶正負號的 2 的次方，用進位保留加法直接併入餘數，較淺但較大。
   - `divisor`：除以常數時逐位做，或乘上捨入的倒數（位數取到對所有可能的被除數都精確）。商最多是 1 的除法只跟隨別處的選擇；倒數法的圖若都比同深度或更淺的最小圖大兩倍以上，就不再試較慢的 `timed` 乘法。`residue` 是倒數做法的餘數：`product` 用 x 減商乘除數；`folded` 把高位查表換成它的餘數再加回低位，重複到一張表可以收尾。
   - `chain`：連續 XOR 照原順序，或切成 2、4 個一塊讓各前綴共用；`timed` 依各項到達時間排出最早完成的樹，同樣早時保留最長的共用前綴。`select`：查表與移位先看最低或最高位元。
+  - `modular`：乘積對質數取餘數。`logarithm` 先查各因數的離散對數，把指數相加再查回結果，0 另外處理；底數與指數的互質分解都由程式算出。`exponent` 決定指數的各部分用 one-hot 或二進位；`inverse` 是否把正負號分開，表格減半；`operand` 是否把一個運算元拆成高低兩半分別查表。
+  - `carry_save`：除以常數取餘數時，高位先換成餘數，用進位保留加法併回低位，數字表示給出每欄剩幾位才停，最後才真的相加。只和倒數法一起用。
+  - `plane`、`outer`：兩組 one-hot 訊號合成輸出的方式。`trees` 各自建 OR 樹，`shared` 先建最多輸出共用的配對；`outer` 決定哪一組先合併。
+  - `exchange`：同一對數取較小和較大者時，`together` 從最高位同時比較和交換，高位不必等低位。
+- 另有三種只看真值表的起點，不必列在樣板裡，設定值都在 `function.json`：
+  - `partition`（`harness/partition.py`）：找出把輸入分成兩組、使「效果相同的設定」最少的分法，各組先算出屬於哪一類，再由兩邊的類別合成輸出。類別有順序時也試「大於等於第 k 類」的門檻訊號。類別對數超過 `cells` 或超過全部輸入組合的 `share` 倍就不建；圖比最小起點大 `size` 倍以上也放棄。
+    它的圖很淺但很大，會佔掉短搜尋的時間，所以 `function.json` 預設關閉（`splits` 為 0）。長預算請在 relay 設定加 `"templates": "configs/baseline/function-long.json"`，兩份設定只差這一項。在 18 題開發題上，600 CPU 秒開啟多半變差，7,200 CPU 秒平均持平，但有 4 題能到更淺的深度；中間的預算沒有量過。
+  - `affine`（`harness/affine.py`）：輸出沿某些輸入方向只會固定翻轉時，先用 XOR 換座標，再對剩下的非線性部分找仿射子空間的覆蓋。
+  - `symmetry`（`harness/symmetry.py`）：輸入旋轉時輸出跟著旋轉的函數，只用一部分輸入選代表、轉過去查較小的表，再轉回來。
+- `triggers.json` 記錄每題有哪些選擇建出過圖，包括後來被 `margin` 去掉的。
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
 - `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。
 - `starts.json` 先列 Pareto front，再列其他圖。front 的順序是最小、最淺、中間，依此類推，讓前幾個搜尋工作從差異大的圖開始。
 - 只比起點、不跑搜尋：`python3 -m harness.start_batch --config configs/baseline/starts.json --jobs N --out NEW_DIR`，輸出可直接交給 `front_score`，並記錄每題翻譯的 CPU 秒。repo 外的題目用 `--data DIR` 加入，`relay_batch` 也支援。
 - 比較不同版本的翻譯程式接上搜尋後的成績時，在 relay 設定加 `"charge_compile": true`：翻譯用掉的 CPU 秒會從該題的 `cpu_seconds` 扣掉。`--versions` 的各版本共用同一批起點，不能用來比較翻譯程式；請從各自的 checkout 分別送批次。
-- 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推、平方的兩位元摺疊、乘法低位欄先收成一列。
+- 量測後不採用的結構：Booth 與進位重編碼、逐列 array、wallace、nonrestoring 除法、restoring 逐位開根號、先用常數比較前幾位再逐位開根號、把多工器往輸入端推、選擇訊號晚到時先算好兩種結果再選、輸入重新排序後再依低位分組、平方的兩位元摺疊、乘法低位欄先收成一列。
 - `configs/baseline/templates-calibration.json` 與 `templates-general.json` 用同一搜尋設定和三個種子比較樣板。後者的函數在 `data/templates`，不屬於校準題，用來檢查樣板是否通用。
 - `python3 -m harness.baseline_batch` 依 `configs/baseline/calibration.json` 跑公開的 IWLS 2026 校準題。函數取自 [swear01/iwls-contest](https://github.com/swear01/iwls-contest/tree/1ebfa5f35acf33dbe0e786a65c9227e387a572d1/ref)，RTL 為本專案撰寫。參考面積依規則留在私有目錄，不寫進紀錄。這些題公開過，不能當評測題。
 

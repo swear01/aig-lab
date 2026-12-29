@@ -49,6 +49,20 @@ class PilotTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "whole budget"):
             list(prepare(cfg | dict(cpu_seconds=1), Path(tmp), None))
 
+    def test_long_budgets_add_only_partition_starts(self):
+        short, long = (read(ROOT / f"configs/baseline/{name}.json") for name in ("function", "function-long"))
+        self.assertEqual(short["partition"]["splits"], 0)
+        self.assertGreater(long["partition"]["splits"], 0)
+        self.assertEqual(short, long | dict(partition=long["partition"] | dict(splits=0)))
+        cfg = read(RELAY / "pilot-1800.json") | dict(cases=["ex267"])
+        truths = []
+        for extra in ({}, {"templates": "configs/baseline/function-long.json"}):
+            with tempfile.TemporaryDirectory() as tmp:
+                list(prepare(cfg | extra, Path(tmp), None))
+                truths.append(read(Path(tmp) / "ex267/starts/triggers.json").get("truth", []))
+        self.assertNotIn("classes", truths[0])
+        self.assertIn("classes", truths[1])
+
     def test_start_batch_reads_outside_cases_and_can_be_scored(self):
         with tempfile.TemporaryDirectory() as tmp:
             data, out = Path(tmp) / "data", Path(tmp) / "out"

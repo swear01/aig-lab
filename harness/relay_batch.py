@@ -20,7 +20,7 @@ from harness.baseline import git, settings
 from harness.baseline_batch import table
 from harness.common import ROOT, dump, read
 from harness.function_aig import compile_case
-from harness import containers, pool as pools, relay_engine, relay_native, relay_shallow, slots
+from harness import containers, function_aig, pool as pools, relay_engine, relay_native, relay_shallow, slots
 
 
 def import_front(source, starts, truth, case):
@@ -66,8 +66,9 @@ def compiled(name, folder, templates, data=None):
 
 def prepare(cfg, out, source, data=None):
     """Yield every case with its record. With charge_compile the translation counts towards cpu_seconds:
-    the case gets its own config.json, whose budget is smaller by the CPU seconds that it took."""
-    templates = read(ROOT / settings(ROOT / cfg["short"])["templates"])
+    the case gets its own config.json, whose budget is smaller by the CPU seconds that it took.
+    templates in the config replaces the start settings that the short profile names."""
+    templates = read(ROOT / (cfg.get("templates") or settings(ROOT / cfg["short"])["templates"]))
     for name in cfg["cases"]:
         folder = out / name
         case, seconds = compiled(name, folder, templates if source is None else None, data)
@@ -201,6 +202,13 @@ def main():
     if type(cfg.get("charge_compile", False)) is not bool or cfg.get("charge_compile") and (
             args.source or "cpu_seconds" not in cfg):
         parser.error("charge_compile is true or false and needs cpu_seconds and no --source")
+    if "templates" in cfg:
+        if args.source:
+            parser.error("templates has no effect with --source")
+        try:
+            function_aig.styles(read(ROOT / cfg["templates"]))
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            parser.error(f"invalid templates: {error}")
     if args.data and not args.data.is_dir():
         parser.error("--data must be a folder")
     required = {"cpu", "short", "long", "cases", "seeds", "profiles", "restart", "headline_probability",

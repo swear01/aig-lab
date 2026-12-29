@@ -6,13 +6,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness import function_aig as fa
+from harness import function_aig as fa, partition
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
-KEEP_ALL = {"margin": 1000}
+KEEP_ALL = {"margin": 1000, "affine": {"rank": 0, "tries": 0}, "symmetry": {"cells": 0, "shared_cells": 0},
+            "partition": {"tries": 0, "splits": 0, "cells": 0, "share": 1, "powers": [], "size": 0}}
 
 # name: (fields, outputs, source)
 FUNCTIONS = {
@@ -61,7 +62,7 @@ FUNCTIONS = {
 CASES = ("ex259", "ex264", "ex269", "ex274", "ex279", "ex284", "ex289", "ex294", "ex299")
 
 
-def rows(fields, outputs, source):
+def python_values(fields, source):
     env = {}
     exec(source, env)
     values = []
@@ -71,6 +72,11 @@ def rows(fields, outputs, source):
             args.append(x & (1 << width) - 1)
             x >>= width
         values.append(env["f"](*args))
+    return values
+
+
+def rows(fields, outputs, source):
+    values = python_values(fields, source)
     return "".join("".join(str(v >> bit & 1) for v in reversed(values)) + "\n" for bit in range(outputs)).encode()
 
 
@@ -82,6 +88,31 @@ class FunctionAigTest(unittest.TestCase):
         (case / "case.json").write_text(json.dumps(
             dict(inputs=sum(fields), outputs=outputs, depth=64, fields=fields)))
         return case
+
+    def test_structural_starts(self):
+        # Rotating the first lane may have ties even when the second lane has none.
+        examples = [
+            ("symmetry", "def f(x): return (x ^ ((x >> 2) | (x << 4))) & 21"),
+            ("affine", "def f(x): return x ^ (((x ^ (x >> 3)) & 7) == 3)"),
+        ]
+        for option, source in examples:
+            with self.subTest(option), tempfile.TemporaryDirectory() as directory:
+                case = self.write(directory, [6], 6, source)
+                cfg = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {option: CONFIG[option]}
+                cfg.update(plane=["trees", "shared"], outer=["late", "early"])
+                result = fa.compile_case(case, rows([6], 6, source), cfg, Path(directory) / "out")
+                styles = [s for r in result for s in r["styles"] if s.get("truth") == option]
+                if option == "symmetry":
+                    self.assertEqual({s["plane"] for s in styles}, {"trees", "shared", "blocks"})
+                else:
+                    self.assertTrue(any(s.get("select") == "prediction" for s in styles))
+                self.assertIn(option, {s.get("truth") for r in result for s in r["styles"]})
+
+    def test_structure_settings(self):
+        for key in ("affine", "symmetry"):
+            for value in ({}, {**CONFIG[key], "unknown": 1}, {k: -1 for k in CONFIG[key]}):
+                with self.subTest(key), self.assertRaisesRegex(ValueError, key):
+                    fa.styles(CONFIG | {key: value})
 
     def test_shared_cofactors(self):
         source = "def f(x, y): return x // y if y else 31"
@@ -162,6 +193,99 @@ class FunctionAigTest(unittest.TestCase):
 
     def ands(self, source, fields, outputs, **style):
         return fa.build(source, dict(inputs=sum(fields), outputs=outputs, fields=fields), BASE | style).ands
+
+    def test_inputs_that_belong_together_are_found(self):
+        # a c and b d take few values, so each pair is one group although its bits are apart.
+        source = "def f(a, b, c, d): return (a * c + 5) // (b * d + 1)"
+        fields, outputs = [2, 2, 2, 2], 4
+        values = python_values(fields, source)
+        cells, left, right = partition.splits(values, 8, 200, 0)[0]
+        self.assertEqual({tuple(left), tuple(right)}, {(0, 1, 4, 5), (2, 3, 6, 7)})
+        self.assertEqual(cells, 49)
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {
+            "plane": ["trees", "shared"], "outer": ["late", "early"],
+            "partition": {"tries": 50, "splits": 2, "cells": 65536, "share": 1, "powers": [1, 0.3], "size": 1000}}
+        with tempfile.TemporaryDirectory() as directory:
+            case = self.write(directory, fields, outputs, source)
+            records = fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out")
+            used = {style.get("truth") for record in records for style in record["styles"]}
+            self.assertLessEqual({"classes", "products"}, used)
+
+    def test_exchange_matches_python_and_is_small(self):
+        sort = "def f(a, b, c):\n if a > b:\n  a, b = b, a\n if not b <= c:\n  b, c = c, b\n return a | b << 3 | c << 6"
+        functions = {
+            "swaps": ([3, 3, 3], 9, sort),
+            "signed": ([4, 4], 8, "def f(a, b):\n a -= 8\n b -= 5\n return ((a if a <= b else b) & 15) | ((b if b > a else a) & 15) << 4"),
+            "other branch": ([4, 4], 8, "def f(a, b): return (a if a >= b else b) | (b if a >= b else a ^ 1) << 4"),
+            "comparison as a number": ([4, 4], 5, "def f(a, b): return (a if a < b else b) + (a < b) + (a >= b)"),
+        }
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {"exchange": ["select", "together"]}
+        for name, (fields, outputs, source) in functions.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                case = self.write(directory, fields, outputs, source)
+                records = fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out")
+                self.assertIn("together", {style.get("exchange") for r in records for style in r["styles"]})
+        source = "def f(a, b): return (a if a < b else b) | (b if a < b else a) << 4"
+        self.assertEqual(self.ands(source, [4, 4], 8, exchange="together"), 28)
+
+    def test_config_must_be_an_object(self):
+        for wrong in (None, [], "function"):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "object"):
+                fa.styles(wrong)
+
+    def test_partition_settings_are_complete(self):
+        for wrong in ({}, CONFIG["partition"] | {"tries": -1}, CONFIG["partition"] | {"powers": 1},
+                      CONFIG["partition"] | {"powers": ["1"]}, CONFIG["partition"] | {"more": 1}):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, "partition"):
+                fa.styles(CONFIG | {"partition": wrong})
+
+    def test_products_modulo_a_prime_match_python(self):
+        # Primes with one, two and three coprime parts below them, operands that reach the prime and wider
+        # ones, zeros, squares, constant factors and a chain of products.
+        functions = {
+            "above the prime": ([4, 4], 4, "def f(a, b): return a * b % 13"),
+            "below the prime": ([4, 4], 5, "def f(a, b): return a * b % 17"),
+            "wide operands": ([5, 5], 3, "def f(a, b): return a * b % 7"),
+            "no power of four": ([4, 4], 5, "def f(a, b): return a * b % 23"),
+            "three parts": ([5, 5], 5, "def f(a, b): return a * b % 31"),
+            "cube with a constant": ([5], 5, "def f(a): return 3 * a * a * a % 29"),
+            "square and another": ([4, 4], 4, "def f(a, b): return a * a * b % 11"),
+            "never zero": ([3, 3], 5, "def f(a, b): return (a + 1) * (b + 2) % 19"),
+            "two steps": ([3, 3, 3], 4, "def f(a, b, c): return a * b % 11 * c % 11"),
+            "constant that vanishes": ([3, 3], 4, "def f(a, b): return 11 * a * b % 11"),
+        }
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {"modular": ["logarithm"]} | {
+            key: list(CHOICES[key]) for key in ("exponent", "inverse", "operand", "plane", "outer")} | {
+            "adder": ["ripple", "timed0"]}
+        for name, (fields, outputs, source) in functions.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                case = self.write(directory, fields, outputs, source)
+                self.assertTrue(fa.compile_case(case, rows(fields, outputs, source), some, Path(directory) / "out"))
+
+    def test_logarithms_need_a_product_and_a_prime(self):
+        shapes = {}
+        for modulus in (13, 15):
+            for source in (f"def f(a, b): return a * b % {modulus}", f"def f(a, b): return (a * b + 1) % {modulus}"):
+                style = fa.Style(BASE | {"modular": "logarithm"})
+                fa.build(source, dict(inputs=8, outputs=4, fields=[4, 4]), style)
+                shapes[source] = "modular" in style.used
+        self.assertEqual(list(shapes.values()), [True, False, False, False])
+
+    def test_logarithms_are_shallow(self):
+        source = "def f(a, b): return a * b % 61"
+        product = min(self.graph(source, [6, 6], 6, adder="timed0", multiplier="timed", divisor=d).depth
+                      for d in fa.STYLES["divisor"])
+        self.assertLess(self.graph(source, [6, 6], 6, modular="logarithm").depth * 3, product * 2)
+
+    def test_remainder_in_carry_save_form_matches_python(self):
+        some = KEEP_ALL | {key: [value] for key, value in BASE.items()} | {
+            key: list(CHOICES[key]) for key in ("carry_save", "comparator")} | {"adder": ["ripple", "timed0"]}
+        for divisor in (3, 5, 7, 12, 37, 100, 113):
+            for source in (f"def f(a, b): return a * b % {divisor}", f"def f(a, b): return (a << 5 | b) % {divisor}",
+                           f"def f(a, b):\n p = a * b\n return p % {divisor} ^ p >> 8"):
+                with self.subTest(source), tempfile.TemporaryDirectory() as directory:
+                    case = self.write(directory, [5, 5], 7, source)
+                    self.assertTrue(fa.compile_case(case, rows([5, 5], 7, source), some, Path(directory) / "out"))
 
     def test_square_is_folded(self):
         square = self.ands("def f(a): return a * a", [8], 16)

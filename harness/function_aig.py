@@ -6,9 +6,11 @@
 The Python function is executed once per style. Its integers become words of AIG
 literals with a known value range, and every operator is replaced by a fixed circuit
 template. Nodes that compute the same function of the inputs are merged while building.
-No LLM, random choice or search is involved, so the same function, style and
-code always give the same file. Every graph is checked against the full truth table and
-the run fails if one differs. starts.json lists the graphs and marks the Pareto front.
+Further graphs come from the truth table: shared cofactors, groups of inputs with few
+classes (partition.py), linear sums (affine.py) and rotations (symmetry.py). No LLM runs and random
+choices have fixed seeds, so the same function, style and code always give the same file. Every graph is checked against the full truth table and
+the run fails if one differs. starts.json lists the graphs and marks the Pareto front, triggers.json the
+choices that built any graph.
 
 Supported: + - * // % << >> & | ^ ~, comparisons, and/or/not, abs, isqrt, constant table
 lookup, conditional expressions, and if statements that only assign local variables or
@@ -31,6 +33,7 @@ import re
 import sys
 
 from bench.verify import MAX_INPUTS, truth_rows, verify
+from harness import affine, partition, symmetry
 
 
 def _load():
@@ -65,6 +68,8 @@ FAR = 2  # a reciprocal with this many times the ANDs worth having is not refine
 FOLD = 10  # most bits that a table of remainders reads
 # Column heights that end the stages of a timed sum, by the name of the multiplier.
 HEIGHTS = {"timed": (2, 3, 4, 6, 9, 13, 19), "timed5": (2, 3, 4, 5, 7, 10, 15)}
+# Most bits in a low and in a high column when the high ones are folded back
+CARRY_SAVE = {"1-1": (1, 1), "2-1": (2, 1), "2-2": (2, 2)}
 STYLES = {
     "adder": (*aigwords.ADDERS, *TIMED),
     "multiplier": ("radix4", "greedy", "dadda", *HEIGHTS),
@@ -75,6 +80,14 @@ STYLES = {
     "multiples": ("shared", "direct"),
     "divisor": ("digits", "reciprocal"),  # for a constant one
     "residue": ("product", "folded"),  # with a reciprocal
+    "modular": ("product", "logarithm"),  # a product modulo a prime, see Circuit._logarithm
+    "exponent": ("onehot", "binary", "odd", "even"),  # the parts of a logarithm that are one-hot
+    "inverse": ("table", "negated"),
+    "operand": ("table", "halved"),
+    "plane": ("trees", "shared"),
+    "outer": ("late", "early"),
+    "carry_save": ("none", *CARRY_SAVE),  # a remainder that is folded before it is added up, see Circuit._fold
+    "exchange": ("select", "together"),  # the smaller and the larger of two words, see Circuit._exchange
     "chain": ("written", "blocks2", "blocks4", "timed"),
     "select": ("low", "high"),
 }
@@ -362,6 +375,7 @@ class Int:
         self.c, self.low, self.high = circuit, low, high
         self.bits = circuit.b.extend(bits or [0], width, low < 0)
         self.origin = None  # (base, function) when self = function(base), see _derive
+        self.compared = None  # (x, y) when self is 1 for x < y and 0 for x > y
 
     def __bool__(self):
         raise Unsupported("the input decides a loop, a slice or another native Python branch")
@@ -371,6 +385,72 @@ class Int:
 
     def word(self, width):
         return self.c.b.extend(self.bits, width, self.low < 0)
+
+
+class Product(Int):
+    """A product of factors that cannot be negative. It is only built when its bits are read."""
+
+    def __init__(self, circuit, x, y):
+        self.c, self.low, self.high = circuit, x.low * y.low, x.high * y.high
+        self.origin = self.compared = None
+        self.pair, self.built = (x, y), None
+
+    @property
+    def bits(self):
+        if self.built is None:
+            self.built = self.c.lift(self.c.multiply(*self.pair)).word(_width(self.low, self.high))
+        return self.built
+
+    def factors(self):
+        return [f for x in self.pair for f in (x.factors() if isinstance(x, Product) else [x])]
+
+
+class Comparison(Int):
+    """The bit x < y, or its inverse for which x and y are given in the other order. Ties do not matter to an
+    exchange of x and y."""
+
+    def __init__(self, circuit, x, y, build):
+        self.c, self.low, self.high, self.origin, self.compared, self.build, self.built = circuit, 0, 1, None, (x, y), build, None
+
+    @property
+    def bits(self):
+        if self.built is None:
+            self.built = [self.build()]
+        return self.built
+
+    def inverse(self):
+        x, y = self.compared
+        return Comparison(self.c, y, x, lambda: self.bits[0] ^ 1)
+
+
+def _not(value):
+    return value.inverse() if isinstance(value, Comparison) else 1 - value
+
+
+def _prime(p):
+    return p > 1 and all(p % d for d in range(2, math.isqrt(p) + 1))
+
+
+def _coprime(n):
+    """The prime powers whose product is n."""
+    parts, d = [], 2
+    while n > 1:
+        part = 1
+        while n % d == 0:
+            part, n = part * d, n // d
+        parts, d = parts + [part] * (part > 1), d + 1
+    return parts
+
+
+def _logs(p):
+    """The logarithms modulo the prime p to the least base that reaches every residue but 0."""
+    for g in range(1, p):
+        logs, value = {}, 1
+        while value not in logs:
+            logs[value] = len(logs)
+            value = value * g % p
+        if len(logs) == p - 1:
+            return logs
 
 
 def _plan(choice, count):
@@ -444,6 +524,11 @@ class Circuit:
     def __init__(self, inputs, style):
         self.b = Builder(inputs)
         self.style = style
+        self.exchanged = {}
+
+    def used(self, name):
+        """The choice that was looked up before, or None."""
+        return getattr(self.style, "used", {}).get(name)
 
     def lift(self, value):
         if isinstance(value, Int):
@@ -575,6 +660,10 @@ class Circuit:
         return total
 
     def mul(self, x, y):
+        return self.multiply(x, y) if x.low < 0 or y.low < 0 or 0 in (x.high, y.high) or (
+            x.low == x.high and y.low == y.high) else Product(self, x, y)
+
+    def multiply(self, x, y):
         b = self.b
         if x.bits == y.bits and (x.low < 0) == (y.low < 0):
             x = self.lift(self.abs(x))
@@ -716,7 +805,10 @@ class Circuit:
             raise Unsupported("// and % need operands that cannot be negative, unless the divisor is a power of two")
         if y.low == y.high and y.low > 0:
             # A quotient of 0 or 1 is no reason to try both ways, but it follows the choice made for others.
-            way = self.style["divisor"] if x.high >= 2 * y.low else self.style.get("divisor")
+            if self.used("carry_save") not in (None, "none"):
+                way = "reciprocal"  # folded remainders do not go with every kind of digits
+            else:
+                way = self.style["divisor"] if x.high >= 2 * y.low else self.style.get("divisor")
             if way != "digits":
                 return self._constant_divmod(x, y.low, remainder)
         bits, quotient, rest = x.bits, [], [0] * len(y.bits)
@@ -734,6 +826,288 @@ class Circuit:
         return (self.make(quotient, 0, x.high // max(1, y.low)),
                 self.make(rest, 0, min(x.high, max(0, y.high - 1))))
 
+    def mod(self, x, y):
+        if isinstance(x, Product) and y.low == y.high and 3 < y.low < 1 << FOLD and x.high >= y.low and _prime(y.low):
+            factors = [f for f in x.factors() if f.low < f.high]
+            if len(factors) > 1 and self.style["modular"] == "logarithm":
+                return self._logarithm(x.factors(), y.low)
+        if x.low >= 0 and y.low == y.high and y.low & y.low - 1 and x.high >= 4 * y.low and y.low > 0:
+            limits = "none" if self.used("divisor") == "digits" else self.style["carry_save"]
+            if limits != "none":
+                return self._fold(x, y.low, *CARRY_SAVE[limits])
+        return self.divmod(x, y)[1]
+
+    def _fold(self, x, d, low, high):
+        """x modulo d. The bits of x, or the partial products of a product, stay apart in columns. Those above
+        d go back to the lower columns as what they are worth modulo d. One adder takes the sum in the end."""
+        b, adder, n = self.b, self.style["adder"], d.bit_length()
+        if isinstance(x, Product) and x.built is None and x.pair[0].low < x.pair[0].high and x.pair[1].low < x.pair[1].high:
+            left, right = x.pair[0].bits, x.pair[1].bits
+            columns = [[] for _ in range(len(left) + len(right))]
+            for i, s in enumerate(left):
+                for j, t in enumerate(right):
+                    columns[i + j].append(b.and_(s, t))
+        else:
+            columns = [[t] for t in x.bits]
+
+        def compress(limits):
+            for k, limit in enumerate(limits):
+                column = columns[k]
+                while len(column) > limit:
+                    column.sort(key=b.level, reverse=True)
+                    z = column.pop(-3) if len(column) > max(2, limit + (limit > 1)) else None
+                    total, carry = self._cell(column.pop(), column.pop(), z, adder != "ripple")
+                    column.append(total)
+                    if carry:
+                        if k + 1 == len(columns):
+                            columns.append([])
+                        columns[k + 1].append(carry)
+
+        excess = 0  # the columns add up to this much more than x, modulo d
+        most = sum(len(column) << k for k, column in enumerate(columns))
+        while most >= 9 * d:
+            compress([low] * n + [high] * (len(columns) - n))
+            compress([low] * n + [high] * (len(columns) - n))  # the columns that the carries added
+            folded = columns[:n] + [[]]
+            for k in range(n, len(columns)):
+                worth = pow(2, k, d)
+                digits = min(((_signed_digits(abs(v)), v < 0) for v in (worth, worth - d)), key=lambda t: len(t[0]))
+                for t in columns[k]:
+                    for i, sign in digits[0]:
+                        negative = (sign < 0) != digits[1]
+                        folded[i].append(t ^ negative)
+                        excess += negative << i  # -t = (1 - t) - 1
+            columns = [[t for t in column if t] for column in folded]
+            now = sum(len(column) << k for k, column in enumerate(columns))
+            if now >= most:
+                low = high = 1  # fewer bits before the next round
+            most = now
+        columns.append([])
+        width = most.bit_length()
+        columns = (columns + [[]] * width)[:width]
+        total = self.exact(Int(self, self._columns(columns), 0, (1 << width) - 1))
+        excess %= d
+        first, last = (total.low - excess) // d, (total.high - excess) // d
+        size = len(total.bits) + 1
+        fits, left = [1], []
+        for q in range(first, last + 1):
+            start = b.constant((excess + q * d) % (1 << size), size)
+            word = b.extend(total.bits, size)
+            if q > first:
+                fits.append(b.less(word, start, arch=self.style["comparator"]) ^ 1)
+            left.append(b.sub(word, start, adder)[0][:n])
+
+        def pick(low, high):
+            middle = (low + high) // 2
+            return left[low] if high - low == 1 else b.mux_word(fits[middle], pick(middle, high), pick(low, middle))
+        return self.make(pick(0, len(fits)), 0, d - 1)
+
+    def _logarithm(self, factors, p):
+        """The product of the factors modulo the prime p. Every other residue than 0 is a power of one base,
+        so the exponents are looked up, added modulo p - 1 and turned back into a residue. Each coprime
+        part of p - 1 is added on its own: as one wire for each value, or as a binary number.
+        Half of p - 1 more in an exponent changes the sign. "negated" keeps the sign apart, which halves the table
+        back and the part that is a power of two. "halved" first makes every operand even."""
+        b, logs, constant, words = self.b, _logs(p), 1, {}
+        for x in factors:
+            if x.low == x.high:
+                constant = constant * x.low % p
+            else:
+                words.setdefault(tuple(x.bits), [x, 0])[1] += 1
+        if not constant:
+            return 0
+        form, signed = self.style["exponent"], self.style["inverse"] == "negated"
+        whole = _coprime(p - 1)  # the power of two comes first
+        parts = [m for m in (whole[0] // (1 + signed), *whole[1:]) if m > 1]
+        single = [form == "onehot" or form == ("odd" if m % 2 else "even") for m in parts]
+        halved = signed and self.style["operand"] == "halved"
+        sign, valid, terms = 0, [], [[] for _ in parts]
+        for i, (x, times) in enumerate(words.values()):
+            if len(x.bits) > FOLD:
+                x = self.lift(self.divmod(x, self.lift(p))[1])
+            offset = 0 if i else logs[constant]
+            values = {v: v % p for v in range(x.low, x.high + 1)}
+            zero = 0 in values.values()
+            if halved and len(x.bits) > 2 and x.high < 2 * p:
+                pairs, flip = self._halve(x, p)
+                sign = b.xor(sign, flip) if times % 2 else sign
+                step = len(pairs[0])
+                values = {v: 2 * v % p for v in range((max(x.high, p) >> 1) + 1)}
+            else:
+                pairs, step = [[t ^ 1, t] for t in x.bits], 2
+
+            def table(size, entry, free=False):
+                """The entry for the residue of each index. That of 0 is 0 or free."""
+                def value(index):
+                    r = values.get(sum(digit * step ** k for k, digit in enumerate(index)))
+                    return None if r is None or r == 0 and free else 0 if r == 0 else entry(logs[r] * times + offset)
+                return self._plane(pairs, value, size)
+
+            for column, m, alone in zip(terms, parts, single):
+                column.append(table(m, lambda log: 1 << log % m) if alone else
+                              table((m - 1).bit_length(), lambda log: log % m, True))
+            if signed:
+                sign = b.xor(sign, table(1, lambda log: log % whole[0] >= whole[0] // 2, True)[0])
+            for v, r in values.items():
+                if zero and not r:  # 0 has no logarithm
+                    valid.append(b.all_(wires[v // step ** k % step] for k, wires in enumerate(pairs)) ^ 1)
+        vectors, meaning = [], []
+        for k, (column, m, alone) in enumerate(zip(terms, parts, single)):
+            while len(column) > 1:
+                column.sort(key=lambda word: max(map(b.level, word)), reverse=True)
+                word, carry = self._add_modulo(column.pop(), column.pop(), m, alone)
+                column.append(word)
+                if signed and m % 2 == 0:
+                    sign = b.xor(sign, carry)
+            if alone:
+                vectors.append(column[0])
+                meaning.append((k, 1))
+            else:
+                for i, t in enumerate(column[0]):
+                    vectors.append([t ^ 1, t])
+                    meaning.append((k, 1 << i))
+        powers = {tuple(log % m for m in parts): r for r, log in logs.items()
+                  if not signed or log % whole[0] < whole[0] // 2}
+
+        def value(index):
+            sums = [0] * len(parts)
+            for i, (k, weight) in zip(index, meaning):
+                sums[k] += i * weight
+            if any(t >= m and m & m + 1 for t, m in zip(sums, parts)):
+                return None  # only a sum modulo 2^k - 1 can be written in two ways
+            return powers[tuple(t % m for t, m in zip(sums, parts))]
+        size = (p - 1).bit_length()
+        result = self._plane(vectors, value, size, () if signed else valid)
+        if signed:
+            negative = b.sub(b.constant(p, size), result, self.style["adder"])[0]
+            result = [b.all_([t, *valid]) for t in b.mux_word(sign, negative, result)]
+        return self.make(result, 0, p - 1)
+
+    def _halve(self, x, p):
+        """An odd x becomes |p - x|. Return half of that as a low and a high digit, each as one wire for each
+        value, and 1 when the sign changed. A subtraction from a constant only permutes such wires."""
+        b, odd, bits, c = self.b, x.bits[0], x.bits[1:], p >> 1
+        cut = len(bits) // 2
+        step, count = 1 << cut, 1 << len(bits) - cut
+        low, high = b.decode(bits[:cut]), b.decode(bits[cut:])
+        c_low, c_high = c % step, c // step
+        less, more = b.any_(low[:c_low]), b.any_(low[c_low + 1:])
+        above = b.any_([*high[c_high + 1:], b.and_(high[c_high], more)] if c_high < count else [])
+        below = b.and_(odd, above ^ 1)
+        above = b.and_(odd, above)
+        ways = [(b.and_(below, more ^ 1), lambda i: c_high - i), (b.and_(below, more), lambda i: c_high - 1 - i),
+                (b.and_(above, less ^ 1), lambda i: c_high + i), (b.and_(above, less), lambda i: c_high + 1 + i)]
+
+        def digit(wires, ways, i):
+            found = {i: [odd ^ 1]}
+            for select, source in ways:
+                if 0 <= source(i) < len(wires):
+                    found.setdefault(source(i), []).append(select)
+            return b.any_(b.and_(b.any_(selects), wires[k]) for k, selects in found.items())
+        top = max(count, c_high + 1)
+        return [[digit(low, [(below, lambda i: (c_low - i) % step), (above, lambda i: (c_low + i) % step)], i)
+                 for i in range(step)], [digit(high + [0] * (top - count), ways, i) for i in range(top)]], below
+
+    def _add_modulo(self, x, y, m, alone):
+        """(x + y modulo m, 1 when that is less than the sum). The second value is right for powers of two only."""
+        b = self.b
+        if alone:
+            pairs = [[b.and_(x[i], y[(k - i) % m]) for i in range(m)] for k in range(m)]
+            carry = b.any_(t for k, row in enumerate(pairs) for t in row[k + 1:]) if m % 2 == 0 else 0
+            return [b.any_(row) for row in pairs], carry
+        adder = self.style["adder"]
+        total, carry = b.add(x, y, arch=adder)
+        if m & m - 1 == 0:
+            return total, carry
+        if m & m + 1 == 0:  # the carry out counts as one, and m itself stands for 0
+            return b.add(total, [0] * len(x), carry)[0] if adder == "ripple" else b.add(x, y, carry, adder)[0], 0
+        total = [*total, carry]
+        less, borrow = b.sub(total, b.constant(m, len(total)), adder)
+        return b.mux_word(borrow, total, less)[:len(x)], 0
+
+    def _plane(self, vectors, value, size, valid=(), least=None):
+        """A table of size bits as ORs of ANDs. One literal of each vector is 1 and their positions select
+        the entry, where None is free. The result is 0 when a literal of valid is 0.
+        For two vectors, least(i, k) may give 1 when the position in vector i is k or a later one."""
+        b = self.b
+        order = sorted(range(len(vectors)), key=lambda i: max(map(b.level, vectors[i])), reverse=self.style["outer"] == "early")
+        total = math.prod(map(len, vectors))
+        cut = min(range(1, len(order) + 1), key=lambda k: abs(
+            math.log(math.prod(len(vectors[i]) for i in order[:k]) ** 2 / total)))
+
+        def cross(chosen):
+            if not chosen:
+                return [((), 1)]
+            if len(chosen) == 1:
+                return [(((chosen[0], i),), t) for i, t in enumerate(vectors[chosen[0]])]
+            half = len(chosen) // 2
+            low, high = cross(chosen[:half]), cross(chosen[half:])
+            return [(i + j, b.and_(s, t)) for i, s in low for j, t in high]
+        inner, outer = cross(order[:cut]), cross(order[cut:])
+        entries = [[value([i for _, i in sorted(p + q)]) for q, _ in inner] for p, _ in outer]
+        rows = {}  # the ORs of the inner literals, each with the outer literals it serves
+        for bit in range(size):
+            for (_, t), row in zip(outer, entries):
+                ones = frozenset(j for j, v in enumerate(row) if v is not None and v >> bit & 1)
+                zeros = frozenset(j for j, v in enumerate(row) if v is not None and not v >> bit & 1)
+                if ones:
+                    key = (frozenset(), 1) if not zeros else (ones, 0) if len(ones) <= len(zeros) else (zeros, 1)
+                    rows.setdefault(key, [[] for _ in range(size)])[bit].append(t)
+        if self.style["plane"] == "thresholds":
+            sums = {ones: self._intervals(ones, [t for _, t in inner], lambda k: least(order[0], k)) for ones, _ in rows}
+        else:
+            sums = self._sums({ones for ones, _ in rows}, [t for _, t in inner])
+        def chosen(selects):
+            if self.style["plane"] != "thresholds":
+                return b.any_(selects)
+            place = {t: k for k, (_, t) in enumerate(outer)}
+            return self._intervals({place[t] for t in selects}, [t for _, t in outer], lambda k: least(order[1], k))
+        terms = [[] for _ in range(size)]
+        for (ones, flip), uses in rows.items():
+            for bit, selects in enumerate(uses):
+                if selects:
+                    terms[bit].append(b.and_(chosen(selects), sums[ones] ^ flip))
+        return [b.all_([b.any_(t), *valid]) for t in terms]
+
+    def _intervals(self, places, literals, least):
+        """The OR of the literals at these places, where a run of three or more takes two thresholds."""
+        b, terms, places = self.b, [], sorted(places)
+        for _, run in itertools.groupby(enumerate(places), lambda item: item[1] - item[0]):
+            run = [k for _, k in run]
+            if len(run) < 3:
+                terms += [literals[k] for k in run]
+            else:
+                terms.append(b.and_(least(run[0]), least(run[-1] + 1) ^ 1))
+        return b.any_(terms)
+
+    def _sums(self, sets, literals):
+        """The OR of the literals in each set. When shared, the pair that is in most sets is built first."""
+        b, literals = self.b, list(literals)
+        if self.style["plane"] == "blocks":
+            # Equal subsets inside a fixed block share their OR tree by hashing.
+            # The dictionary of such subsets grows exponentially with block size.
+            width = max(1, len(sets).bit_length())
+            def blocked(s):
+                groups = itertools.groupby(sorted(s), lambda i: i // width)
+                return b.any_(b.any_(literals[i] for i in group) for _, group in groups)
+            return {s: blocked(s) for s in sorted(sets, key=sorted)}
+        work = {s: set(s) for s in sorted(sets, key=sorted)}
+        if self.style["plane"] == "shared":
+            while True:
+                count = {}
+                for s in work.values():
+                    for pair in itertools.combinations(sorted(s), 2):
+                        count[pair] = count.get(pair, 0) + 1
+                best = min(count, key=lambda q: (-count[q], max(b.level(literals[i]) for i in q), q), default=None)
+                if best is None or count[best] < 2:
+                    break
+                literals.append(b.or_(*(literals[i] for i in best)))
+                for s in work.values():
+                    if s.issuperset(best):
+                        s.difference_update(best)
+                        s.add(len(literals) - 1)
+        return {s: b.any_(literals[i] for i in left) for s, left in work.items()}
+
     def _constant_divmod(self, x, d, remainder):
         """The quotient is the top of a product with a rounded reciprocal. The remainder is x minus d times
         that, on the bits it can have, or comes from tables: they replace the high bits of x by what those
@@ -743,7 +1117,7 @@ class Circuit:
         quotient = self._reciprocal(x, d)
         if not remainder:
             return quotient, 0
-        if self.style["residue"] == "product":
+        if self.used("carry_save") not in (None, "none") or self.style["residue"] == "product":
             return quotient, self._less_multiple(x, d, quotient)
         rest = x
         while len(rest.bits) > FOLD:
@@ -878,7 +1252,31 @@ class Circuit:
             return 0
         signed = x.low < 0 or y.low < 0
         width = max(len(x.bits), len(y.bits)) + signed
-        return self.bit(self.b.less(x.word(width), y.word(width), signed, self.style["comparator"]))
+        return self._comparison(x, y, lambda: self.b.less(x.word(width), y.word(width), signed, self.style["comparator"]))
+
+    def _comparison(self, x, y, build):
+        """An Int that is only built when its bits are read, since an exchange may do without it."""
+        return Comparison(self, x, y, build)
+
+    def _exchange(self, x, y):
+        """(smaller, larger) of two words. They are compared and sorted in one pass from the highest bit, so the
+        early high bits do not wait for the low ones. One flag for each word says that it is ahead so far."""
+        key = tuple(x.bits), x.low, x.high, tuple(y.bits), y.low, y.high
+        if key not in self.exchanged:
+            b, first, second, low, high = self.b, 0, 0, [], []
+            signed = x.low < 0 or y.low < 0
+            width = _width(min(x.low, y.low), max(x.high, y.high))
+            for k, (s, t) in reversed(list(enumerate(zip(x.word(width), y.word(width))))):
+                turn = signed and k == width - 1  # the sign bit counts the other way
+                s, t = s ^ turn, t ^ turn
+                p, q, r, u = b.or_(s, first), b.or_(t, second), b.and_(s, second ^ 1), b.and_(t, first ^ 1)
+                low.append(b.and_(p, q) ^ turn)
+                high.append(b.or_(r, u) ^ turn)
+                ahead = b.and_(p, second ^ 1)
+                first, second = b.and_(ahead, u ^ 1), b.and_(ahead ^ 1, q)
+            self.exchanged[key] = (self.make(low[::-1], min(x.low, y.low), min(x.high, y.high)),
+                                   self.make(high[::-1], max(x.low, y.low), max(x.high, y.high)))
+        return self.exchanged[key]
 
     def equal(self, x, y):
         if x.high < y.low or y.high < x.low:
@@ -924,6 +1322,11 @@ class Circuit:
         if then is other:
             return then
         x, y = self.lift(then), self.lift(other)
+        pair = isinstance(condition, Int) and condition.compared
+        if pair and x.low < x.high and y.low < y.high:
+            for k, (p, q) in enumerate(((x, y), (y, x))):
+                if p.bits == pair[0].bits and q.bits == pair[1].bits and self.style["exchange"] == "together":
+                    return self._exchange(*pair)[k]
         low, high = min(x.low, y.low), max(x.high, y.high)
         width = _width(low, high)
         return self.make(self.b.mux_word(self.truth(condition), x.word(width), y.word(width)), low, high)
@@ -954,7 +1357,7 @@ class Circuit:
 def _derive(result, x, function):
     """Remember that result = function(x) on plain numbers, unless x has more bits than result."""
     base, inner = x.origin or (x, lambda value: value)
-    if isinstance(result, Int) and result is not x and len(base.bits) <= len(result.bits):
+    if isinstance(result, Int) and result is not x and _width(base.low, base.high) <= _width(result.low, result.high):
         def composed(value):
             try:
                 return function(inner(value))
@@ -985,7 +1388,7 @@ def _operators():
 
     for name, function in {
         "add": Circuit.add, "sub": Circuit.sub, "mul": Circuit.mul, "divmod": Circuit.divmod,
-        "floordiv": lambda c, x, y: c.divmod(x, y, False)[0], "mod": lambda c, x, y: c.divmod(x, y)[1],
+        "floordiv": lambda c, x, y: c.divmod(x, y, False)[0], "mod": Circuit.mod,
         "lshift": lambda c, x, y: c.shift(x, y, False), "rshift": lambda c, x, y: c.shift(x, y, True),
         "and": lambda c, x, y: c.logic(x, y, c.b.and_, "and"),
         "or": lambda c, x, y: c.logic(x, y, c.b.or_, "or"),
@@ -996,7 +1399,7 @@ def _operators():
         setattr(Int, f"__r{name}__", reverse)
     for name, function in {
         "lt": Circuit.less, "gt": lambda c, x, y: c.less(y, x),
-        "le": lambda c, x, y: 1 - c.less(y, x), "ge": lambda c, x, y: 1 - c.less(x, y),
+        "le": lambda c, x, y: _not(c.less(y, x)), "ge": lambda c, x, y: _not(c.less(x, y)),
         "eq": Circuit.equal, "ne": lambda c, x, y: 1 - c.equal(x, y),
     }.items():
         setattr(Int, f"__{name}__", binary(function)[0])
@@ -1240,8 +1643,20 @@ def _known(name, choice):
 
 def styles(config):
     """The listed choices by name, after a check of the whole config."""
-    if set(config) != {*STYLES, "margin"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
-        raise ValueError(f"config needs a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    if not isinstance(config, dict):
+        raise ValueError("config must be an object")
+    for key, module in (("affine", affine), ("symmetry", symmetry)):
+        opts = config.get(key)
+        if (not isinstance(opts, dict) or opts.keys() != module.SETTINGS
+                or any(type(v) is not int or v < 0 for v in opts.values())):
+            raise ValueError(f"{key} needs nonnegative integers: {sorted(module.SETTINGS)}")
+    if set(config) != {*STYLES, "margin", "partition", "affine", "symmetry"} or type(config["margin"]) not in (int, float) or not config["margin"] >= 0:
+        raise ValueError(f"config needs partition, a margin that is not negative and exactly these lists: {', '.join(STYLES)}")
+    numbers = config["partition"]
+    if set(numbers) != partition.SETTINGS or type(numbers["powers"]) is not list or not all(
+            type(v) in ((int, float) if k in ("share", "powers") else (int,)) and v >= 0
+            for k, own in numbers.items() for v in (own if k == "powers" else [own])):
+        raise ValueError(f"partition needs exactly {', '.join(sorted(partition.SETTINGS))}")
     for name, choices in ((k, config[k]) for k in STYLES):
         if not all(_known(name, choice) for choice in choices):
             raise ValueError(f"{name} must be chosen from {STYLES[name]}: {choices}")
@@ -1453,6 +1868,28 @@ def compile_case(case_dir, truth, config, out):
                 graph = cofactor_start(rows, n, low, budget)
                 if graph is not None:
                     yield graph, {"truth": "cofactor", "low": low}
+            values = [sum((row[x] - ord("0")) << i for i, row in enumerate(rows)) for x in range(1 << n)]
+
+            def plane(style):
+                def build(b, wires, least, value, size):
+                    circuit = Circuit(n, style)
+                    circuit.b = b
+                    return circuit._plane(wires, value, size, (), least)
+                return build
+            planes = {
+                (("plane", sums), ("outer", outer)): plane({"plane": sums, "outer": outer})
+                for sums in (*choices["plane"], "thresholds") for outer in choices["outer"]}
+            outputs = case["outputs"]
+            yield from partition.starts(values, n, outputs, config["partition"], lambda: Builder(n), planes,
+                                        min(aigwords.MAX_ANDS, config["partition"]["size"] * min(
+                                            g["ands"] for g in graphs.values())))
+            yield from affine.starts(values, n, outputs, config["affine"], lambda: aigwords.Builder(n),
+                                     limit, aigwords.MAX_ANDS)
+            if "shared" in choices["plane"]:
+                for outer in choices["outer"]:
+                    planes[(("plane", "blocks"), ("outer", outer))] = plane({"plane": "blocks", "outer": outer})
+            yield from symmetry.starts(values, n, outputs, config["symmetry"], lambda: aigwords.Builder(n),
+                                       planes, aigwords.MAX_ANDS)
 
     for graph, style in candidates():
         temporary = out / "new.aig"
@@ -1469,6 +1906,11 @@ def compile_case(case_dir, truth, config, out):
         name = f"{digest[:16]}.aig"
         temporary.rename(out / name)
         graphs[digest] = dict(file=name, sha256=digest, ands=report["ands"], depth=report["depth"], styles=[style])
+    triggers = {}  # {name: the choices that built a graph}, also of graphs that are dropped below
+    for name, choice in {(k, str(v)) for g in graphs.values() for s in g["styles"] for k, v in s.items()
+                         if k in STYLES or k == "truth"}:
+        triggers.setdefault(name, []).append(choice)
+    (out / "triggers.json").write_text(json.dumps({k: sorted(v) for k, v in sorted(triggers.items())}) + "\n")
     records = near(list(graphs.values()), config["margin"])
     for record in graphs.values():
         if record not in records:

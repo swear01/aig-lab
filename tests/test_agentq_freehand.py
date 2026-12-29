@@ -111,6 +111,14 @@ class KitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cpu stage"):
             kit.files(**CFG["search"] | {"settings": "configs/baseline/relay/screen-cpu.json"})
 
+    def test_the_start_settings_of_a_batch_stay_out_of_the_kit(self):
+        own = json.loads((ROOT / EXTENDED["search"]["settings"]).read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "settings.json"
+            path.write_text(json.dumps(own | {"templates": "configs/baseline/function-long.json"}))
+            found, _ = kit.files(**EXTENDED["search"] | {"settings": str(path)})
+        self.assertNotIn("templates", json.loads(found["search.json"]))
+
     def test_only_settings_with_the_shallow_engine_add_it(self):
         first, second = (kit.files(**cfg["search"])[0] for cfg in (CFG, EXTENDED))
         self.assertEqual(second.keys() - first.keys(), {"harness/relay_shallow.py", "harness/relay_shallow.cpp", "harness/relay_engine.py"})
