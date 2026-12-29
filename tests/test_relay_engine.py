@@ -28,7 +28,6 @@ class EngineTest(unittest.TestCase):
     def setUp(self):
         self.cfg = read(ROOT / "configs/baseline/relay/screen-engine.json")
         self.engine = self.cfg["engine"]
-        self.engine["options"]["memory_mib"] = 4096
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
