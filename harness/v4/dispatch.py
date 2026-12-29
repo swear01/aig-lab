@@ -76,7 +76,9 @@ def launch(root, host, seed):
     for name in host["cases"]:
         folder = out / name / f"freehand-{seed}"
         if not (folder / "run.json").exists() and (root / "quota.stop").exists():
-            if any(read(p)["outcome"] == "invalid" for p in folder.glob("attempt-*/run.json")):
+            attempts = [read(p) for p in folder.glob("attempt-*/run.json")]
+            if any(r["outcome"] == "invalid" or r.get("lost") or r.get("closed") == "infrastructure"
+                   for r in attempts):
                 raise RuntimeError("invalid attempt")
             continue
         row = read(folder / "run.json")
@@ -121,6 +123,7 @@ def main():
                 while True:
                     if marker.exists():
                         while True:
+                            print(time.ctime(), "subscription paused; waiting for next check", flush=True)
                             Event().wait(plan["quota_retry_seconds"])
                             if check_account(root, plan):
                                 marker.unlink()
@@ -141,8 +144,12 @@ def check_account(root, plan):
              "import sys; sys.exit(not available(Path(sys.argv[1]),read(Path(sys.argv[2]))))",
              root, "configs/agentq/v4.json"]
     try:
-        return subprocess.run(check, timeout=plan["quota_timeout_seconds"]).returncode == 0
+        result = subprocess.run(check, timeout=plan["quota_timeout_seconds"])
+        if result.returncode:
+            print(time.ctime(), "subscription not confirmed", result.returncode, flush=True)
+        return result.returncode == 0
     except subprocess.TimeoutExpired:
+        print(time.ctime(), "subscription check timed out", flush=True)
         return False
 
 

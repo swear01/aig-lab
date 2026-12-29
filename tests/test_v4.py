@@ -1,8 +1,9 @@
+import base64
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from agentq.freehand import codex, run
 from harness.common import read
@@ -23,6 +24,20 @@ class Preparation(unittest.TestCase):
         self.assertEqual(cfg["prompt"].replace(PLAN["with"], PLAN["replace"]), base["prompt"])
         self.assertEqual(len(cfg["cases"]), 57)
         self.assertEqual(cfg["seeds"], [101, 102, 103, 104, 105])
+
+    def test_trace_is_read_before_container_teardown(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run.Freehand, "attend", return_value=True):
+            fleet = Fleet.__new__(Fleet)
+            fleet.chunk, fleet.client = 12, Mock()
+            fleet.cfg = {"rules": {"trace_limit": PLAN["trace_limit"]}}
+            data = b"start key 72756e\nend key 1 0 1\n"
+            fleet.client.run.side_effect = [
+                dict(exit=0, state="done", truncated=False, output=base64.b64encode(data[i:i+9]).decode())
+                for i in range(0, len(data)+1, 9)]
+            folder = Path(tmp)
+            fleet.attend(None, "test", {"attempt": folder})
+            self.assertFalse((folder / "engine.missing").exists())
+            self.assertEqual((folder / "engine.calls").read_bytes(), data)
 
     def test_subscription_cutoff_prevents_start_in_other_client(self):
         with tempfile.TemporaryDirectory() as tmp:

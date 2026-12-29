@@ -39,7 +39,7 @@ class Fleet(run.Freehand):
                 while True:
                     command = ('if test -f /agentq/.calls; then '
                                'dd if=/agentq/.calls bs="$1" skip="$2" count=1 status=none | base64 -w0; fi')
-                    job = self.client.run(task, uuid.uuid4().hex(), ["sh", "-c", command, "sh", str(size),
+                    job = self.client.run(task, uuid.uuid4().hex, ["sh", "-c", command, "sh", str(size),
                                                                    str(stream.tell() // size)])
                     if job["exit"] or job["state"] != "done" or job["truncated"]:
                         raise ValueError("incomplete trace")
