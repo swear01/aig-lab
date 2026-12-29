@@ -95,12 +95,13 @@ def compile_native(out, image, resources, cpuset, command, container, shared):
 
 def build_engine(out, image, resources, cpuset, engine, container, shared, gate):
     """Fetch the pinned commit of the CPU search on the host and build it like the native parts."""
-    sources = relay_engine.fetch(engine, out / "aig_source")
-    command = relay_engine.command(engine, sources, "/build/aig_source", "/build/aig_search")
+    relay_engine.fetch(engine, out / "aig_source")
+    commands = relay_engine.commands(engine, "/build", resources["cpus"])
     gate.wait()
-    compile_native(out, image, resources, cpuset, command, container, shared)
-    return dict(command=command, repository=engine["repository"], commit=engine["commit"],
-                binary_sha256=hashlib.sha256((out / "aig_search").read_bytes()).hexdigest())
+    for command in commands:
+        compile_native(out, image, resources, cpuset, command, container, shared)
+    return dict(commands=commands, repository=engine["repository"], commit=engine["commit"],
+                binary_sha256=hashlib.sha256((out / "aig_build" / "aig").read_bytes()).hexdigest())
 
 
 def build_native(out, image, resources, cpuset, flags, container, *, root=ROOT, shared=False,
@@ -136,7 +137,7 @@ def job(cfg, out, image, resources, cpuset, item, container, version, gate, *, r
     if "shallow" in cfg:
         cmd.extend(["-v", f"{out}/relay_shallow:{relay_shallow.ENGINE}:ro"])
     if "engine" in cfg:
-        cmd.extend(["-v", f"{out}/aig_search:{relay_engine.BINARY}:ro"])
+        cmd.extend(["-v", f"{out}/aig_build/aig:{relay_engine.BINARY}:ro"])
     for directory in ("harness", "bench"):
         cmd.extend(["-v", f"{root}/{directory}:/repo/{directory}:ro"])
     cmd.extend(["-v", f"{folder}/starts:/starts:ro",

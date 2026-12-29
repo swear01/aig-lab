@@ -189,11 +189,11 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$BUILD:/build" --entrypoint bash 
 
 ### 小型電路的 CPU 引擎
 
-方法 A 目前的建議設定是 `configs/baseline/relay/screen-engine.json`。它從頭到尾只跑 `cpu` 階段，完全不呼叫 ABC；題單、種子與額度和前一版建議設定 `screen-cpu.json` 相同。`screen-cpu.json` 分四段各占 25%，依序是接力、`cpu`、接力、`cpu`，其中接力會呼叫 ABC。`cpu` 階段執行 [swear01/AIG](https://github.com/swear01/AIG) 的 `aig-search`，做法見[該 repo 的架構規格](https://github.com/swear01/AIG/blob/main/docs/architecture.md#cpu-小型電路搜尋)，可和 `relay`、`shallow` 任意排列。
+方法 A 目前的建議設定是 `configs/baseline/relay/screen-engine.json`。它從頭到尾只跑 `cpu` 階段，完全不呼叫 ABC；題單、種子與額度和前一版建議設定 `screen-cpu.json` 相同。`screen-cpu.json` 分四段各占 25%，依序是接力、`cpu`、接力、`cpu`，其中接力會呼叫 ABC。`cpu` 階段執行 [swear01/AIG](https://github.com/swear01/AIG) 的 `aig run search`，做法見[該 repo 的架構規格](https://github.com/swear01/AIG/blob/main/docs/architecture.md#cpu-小型電路搜尋)，可和 `relay`、`shallow` 任意排列。
 
-- `engine` 區塊固定 repo、完整 commit、編譯旗標、交換間隔和所有搜尋設定；升級引擎就是換 commit。批次開始時由主機抓取原始碼，在固定映像內編譯一次，commit 與執行檔雜湊記在 `batch.json` 的 `engine`。
-- 引擎寫檔前核對全部輸出，本 repo 再重算一次大小與深度，最後仍由 `bench/verify.py` 驗證。引擎紀錄在 `run.json` 的 `engine`。
-- 2026-12-29 確認 `screen-engine.json`：用 `extended-1800.json` 的 26 題（都不在篩選題單內）、種子 820–825，每次 1800 CPU 秒，兩組各 156 次、全部完成，同題在同一台主機。對照組是 `screen-cpu.json`，但引擎用較新的 `d101452`。`front_score` 0.070 → 0.059，配對差 **−0.011 [−0.017, −0.005]**；事先登記的標準是區間上緣低於 +0.010（沒有明顯變差）。
+- `engine` 區塊固定 repo、完整 commit、編譯旗標、交換間隔、記憶體上限（`options.memory_mib`）和所有搜尋設定；升級引擎就是換 commit。批次開始時由主機抓取原始碼，在固定映像內用 CMake 離線建置 CPU 版一次，commit、建置指令與執行檔雜湊記在 `batch.json` 的 `engine`。
+- 引擎只在斷網、唯讀、受限的容器中使用 `--no-sandbox`。CPU 額度用 `--cpu-seconds`。只接受 `summary.json` 中 `results` 列出且 `verified` 為真的電路，本 repo 再重算一次大小與深度，最後仍由 `bench/verify.py` 驗證。引擎紀錄在 `run.json` 的 `engine`。
+- 2026-12-29 確認當時的 `screen-engine.json`（引擎 `a0c124a`，重現歷史實驗請連同當時的 harness 使用）：用 `extended-1800.json` 的 26 題（都不在篩選題單內）、種子 820–825，每次 1800 CPU 秒，兩組各 156 次、全部完成，同題在同一台主機。對照組是 `screen-cpu.json`，但引擎用較新的 `d101452`。`front_score` 0.070 → 0.059，配對差 **−0.011 [−0.017, −0.005]**；事先登記的標準是區間上緣低於 +0.010（沒有明顯變差）。
   - 16 題變好、10 題變差；改對題目重抽，區間是 [−0.020, −0.001]。156 次有 100 次走到該題出現過的最淺一層，對照組是 91 次；其中一題從 5 次變成 0 次。
   - 這是第二次確認。第一次用種子 807–812 沒過：+0.000 [−0.010, +0.010]，其中兩次因引擎錯誤中止。修好錯誤後只換引擎版本（`a0c124a`）和種子重跑，所以可以說不用 ABC 沒有變差，但改進幅度不宜只看第二次。
 - 2026-12-28 的兩次確認都用同樣 26 題與額度，每次 1800 CPU 秒，全部完成，同題的各種設定在同一台共用主機。主要比較事先講定，跑完才看。`front_score` 越低越好，兩次的分數不能互相比較：
