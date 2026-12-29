@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import re
 import statistics
 
 from bench.verify import verify
@@ -23,6 +24,8 @@ def kind(args):
                "--out", "--threads", "--max-depth", "--epoch-ms", "--set"}
     i = 1
     while i < len(args) and args[i].startswith("-"):
+        if args[i] not in options and args[i] not in {"--cpu", "--gpu", "--no-sandbox"}:
+            return "other"
         i += 2 if args[i] in options else 1
     if i >= len(args):
         return "other"
@@ -32,7 +35,7 @@ def kind(args):
 def failure(text):
     for word in ("compile", "memory", "time limit", "signal", "differ", "epoch", "device",
                  "unknown", "invalid", "read", "keep", "flow failed"):
-        if word in text.lower():
+        if re.search(r"\b" + re.escape(word) + r"\b", text.lower()):
             return word
     return "no summary" if not text else "other"
 
@@ -42,6 +45,7 @@ def usage(folder, row):
     path = attempt / "engine.calls"
     calls, errors, files = {}, Counter(), set()
     missing = not path.exists() or path.with_suffix(".missing").exists()
+    # start pid:time hexargs...; end pid:time end code cpu [!hexerr] digests...
     for line in path.read_bytes().splitlines() if not missing else ():
         try:
             op, key, *items = line.decode("ascii").split(" ")
@@ -65,6 +69,8 @@ def usage(folder, row):
     if starts:
         when = min(starts)
         with (folder.parents[1] / (row["task"] + ".jsonl")).open() as events:
+            # Freehand emits assistant only on tokenUsage/updated AFTER tool execution
+            # (checked with a fake provider). Count prior completed responses, not tools.
             first = 1
             for line in events:
                 event = json.loads(line)
@@ -108,6 +114,7 @@ def paired(rows, cfg):
     n = cfg["resamples"]
     boot = [difference(rng.choices(rows, k=len(rows))) for _ in range(n)]
     def interval(samples):
+        # An undefined resampled denominator precludes a relative interval.
         if None in samples:
             return None
         values = sorted(samples)
@@ -127,11 +134,15 @@ def report(root, plan, seeds):
         methods["V4"] = {}
         for h in read(root / "hosts.json"):
             for name in h["cases"]:
+                if any((name, s) not in old for s in seeds):
+                    raise ValueError("missing historical host for a selected pair")
                 same[name] = [s for s in seeds if old[name, s] in h["same_type"]]
                 group = methods["V4"][name] = {}
                 for seed in seeds:
                     folder = root / h["prefix"] / name / f"freehand-{seed}"
                     group[str(seed)], traces[f"{name}-{seed}"] = audit(folder, seed)
+    if any(set(data) != set(refs["best"]) for data in methods.values()):
+        raise ValueError("case sets differ from reference")
     used = seeds or plan["seeds"]
     scores = {m: {} for m in methods}
     for name, previous in refs["best"].items():
@@ -165,6 +176,8 @@ if __name__ == "__main__":
     parser.add_argument("stage", choices=("baseline", "interim", "final", "progress"))
     args = parser.parse_args()
     plan = read(Path("configs/agentq/v4.json"))
+    if args.root.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+        parser.error("reports must stay outside the checkout")
     selected = {"baseline": [], "interim": plan["comparison"]["interim_seeds"], "final": plan["seeds"],
                 "progress": [s for s in plan["seeds"] if (args.root / f"complete-{s}").exists()]}[args.stage]
     if args.stage != "baseline" and not selected:

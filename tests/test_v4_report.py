@@ -1,8 +1,10 @@
 from pathlib import Path
+import hashlib
+import json
 import tempfile
 import unittest
 
-from harness.v4_report import kind, paired, usage
+from harness.v4_report import audit, failure, kind, paired, usage
 from harness.v4_watch import counts
 
 
@@ -12,6 +14,28 @@ class Analysis(unittest.TestCase):
                                   (["run", "--cpu", "--seed", "0", "x.cpp"], "cpp"),
                                   (["run", "--out", "search", "rewrite"], "string"), (["run", "search"], "search")]:
             self.assertEqual(kind(command), expected)
+
+    def test_errors(self):
+        self.assertEqual(failure("already exists"), "other")
+        self.assertEqual(failure("cannot read input"), "read")
+        self.assertEqual(kind(["run", "--unknown", "value"]), "other")
+
+    def test_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            attempt = folder / "attempt-1"
+            (attempt / "circuits").mkdir(parents=True)
+            (attempt / "truth").write_bytes(b"1000")
+            data = b"aag 3 2 0 1 1\n2\n4\n6\n6 4 2\n"
+            path = attempt / "circuits" / (hashlib.sha256(data).hexdigest() + ".aig")
+            path.write_bytes(data)
+            row = dict(seed=1, attempt=attempt.name, outcome="complete", audit=[], lost=None,
+                       front=[dict(depth=1, ands=1, file=path.name)], broker={"cpu_seconds": 2})
+            (folder / "run.json").write_text(json.dumps(row))
+            self.assertEqual(audit(folder, 1)[0], [[1, 1]])
+            path.write_bytes(data+b"c\n")
+            with self.assertRaises(ValueError):
+                audit(folder, 1)
 
     def test_trace(self):
         with tempfile.TemporaryDirectory() as tmp:

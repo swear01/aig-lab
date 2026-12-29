@@ -17,6 +17,8 @@ def counts(root, hosts, seeds):
 def watch(root, hosts, seeds, event, deadline):
     libc = ctypes.CDLL(None, use_errno=True)
     fd = libc.inotify_init1(os.O_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "inotify")
     watched = set()
     try:
         while True:
@@ -58,6 +60,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.event == "time") != bool(args.at):
         parser.error("only time requires --at")
+    if args.at and args.at.tzinfo is None:
+        parser.error("include UTC offset")
     hosts = json.loads((args.root / "hosts.json").read_text())
     plan = json.loads(Path("configs/agentq/v4.json").read_text())
+    if args.event not in {"first", "failure", "time", *map(str, plan["seeds"])}:
+        parser.error("unexpected milestone")
     watch(args.root, hosts, plan["seeds"], args.event, args.at and args.at.timestamp())
