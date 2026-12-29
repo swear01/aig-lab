@@ -165,7 +165,9 @@
       "polish": 0.3,
       "pause": 1,
       "rebuild_trees": 0.5,
-      "rebuild_between": 0.5
+      "rebuild_between": 0.5,
+      "opening": 2,
+      "ladder": 0.5
     }
   }
 }
