@@ -1,0 +1,35 @@
+{
+  "base": "configs/agentq/freehand-clean.json",
+  "purpose": "docs/proposal.md §寫程式還是直接解題; docs/protocol.md §Astra 的三種工具環境 and §乾淨環境加 CPU 引擎; docs/environment.md §直接解題試跑.",
+  "engine_commit": "53081ee5ce62747fe732d6dd8a07918738706ea2",
+  "image": "engine",
+  "seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "stop_percent": 99,
+  "replace": "There are python3 and g++.",
+  "with": "There are python3, g++ and aig.\n\nThe CPU tool reference is available via `aig run --help`, `aig run --help manual`, `aig run --help NAME` and `aig run search --settings`.",
+  "quota_retry_seconds": 1800,
+  "quota_timeout_seconds": 90,
+  "trace_limit": 16777216,
+  "authorization": {
+    "date": "2026-12-29",
+    "by": "user",
+    "scope": "Astra high, subscription only, five seeds on the fixed clean tasks with the CPU binary."
+  },
+  "comparison": {
+    "depth": 64,
+    "cap": 2,
+    "resamples": 10000,
+    "bootstrap_seed": 1,
+    "interim_seeds": [
+      101,
+      102,
+      103
+    ]
+  }
+}
