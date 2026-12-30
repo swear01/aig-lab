@@ -173,9 +173,9 @@ class Lane:
         self.active[executor.submit(self.fleet.worker, index)] = key
 
 
-def schedule(root, lanes, keys, plan, config):
+def schedule(root, lanes, keys, plan, config, *, completed=None):
     marker = root / "quota.stop"
-    reserved = {k for k in keys if k[1] == plan["seeds"][0]}
+    reserved = set(completed) if completed is not None else {k for k in keys if k[1] == plan["seeds"][0]}
     with ThreadPoolExecutor(max_workers=sum(config["ceilings"])) as executor:
         while True:
             now = time.monotonic()

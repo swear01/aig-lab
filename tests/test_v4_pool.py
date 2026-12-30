@@ -86,3 +86,65 @@ class Handoff(unittest.TestCase):
             complete(out, 1)
             with self.assertRaises(RuntimeError):
                 pool.route(root, [lane.host], keys)
+
+    def test_drained_only(self):
+        from harness.v4.recover import validate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, out = root / "old", root / "new"
+            old.mkdir()
+            out.mkdir()
+            keys = [("a", 1), ("a", 2)]
+            lane = Mock(host=dict(prefix="old", pool="new"), old=old, out=out, jobs=[],
+                        record=dict(starts=[dict(cases=["a"])]))
+            lane.old_active.return_value = 0
+            lane.fleet.client.call.return_value = {"tasks": 0}
+            folder = old / "a/freehand-1"
+            folder.mkdir(parents=True)
+            (folder / "run.json").write_text("{}")
+            pool.append(old / "runs.jsonl", name="a", seed=1, outcome="complete")
+            pool.append(out / "runs.jsonl", name="a", task="failed", outcome="infrastructure")
+            with self.assertRaises(RuntimeError):
+                validate(root, [lane], keys, [])
+            self.assertEqual(validate(root, [lane], keys, ["failed"]), {keys[0]: "old"})
+            lane.fleet.client.call.return_value = {"tasks": 1}
+            with self.assertRaises(RuntimeError):
+                validate(root, [lane], keys, ["failed"])
+
+    def test_recovery_dispatches_only_the_missing_pair(self):
+        from harness.v4.recover import validate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, out = root / "old", root / "new"
+            old.mkdir()
+            out.mkdir()
+            keys = [("a", 1), ("a", 2)]
+            lane = Mock(host=dict(prefix="old", pool="new"), old=old, out=out, active={}, bad=False,
+                        jobs=[("t", *key) for key in keys], record=dict(starts=[dict(cases=["a"])]))
+            lane.old_active.return_value = 0
+            lane.fleet.client.call.return_value = {"tasks": 0}
+            folder = out / "a/freehand-2"
+            (folder / "attempt-1").mkdir(parents=True)
+            (folder / "run.json").write_text("{}")
+            pool.append(out / "runs.jsonl", task="new-t-2-1", name="a", seed=2, outcome="complete")
+            pool.append(old / "runs.jsonl", name="a", task="old-t-1-1", outcome="infrastructure")
+            pending = out / "a/freehand-1"
+            (pending / "attempt-1").mkdir(parents=True)
+            lane.fleet.pick.return_value = ("new-t-1-1", dict(attempt=pending / "attempt-1"))
+            with self.assertRaisesRegex(RuntimeError, "collision"):
+                validate(root, [lane], keys, ["old-t-1-1"])
+            lane.fleet.pick.return_value = ("new-t-1-2", dict(attempt=pending / "attempt-2"))
+            done = validate(root, [lane], keys, ["old-t-1-1"])
+            opened = []
+
+            def start(key, executor):
+                opened.append(key)
+                (pending / "run.json").write_text("{}")
+                lane.active[executor.submit(lambda: None)] = key
+
+            lane.start.side_effect = start
+            lane.sample.return_value = True
+            pool.schedule(root, [lane], keys, dict(seeds=[1, 2]), dict(ceilings=[1], admission_seconds=.01),
+                          completed=done)
+            self.assertEqual(opened, [keys[0]])
+            self.assertFalse(lane.bad)
