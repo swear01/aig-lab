@@ -1,0 +1,31 @@
+{
+  "base": "configs/agentq/freehand-no-kit.json",
+  "purpose": "docs/proposal.md §寫程式還是直接解題; docs/protocol.md §乾淨環境加 CPU 引擎 and §引擎加一般工具; docs/environment.md §直接解題試跑.",
+  "engine_commit": "53081ee5ce62747fe732d6dd8a07918738706ea2",
+  "image": "general-engine",
+  "general_image": "freehand",
+  "shell": "sh",
+  "seeds": [
+    101,
+    102,
+    103
+  ],
+  "stop_percent": 99,
+  "replace": "There are python3, g++, cmake, abc, yosys, cadical, and the headers of mockturtle and other lsils libraries (compile with lsils-cxx).",
+  "with": "There are python3, g++, cmake, abc, yosys, cadical, aig, and the headers of mockturtle and other lsils libraries (compile with lsils-cxx).\n\nThe CPU tool reference is available via `aig run --help`, `aig run --help manual`, `aig run --help NAME` and `aig run search --settings`.",
+  "quota_retry_seconds": 1800,
+  "quota_timeout_seconds": 90,
+  "trace_limit": 16777216,
+  "authorization": null,
+  "comparison": {
+    "depth": 64,
+    "cap": 2,
+    "resamples": 10000,
+    "bootstrap_seed": 1,
+    "meaningful": 0.02,
+    "share": 0.5,
+    "pilot_seeds": [
+      101
+    ]
+  }
+}

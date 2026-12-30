@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -28,7 +29,8 @@ def derive(plan, root, host, authorization):
                prompt=cfg["prompt"].replace(plan["replace"], plan["with"]))
     cfg["scale"].update(start=host["start"], max=host["max"])
     cfg["rules"].update(stages="Full seed barrier across all hosts", engine_commit=plan["engine_commit"],
-                        gate=dict(stop_percent=plan["stop_percent"]), trace_limit=plan["trace_limit"])
+                        gate=dict(stop_percent=plan["stop_percent"]), trace_limit=plan["trace_limit"],
+                        **{name: plan[name] for name in ("shell",) if name in plan})
     for name, path in cfg["cases"].items():
         if not Path(path).exists():
             cfg["cases"][name] = str(root / path)
@@ -89,22 +91,29 @@ def launch(root, host, seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--plan", type=Path, default=Path("configs/agentq/v4.json"))
+    parser.add_argument("--seeds", type=int, nargs="+", help="the stage to run now; default: all seeds of the plan")
     parser.add_argument("--launch", action="store_true", help="Start the authorized batch")
     args = parser.parse_args()
     os.umask(0o077)
     root = args.root.resolve()
-    plan = read(Path("configs/agentq/v4.json"))
+    plan = read(args.plan)
+    seeds = args.seeds or plan["seeds"]
+    if len(set(seeds)) != len(seeds) or not set(seeds) <= set(plan["seeds"]):
+        parser.error("--seeds must come from the plan")
+    if args.launch and not plan["authorization"]:
+        parser.error("this plan is not authorized")
     hosts = read(root / "hosts.json")
     cases = [name for h in hosts for name in h["cases"]]
     controller = platform.node()
     if git("rev-parse", "HEAD") != (root / "pin").read_text().strip() or git("status", "--porcelain"):
         raise ValueError("unverified checkout")
     if args.launch:
-        (root / "started").touch(exist_ok=False)
+        (root / ("started-" + "-".join(map(str, seeds)))).touch(exist_ok=False)
     with ExitStack() as stack:
         for h in hosts:
             d = root / h["host"]
-            cfg = derive(plan, root, h, plan["authorization"])
+            cfg = derive(plan, root, h, plan["authorization"] or {})
             if len(set(x["prefix"] for x in hosts)) != len(hosts) or sorted(cases) != sorted(cfg["cases"]) or not h["cases"]:
                 raise ValueError("partitions must cover all cases exactly once")
             hashes = {k: kit.digests(kit.case(Path(v))[1]) for k, v in cfg["cases"].items()}
@@ -118,7 +127,7 @@ def main():
             print("Model-free checks passed")
             return
         with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
-            for seed in plan["seeds"]:
+            for seed in seeds:
                 marker = root / "quota.stop"
                 while True:
                     if marker.exists():
@@ -140,9 +149,9 @@ def main():
 
 def check_account(root, plan):
     check = [sys.executable, "-B", "-c",
-             "from pathlib import Path; from harness.common import read; from harness.v4.client import available; "
-             "import sys; sys.exit(not available(Path(sys.argv[1]),read(Path(sys.argv[2]))))",
-             root, "configs/agentq/v4.json"]
+             "from pathlib import Path; from harness.v4.client import available; "
+             "import json, sys; sys.exit(not available(Path(sys.argv[1]), json.loads(sys.argv[2])))",
+             root, json.dumps(plan)]
     try:
         result = subprocess.run(check, timeout=plan["quota_timeout_seconds"])
         if result.returncode:

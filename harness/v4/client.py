@@ -33,6 +33,11 @@ def available(root, plan):
 
 
 class Guarded(codex.Conversation):
+    def __init__(self, settings, tools, proc):
+        super().__init__(settings, tools, proc)
+        if "shell" in settings:
+            tools.program = settings["shell"]
+
     def emit(self, **event):
         super().emit(**event, observed_at=time.time(), responses_seen=self.count)
 

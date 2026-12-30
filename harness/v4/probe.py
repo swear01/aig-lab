@@ -1,4 +1,4 @@
-"""Model-free acceptance in a private, fresh broker. python -m harness.v4.probe BROKER SCRATCH"""
+"""Model-free acceptance in a private, fresh broker. python -m harness.v4.probe BROKER SCRATCH [PLAN]"""
 import base64
 import json
 import os
@@ -17,7 +17,40 @@ from agentq.store import Store
 from bench.verify import verify
 
 
-def probe(client, task, folder):
+# Every general tool of the prompt solves something small; the two mapped circuits are checked by their own tools.
+GENERAL = r"""
+mkdir -p /work/general/build && cd /work/general
+for name in python3 g++ cmake abc yosys cadical lsils-cxx aig; do command -v $name; done
+printf 'aig 3 2 0 1 1\n6\n\002\002' > in.aig
+abc -c 'read in.aig; strash; dc2; write_aiger abc.aig; cec in.aig abc.aig' | tee abc.log
+grep -q 'Networks are equivalent' abc.log
+printf 'module t(input a, b, output y); assign y = a ^ b; endmodule' > t.v
+yosys -q -p 'read_verilog t.v; synth -flatten; aigmap; write_aiger yosys.aig'
+head -c 12 yosys.aig; echo
+printf 'p cnf 1 2\n1 0\n-1 0\n' > t.cnf
+code=0; cadical -q t.cnf || code=$?; test $code -eq 20
+cat > t.cpp <<'CPP'
+#include <cstdio>
+#include <mockturtle/networks/aig.hpp>
+#include <mockturtle/algorithms/cleanup.hpp>
+int main() {
+  mockturtle::aig_network aig;
+  auto a = aig.create_pi(), b = aig.create_pi();
+  aig.create_po(aig.create_xor(a, b));
+  aig = mockturtle::cleanup_dangling(aig);
+  std::printf("mockturtle %u\n", aig.num_gates());
+}
+CPP
+lsils-cxx t.cpp -o t && ./t | grep -x 'mockturtle 3'
+printf 'cmake_minimum_required(VERSION 3.16)\nproject(t CXX)\nadd_executable(plain plain.cpp)\n' > CMakeLists.txt
+echo 'int main() {}' > plain.cpp
+cmake -S . -B build > /dev/null && cmake --build build > /dev/null && build/plain && echo cmake
+aig run balance abc.aig --out engine.out && echo engine reads ABC output
+rm -rf /work/general
+"""
+
+
+def probe(client, task, folder, general):
     def shell(command, background=False, blocked=False):
         out = client.run(task, os.urandom(8).hex(), ["sh", "-ec", command], background=background)
         if out["state"] != "done" or bool(out["exit"]) != blocked:
@@ -25,8 +58,10 @@ def probe(client, task, folder):
         return out["output"].strip()
 
     for script in [*(v for k, v in PROBES.items() if k != "socket"), "test -S /var/run/docker.sock", f"test -e {shlex.quote(str(folder))}", "test -e /kit",
-                   "command -v abc || command -v yosys || command -v cadical"]:
+                   *([] if general else ["command -v abc || command -v yosys || command -v cadical"])]:
         shell(script, blocked=True)
+    if general:
+        print(shell(GENERAL), flush=True)
     for name in "balance rewrite refactor resub restructure fraig resyn2rs manual".split():
         assert shell(f"aig run --help {name}")
     print(shell(r"""
@@ -87,13 +122,15 @@ CPP"""))
     print("passed", state())
 
 
-def main(path, folder):
+def main(path, folder, plan=None):
     if not __debug__:
         raise RuntimeError("assertions required")
     os.umask(0o077)
     folder.mkdir()
     sock = folder / "broker.sock"
-    broker = Broker(config.load(path), Store(folder / "state.db"),
+    cfg = config.load(path)
+    plan = json.loads(Path(plan or "configs/agentq/v4.json").read_text())
+    broker = Broker(cfg, Store(folder / "state.db"),
                     lambda cfg, key: Docker(cfg, key, **({"sock": os.environ["V4_API"]} if "V4_API" in os.environ else {})), folder)
     broker.backend.check()
     broker.recover()
@@ -105,9 +142,9 @@ def main(path, folder):
     client = Client(sock)
     task = "probe"
     try:
-        client.call("POST", "/tasks", id=task, image="engine")
+        client.call("POST", "/tasks", id=task, image=plan["image"])
         try:
-            probe(client, task, folder)
+            probe(client, task, folder, "general_image" in plan)
         finally:
             client.call("POST", f"/tasks/{task}/finish")
     finally:
@@ -117,4 +154,4 @@ def main(path, folder):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]).resolve())
+    main(Path(sys.argv[1]), Path(sys.argv[2]).resolve(), *sys.argv[3:])
