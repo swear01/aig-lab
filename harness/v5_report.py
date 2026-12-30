@@ -53,7 +53,8 @@ def verdict(effect, whole, cfg):
 
 
 def mentions(path):
-    """In how many shell calls each tool is named. A script written earlier hides what it calls."""
+    """In how many shell calls each tool is named. A script written earlier hides what it calls,
+    and a file named after a tool counts too."""
     found = Counter()
     with path.open() as events:
         for event in map(json.loads, events):
@@ -69,6 +70,8 @@ def analyse(refs, v4, v5, plan, seeds):
         raise ValueError("case sets differ from reference")
     if any(set(runs) != set(map(str, seeds)) for runs in v5.values()):
         raise ValueError("incomplete seeds")
+    if any(set(runs) != set(map(str, cfg["v4_seeds"])) for runs in v4.values()):
+        raise ValueError("V4 needs its registered seeds")
     primary, second = ({m: {} for m in fronts} for _ in range(2))
     for case, known in refs["best"].items():
         best = pareto(known + [p for runs in (v4, v5) for f in runs[case].values() for p in f], cfg["depth"])

@@ -67,14 +67,17 @@ class Report(unittest.TestCase):
         self.assertEqual(closeness(best, best), 1)
         self.assertAlmostEqual(closeness([[2, 8]], best), .5 / 2 / 1.5)
         refs = dict(best={"a": best, "b": best}, runs={m: {c: {"101": [[1, 16], [2, 8]]} for c in "ab"} for m in ("V1", "V2", "V3")})
+        cfg = PLAN["comparison"] | dict(v4_seeds=[101])
         good = {c: {"101": best} for c in "ab"}
-        out = analyse(refs, good, refs["runs"]["V2"], PLAN | dict(seeds=[101]), [101])
+        out = analyse(refs, good, refs["runs"]["V2"], PLAN | dict(seeds=[101], comparison=cfg), [101])
         self.assertAlmostEqual(out["primary"]["differences"]["V5-V4"]["delta"], 1)
         self.assertAlmostEqual(out["iwls"]["differences"]["V5-V4"]["delta"], -.5)
         self.assertEqual((out["share"], out["scores agree"], out["verdict"]), (1, True, "breadth matters, mainly"))
-        self.assertEqual(analyse(refs, good, good, PLAN, [101])["verdict"], "pilot: no verdict")
+        self.assertEqual(analyse(refs, good, good, PLAN | dict(comparison=cfg), [101])["verdict"], "pilot: no verdict")
         with self.assertRaises(ValueError):
-            analyse(refs, good, good, PLAN, [101, 102])
+            analyse(refs, good, good, PLAN | dict(comparison=cfg), [101, 102])
+        with self.assertRaises(ValueError):
+            analyse(refs, good, good, PLAN, [101])
 
     def test_verdict(self):
         for low, delta, high, expected in [(.01, .03, .05, "breadth matters"), (-.01, .0, .01, "breadth matters little"),

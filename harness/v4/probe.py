@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import shlex
 import threading
+import time
 
 from agentq import config
 from agentq.broker import Broker
@@ -141,8 +142,11 @@ def main(path, folder, plan=None):
     worker.start()
     client = Client(sock)
     task = "probe"
+    end = time.monotonic() + cfg["service"]["wait_seconds"]
     while not client.call("GET", "/status")["admitting"]:  # A new broker is closed until it has read the host's memory.
-        stop.wait(0.1)
+        if time.monotonic() > end:
+            raise RuntimeError("the broker does not admit tasks")
+        stop.wait(cfg["service"]["tick_seconds"])
     try:
         client.call("POST", "/tasks", id=task, image=plan["image"])
         try:

@@ -30,7 +30,7 @@ def derive(plan, root, host, authorization):
     cfg["scale"].update(start=host["start"], max=host["max"])
     cfg["rules"].update(stages="Full seed barrier across all hosts", engine_commit=plan["engine_commit"],
                         gate=dict(stop_percent=plan["stop_percent"]), trace_limit=plan["trace_limit"],
-                        **{name: plan[name] for name in ("shell",) if name in plan})
+                        **({"shell": plan["shell"]} if "shell" in plan else {}))
     for name, path in cfg["cases"].items():
         if not Path(path).exists():
             cfg["cases"][name] = str(root / path)
@@ -109,7 +109,7 @@ def main():
     if git("rev-parse", "HEAD") != (root / "pin").read_text().strip() or git("status", "--porcelain"):
         raise ValueError("unverified checkout")
     if args.launch:
-        (root / ("started-" + "-".join(map(str, seeds)))).touch(exist_ok=False)
+        (root / "-".join(["started", *map(str, args.seeds or [])])).touch(exist_ok=False)
     with ExitStack() as stack:
         for h in hosts:
             d = root / h["host"]
