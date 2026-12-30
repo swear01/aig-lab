@@ -141,6 +141,8 @@ def main(path, folder, plan=None):
     worker.start()
     client = Client(sock)
     task = "probe"
+    while not client.call("GET", "/status")["admitting"]:  # A new broker is closed until it has read the host's memory.
+        stop.wait(0.1)
     try:
         client.call("POST", "/tasks", id=task, image=plan["image"])
         try:
