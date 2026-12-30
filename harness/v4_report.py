@@ -33,11 +33,33 @@ def kind(args):
 
 
 def failure(text):
+    """Use only the error value, not metadata from the remainder of the summary."""
+    text = text.strip()
+    # entry.cpp stores up to 384 bytes starting at the error key, without
+    # the opening brace. Decode just the value, including JSON escapes.
+    field = re.match(r'"error"\s*:\s*', text)
+    try:
+        if field:
+            text, _ = json.JSONDecoder().raw_decode(text[field.end():])
+        elif text.startswith("{"):
+            text = json.loads(text).get("error")
+    except json.JSONDecodeError:
+        return "incomplete summary"
+    if not isinstance(text, str) or not text:
+        return "no summary"
+    if text.startswith("cannot read input or input too large:"):
+        # Brackets alone also occur in literal indexed filenames.
+        pattern = re.search(r"[*?]|\{[^{}]*(?:,|\.\.)[^{}]*\}", text)
+        return "unexpanded pattern" if pattern else "read"
+    if text.startswith("read "):
+        return "format"
+    if text.startswith("front candidate differs from the reference"):
+        return "equivalence"
     for word in ("compile", "memory", "time limit", "signal", "differ", "epoch", "device",
                  "unknown", "invalid", "read", "keep", "flow failed"):
         if re.search(r"\b" + re.escape(word) + r"\b", text.lower()):
             return word
-    return "no summary" if not text else "other"
+    return "other"
 
 
 def usage(folder, row):

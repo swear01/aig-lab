@@ -18,7 +18,7 @@ TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
 def shell(client, task, args, hold, over=lambda: False):
     options = {name: args[name] for name in ("cpus", "mem", "background") if name in args}
     key = uuid.uuid4().hex  # Repeating the request with this key after a broker restart returns the same job.
-    out = client.call("POST", f"/tasks/{task}/jobs", key=key, argv=["sh", "-c", args["command"]], **options)
+    out = client.call("POST", f"/tasks/{task}/jobs", key=key, argv=["bash", "-c", args["command"]], **options)
     return report(out) if args.get("background") else wait(client, out["id"], hold, over)
 
 
