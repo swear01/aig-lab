@@ -24,6 +24,8 @@ class Fleet(run.Freehand):
         cmd = super().command(task, spec)
         settings = json.loads(cmd[-2])
         settings["gate"] = self.cfg["rules"]["gate"] | {"marker": str(self.out.parent / "quota.stop")}
+        if "shell" in self.cfg["rules"]:
+            settings["shell"] = self.cfg["rules"]["shell"]
         cmd[-3:] = ["harness.v4.client", json.dumps(settings), cmd[-1]]
         return cmd
 

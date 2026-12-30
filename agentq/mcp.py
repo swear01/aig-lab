@@ -15,10 +15,10 @@ LIVE = ("queued", "starting", "running")
 TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list}
 
 
-def shell(client, task, args, hold, over=lambda: False):
+def shell(client, task, args, hold, over=lambda: False, program="bash"):
     options = {name: args[name] for name in ("cpus", "mem", "background") if name in args}
     key = uuid.uuid4().hex  # Repeating the request with this key after a broker restart returns the same job.
-    out = client.call("POST", f"/tasks/{task}/jobs", key=key, argv=["bash", "-c", args["command"]], **options)
+    out = client.call("POST", f"/tasks/{task}/jobs", key=key, argv=[program, "-c", args["command"]], **options)
     return report(out) if args.get("background") else wait(client, out["id"], hold, over)
 
 
@@ -52,6 +52,8 @@ class UnknownMethod(Exception):
 
 
 class Session:
+    program = "bash"  # Runs the commands of the model.
+
     def __init__(self, client, task, text, calls, hold):
         self.client, self.task, self.text, self.calls, self.hold, self.used = client, task, text, calls, hold, 0
 
@@ -84,7 +86,7 @@ class Session:
 
     def act(self, name, args):
         if name == "shell":
-            return shell(self.client, self.task, args, self.hold, self.over)
+            return shell(self.client, self.task, args, self.hold, self.over, self.program)
         if self.client.call("GET", f"/jobs/{args['job']}")["task"] != self.task:
             return "no such job"
         return wait(self.client, args["job"], self.hold, self.over)
