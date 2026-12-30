@@ -61,6 +61,7 @@ class Analysis(unittest.TestCase):
             ("cannot read input or input too large: d{1,2}.aig", "unexpanded pattern"),
             ("cannot read input or input too large: d*.aig", "unexpanded pattern"),
             ("cannot read input or input too large: input.aig", "read"),
+            ("cannot read input or input too large: input[0].aig", "read"),
             ("read input.aag: expected end of line", "format"),
             ("front candidate differs from the reference", "equivalence"),
             ("GPU device unavailable", "device"),
