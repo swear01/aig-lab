@@ -15,7 +15,7 @@ from harness.v4 import pool
 
 def probe(threads):
     """Count the main thread. No clients, brokers or network."""
-    ready = threading.Barrier(threads)
+    ready = threading.Barrier(threads, timeout=60)
     release = threading.Event()
 
     def hold():
@@ -47,8 +47,10 @@ def observe(root, pid):
     paths = [root / h["pool"] for h in pool.read(root / "pool-hosts.json")]
     libc = ctypes.CDLL(None, use_errno=True)
     process = os.pidfd_open(pid)
-    fd = libc.inotify_init1(os.O_CLOEXEC)
+    fd = -1
     try:
+        fd = libc.inotify_init1(os.O_CLOEXEC)
+        # IN_CLOSE_WRITE: ledger appends close the file after each row.
         for path in paths:
             if libc.inotify_add_watch(fd, os.fsencode(path), 0x008) < 0:
                 raise OSError(ctypes.get_errno(), "cannot monitor lane")
@@ -100,9 +102,12 @@ def validate(root, lanes, keys, reviewed):
                     settled[key] += 1
                 else:
                     failures.append(row["task"])
-    if Counter(done.keys()) != settled or sorted(failures) != sorted(reviewed):
+    if Counter(done.keys()) != settled:
+        raise RuntimeError("ledger/disk mismatch")
+    if sorted(failures) != sorted(reviewed):
         raise RuntimeError("review does not match ledger")
     for lane in lanes:
+        lane.old_reviewed = len(pool.rows(lane.old))
         prior = {r["task"] for r in pool.rows(lane.out)}
         for index, (_, name, seed) in enumerate(lane.jobs):
             if (name, seed) not in done:
@@ -113,7 +118,11 @@ def validate(root, lanes, keys, reviewed):
 
 
 def recover(root, review, arena, launch):
-    lock = (root / "handoff.lock").open("a")
+    with (root / "handoff.lock").open("a") as lock:
+        locked_recovery(root, review, arena, launch, lock)
+
+
+def locked_recovery(root, review, arena, launch, lock):
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if Path(f"/proc/{review['pid']}").exists() or (root / "quota.stop").exists():
         raise RuntimeError("pool still present or subscription paused")
@@ -149,7 +158,8 @@ def recover(root, review, arena, launch):
     for lane in lanes:
         lane.record["recovery"] = record
         pool.dump(lane.out / "batch.json", lane.record)
-    (root / "pool.error").rename(root / "pre-recovery.error")
+    if (root / "pool.error").exists():
+        (root / "pool.error").rename(root / "pre-recovery.error")
     pool.schedule(root, lanes, keys, plan, cfg, completed=done)
 
 
@@ -165,11 +175,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     # glibc consumed this at startup. Never export it to any child.
     arenas = os.environ.pop("MALLOC_ARENA_MAX", None)
-    if args.observe:
+    if any(v is not None and v < 1 for v in (args.observe, args.probe)):
+        parser.error("PID and thread count must be positive")
+    if args.observe is not None:
         observe(args.root, args.observe)
     elif not arenas or not arenas.isdecimal() or not int(arenas):
         parser.error("set MALLOC_ARENA_MAX on the dispatcher only")
-    elif args.probe:
+    elif args.probe is not None:
         probe(args.probe)
     else:
         recover(args.root.resolve(), pool.read(args.review), arenas, args.launch)
