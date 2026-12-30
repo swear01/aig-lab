@@ -86,3 +86,27 @@ class Handoff(unittest.TestCase):
             complete(out, 1)
             with self.assertRaises(RuntimeError):
                 pool.route(root, [lane.host], keys)
+
+    def test_drained_only(self):
+        from harness.v4.recover import validate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, out = root / "old", root / "new"
+            old.mkdir()
+            out.mkdir()
+            keys = [("a", 1), ("a", 2)]
+            lane = Mock(host=dict(prefix="old", pool="new"), old=old, out=out, jobs=[],
+                        record=dict(starts=[dict(cases=["a"])]))
+            lane.old_active.return_value = 0
+            lane.fleet.client.call.return_value = {"tasks": 0}
+            folder = old / "a/freehand-1"
+            folder.mkdir(parents=True)
+            (folder / "run.json").write_text("{}")
+            pool.append(old / "runs.jsonl", name="a", seed=1, outcome="complete")
+            pool.append(out / "runs.jsonl", name="a", task="failed", outcome="infrastructure")
+            with self.assertRaises(RuntimeError):
+                validate(root, [lane], keys, [])
+            self.assertEqual(validate(root, [lane], keys, ["failed"]), {keys[0]: "old"})
+            lane.fleet.client.call.return_value = {"tasks": 1}
+            with self.assertRaises(RuntimeError):
+                validate(root, [lane], keys, ["failed"])
