@@ -55,3 +55,21 @@ class Analysis(unittest.TestCase):
         result = paired([(0.5, 0.25)] * 4, {"bootstrap_seed":1, "resamples":100})
         self.assertEqual(result["relative_percent"], -50)
         self.assertEqual(result["ci95"], [-.25, -.25])
+
+    def test_summary_error_only(self):
+        for error, expected in [
+            ("cannot read input or input too large: d{1,2}.aig", "unexpanded pattern"),
+            ("cannot read input or input too large: d*.aig", "unexpanded pattern"),
+            ("cannot read input or input too large: input.aig", "read"),
+            ("read input.aag: expected end of line", "format"),
+            ("front candidate differs from the reference", "equivalence"),
+            ("GPU device unavailable", "device"),
+            ('unexpected "quote"', "other"),
+        ]:
+            summary = json.dumps({"device": "cpu", "error": error})
+            self.assertEqual(failure(summary), expected)
+            # The recorder starts at the error key and may cut off the tail.
+            fragment = '"error":' + json.dumps(error) + ',"device":"cpu","res'
+            self.assertEqual(failure(fragment), expected)
+        self.assertEqual(failure('"error":"incomplete device'), "incomplete summary")
+        self.assertEqual(failure('{"device":"cpu"}'), "no summary")
