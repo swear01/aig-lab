@@ -19,6 +19,9 @@
   "authorization": {
     "date": "2026-12-31",
     "by": "user",
+    "seeds": [
+      101
+    ],
     "scope": "Pilot only: Astra high, subscription only, 57 cases at seed 101. Seeds 102 and 103 are not authorized."
   },
   "comparison": {

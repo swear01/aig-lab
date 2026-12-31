@@ -48,6 +48,19 @@ class Preparation(unittest.TestCase):
                 dispatch.main()
             self.assertEqual((end.exception.code, list(Path(tmp).iterdir())), (2, [path]))
 
+    def test_launch_is_limited_to_the_authorized_seeds(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stderr"):
+            path = Path(tmp) / "plan.json"
+            path.write_text(json.dumps(PLAN | dict(authorization=dict(seeds=[101]))))
+            for extra in ([], ["--seeds", "102"], ["--seeds", "101", "103"]):
+                with patch("sys.argv", ["dispatch", tmp, "--plan", str(path), *extra, "--launch"]), \
+                        self.assertRaises(SystemExit) as end:
+                    dispatch.main()
+                self.assertEqual((end.exception.code, list(Path(tmp).iterdir())), (2, [path]))
+            with patch("sys.argv", ["dispatch", tmp, "--plan", str(path), "--seeds", "101", "--launch"]), \
+                    self.assertRaises(FileNotFoundError):  # past the seed check, no host list
+                dispatch.main()
+
     @unittest.skipUnless(shutil.which("codex") and shutil.which("openssl"), "needs local client and openssl")
     def test_local_fake_only(self):
         case = test_agentq_codex.ClientTests()

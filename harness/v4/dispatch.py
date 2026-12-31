@@ -103,6 +103,8 @@ def main():
         parser.error("--seeds must come from the plan")
     if args.launch and not plan["authorization"]:
         parser.error("this plan is not authorized")
+    if args.launch and not set(seeds) <= set(plan["authorization"].get("seeds", plan["seeds"])):
+        parser.error("these seeds are not authorized")
     hosts = read(root / "hosts.json")
     cases = [name for h in hosts for name in h["cases"]]
     controller = platform.node()
