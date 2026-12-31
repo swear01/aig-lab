@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import shutil
@@ -60,6 +61,41 @@ class Preparation(unittest.TestCase):
             with patch("sys.argv", ["dispatch", tmp, "--plan", str(path), "--seeds", "101", "--launch"]), \
                     self.assertRaises(FileNotFoundError):  # past the seed check, no host list
                 dispatch.main()
+
+    def test_pause_waits_for_the_counters_without_open_tunnels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, events = Path(tmp).resolve(), []
+            (root / "h").mkdir()
+            (root / "pin").write_text("x")
+            for name, data in {"plan.json": PLAN | dict(authorization=dict(seeds=[102, 103])), "digests.json": {}, "h/facts.json": {},
+                               "hosts.json": [dict(host="h", prefix="s0", cases=["a"])]}.items():
+                (root / name).write_text(json.dumps(data))
+            counters = iter([True, False, True, True])  # Start, two reads during the pause, next seed.
+
+            @contextmanager
+            def connect(*_):
+                events.append("open")
+                yield
+                events.append("close")
+
+            def launch(root, host, seed):
+                events.append(seed)
+                if events.count(seed) == 1 and seed == 102:
+                    (root / "quota.stop").touch()
+
+            with patch("sys.argv", ["dispatch", tmp, "--plan", str(root / "plan.json"), "--seeds", "102", "103", "--launch"]), \
+                    patch.object(dispatch, "git", side_effect=lambda *a: "x" if a[0] == "rev-parse" else ""), \
+                    patch.object(dispatch, "derive", return_value=dict(cases={"a": tmp})), patch("builtins.print"), \
+                    patch.object(dispatch, "kit", Mock(case=lambda p: (None, None), digests=lambda f: {})), \
+                    patch.object(dispatch.run, "load"), patch.object(dispatch, "connect", connect), \
+                    patch.object(dispatch, "launch", launch), \
+                    patch.object(dispatch, "check_account", lambda *_: next(counters)), \
+                    patch.object(dispatch, "Event", lambda: Mock(wait=lambda s: events.append("wait"))):
+                (root / "digests.json").write_text(json.dumps({"a": {}}))
+                dispatch.main()
+            self.assertEqual(events, ["open", 102, "close", "wait", "wait", "open", 102, "close", "open", 103, "close"])
+            self.assertTrue((root / "complete-102").exists() and (root / "complete-103").exists())
+            self.assertFalse((root / "quota.stop").exists())
 
     @unittest.skipUnless(shutil.which("codex") and shutil.which("openssl"), "needs local client and openssl")
     def test_local_fake_only(self):

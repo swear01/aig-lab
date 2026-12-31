@@ -112,41 +112,51 @@ def main():
         raise ValueError("unverified checkout")
     if args.launch:
         (root / "-".join(["started", *map(str, args.seeds or [])])).touch(exist_ok=False)
+    for h in hosts:
+        d = root / h["host"]
+        cfg = derive(plan, root, h, plan["authorization"] or {})
+        if len(set(x["prefix"] for x in hosts)) != len(hosts) or sorted(cases) != sorted(cfg["cases"]) or not h["cases"]:
+            raise ValueError("partitions must cover all cases exactly once")
+        hashes = {k: kit.digests(kit.case(Path(v))[1]) for k, v in cfg["cases"].items()}
+        if hashes != read(root / "digests.json"):
+            raise ValueError("task drift")
+        dump(d / "config.json", cfg)
+        run.load(d / "config.json")
+        read(d / "facts.json")
+    if not args.launch:
+        with brokers(root, hosts, controller):
+            print("Model-free checks passed")
+        return
+    for seed in seeds:
+        while True:
+            admit(root, plan)
+            print(time.ctime(), seed, "starting", flush=True)
+            with brokers(root, hosts, controller), ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+                list(pool.map(lambda h: launch(root, h, seed), hosts))
+            if not (root / "quota.stop").exists():
+                break
+        (root / f"complete-{seed}").touch()
+
+
+@contextmanager
+def brokers(root, hosts, controller):
+    """One tunnel per host. A pause can last days, so none stays open during it."""
     with ExitStack() as stack:
         for h in hosts:
-            d = root / h["host"]
-            cfg = derive(plan, root, h, plan["authorization"] or {})
-            if len(set(x["prefix"] for x in hosts)) != len(hosts) or sorted(cases) != sorted(cfg["cases"]) or not h["cases"]:
-                raise ValueError("partitions must cover all cases exactly once")
-            hashes = {k: kit.digests(kit.case(Path(v))[1]) for k, v in cfg["cases"].items()}
-            if hashes != read(root / "digests.json"):
-                raise ValueError("task drift")
-            dump(d / "config.json", cfg)
-            run.load(d / "config.json")
-            read(d / "facts.json")
             stack.enter_context(connect(root, h, controller))
-        if not args.launch:
-            print("Model-free checks passed")
+        yield
+
+
+def admit(root, plan):
+    """Return once the subscription is below the stop. Read the counters again at each interval, whatever the reset time says."""
+    marker = root / "quota.stop"
+    while marker.exists() or not check_account(root, plan):
+        marker.touch()
+        print(time.ctime(), "subscription paused; waiting for next check", flush=True)
+        Event().wait(plan["quota_retry_seconds"])
+        if check_account(root, plan):
+            marker.unlink()
             return
-        with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
-            for seed in seeds:
-                marker = root / "quota.stop"
-                while True:
-                    if marker.exists():
-                        while True:
-                            print(time.ctime(), "subscription paused; waiting for next check", flush=True)
-                            Event().wait(plan["quota_retry_seconds"])
-                            if check_account(root, plan):
-                                marker.unlink()
-                                break
-                    elif not check_account(root, plan):
-                        marker.touch()
-                        continue
-                    print(time.ctime(), seed, "starting", flush=True)
-                    list(pool.map(lambda h: launch(root, h, seed), hosts))
-                    if not marker.exists():
-                        break
-                (root / f"complete-{seed}").touch()
 
 
 def check_account(root, plan):

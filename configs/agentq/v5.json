@@ -17,12 +17,13 @@
   "quota_timeout_seconds": 90,
   "trace_limit": 16777216,
   "authorization": {
-    "date": "2026-12-31",
+    "date": "2027-01-01",
     "by": "user",
     "seeds": [
-      101
+      102,
+      103
     ],
-    "scope": "Pilot only: Astra high, subscription only, 57 cases at seed 101. Seeds 102 and 103 are not authorized."
+    "scope": "The rest after the pilot (seed 101, 2026-12-31, done): Astra high, subscription only, 57 cases at seeds 102 and 103, 114 runs."
   },
   "comparison": {
     "depth": 64,
