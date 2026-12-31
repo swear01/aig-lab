@@ -16,7 +16,14 @@
   "quota_retry_seconds": 1800,
   "quota_timeout_seconds": 90,
   "trace_limit": 16777216,
-  "authorization": null,
+  "authorization": {
+    "date": "2026-12-31",
+    "by": "user",
+    "seeds": [
+      101
+    ],
+    "scope": "Pilot only: Astra high, subscription only, 57 cases at seed 101. Seeds 102 and 103 are not authorized."
+  },
   "comparison": {
     "depth": 64,
     "cap": 2,
