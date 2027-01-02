@@ -56,7 +56,7 @@ Private run outputs live under `/var/tmp/aig-lab/<batch>/`, never in git.
   - `affine`（`harness/affine.py`）：輸出沿某些輸入方向只會固定翻轉時，先用 XOR 換座標，再對剩下的非線性部分找仿射子空間的覆蓋。
   - `symmetry`（`harness/symmetry.py`）：輸入旋轉時輸出跟著旋轉的函數，只用一部分輸入選代表、轉過去查較小的表，再轉回來。
   - `flat`（`harness/flat.py`）：挑幾個輸入當選擇訊號，其餘輸入分成兩組，每個輸出寫成兩組條件相乘後的總和，全部同時算好，所以很淺但 AND 較多。`tries`、`joint_tries` 為 0 就關閉。
-  - `overlay`（`harness/overlay.py`）：把同一題的所有起點疊在一起，每個深度挑最省的組合，不急的輸出就用較小的電路。`passes` 為 0 就關閉。兩者都只在 `function-long.json` 開啟。在 56 題新題上，7,200 CPU 秒的平均成績變好，主要是因為能到更淺的深度；原本就到得了的深度，AND 平均反而較多。
+  - `overlay`（`harness/overlay.py`）：把同一題的所有起點疊在一起，每個深度挑最省的組合，不急的輸出就用較小的電路。`passes` 為 0 就關閉。兩者都只在 `function-long.json` 開啟。在 56 題新題上，7,200 CPU 秒的平均成績變好，主要是因為能到更淺的深度；原本就到得了的深度，AND 平均反而較多。超過 16 個輸入（`inputs`）就不用，因為 18 個輸入已經要 23 GB 記憶體。
 - `triggers.json` 記錄每題有哪些選擇建出過圖，包括後來被 `margin` 去掉的。
 - 建圖時另有幾個恆等式：選擇訊號相同的多工器合併，兩個互補的移位因此變成一個旋轉；選擇訊號是 p ⊕ q 且其中一邊是 p 或 q 時改成多數閘；連續兩次交換合併成一次。
 - `margin` 去掉太差的起點：AND 數比同深度或更淺的最小圖多出這個比例以上就不留。搜尋平均抽取起點，留太多會稀釋好的起點。

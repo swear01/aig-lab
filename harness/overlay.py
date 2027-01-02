@@ -7,8 +7,9 @@ output that is not critical takes a small cone from one graph while a critical o
 
 import math
 
-# passes that estimate how often a node is shared (0 builds nothing), most levels above the least depth
-SETTINGS = {"passes", "levels"}
+# most inputs (every node keeps a table of 2^inputs bits), passes that estimate how often a node is shared (0 builds
+# nothing), most levels above the least depth
+SETTINGS = {"inputs", "passes", "levels"}
 
 
 def _lay(graphs, inputs):
@@ -81,7 +82,7 @@ def _pick(ways, prices, roots, depth):
 
 def starts(graphs, inputs, config, builder):
     """Yield (graph, its depth limit) from the least depth up. Every graph is (nodes in order, gates, outputs)."""
-    if not config["passes"] or len(graphs) < 2:
+    if inputs > config["inputs"] or not config["passes"] or len(graphs) < 2:
         return
     ways, outputs = _lay(graphs, inputs)
     roots = sorted({o >> 1 for o in outputs} & ways.keys())

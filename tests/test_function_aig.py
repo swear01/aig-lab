@@ -13,7 +13,7 @@ CONFIG = json.loads((ROOT / "configs/baseline/function.json").read_text())
 CHOICES = fa.STYLES | {"quotient_bits": (1, 2, 3, "1-2", "2-1"), "root_bits": (1, 2, 4, 8, "2-1", "1-3")}
 BASE = {name: choices[0] for name, choices in CHOICES.items()}
 KEEP_ALL = {"margin": 1000, "affine": {"rank": 0, "tries": 0}, "symmetry": {"cells": 0, "shared_cells": 0},
-            "flat": {"selects": 0, "tries": 0, "joint_tries": 0}, "overlay": {"passes": 0, "levels": 0},
+            "flat": {"inputs": 16, "selects": 0, "tries": 0, "joint_tries": 0}, "overlay": {"inputs": 16, "passes": 0, "levels": 0},
             "partition": {"tries": 0, "splits": 0, "cells": 0, "share": 1, "powers": [], "size": 0}}
 
 # name: (fields, outputs, source)
@@ -217,12 +217,14 @@ class FunctionAigTest(unittest.TestCase):
         source = "def f(a, b): return a // (b + 3) | a % (b + 3) << 7"
         fields, outputs = [7, 3], 11
         plain = KEEP_ALL | {key: [value] for key, value in BASE.items()}
-        flat = {"selects": 5, "tries": 60, "joint_tries": 30}
+        flat = {"inputs": 16, "selects": 5, "tries": 60, "joint_tries": 30}
         with tempfile.TemporaryDirectory() as directory:
             case, truth = self.write(directory, fields, outputs, source), rows(fields, outputs, source)
             old = fa.compile_case(case, truth, plain, Path(directory) / "old")
             new = fa.compile_case(case, truth, plain | {"flat": flat}, Path(directory) / "new")
-            both = fa.compile_case(case, truth, plain | {"flat": flat, "overlay": {"passes": 2, "levels": 30}}, Path(directory) / "both")
+            both = fa.compile_case(case, truth, plain | {"flat": flat, "overlay": {"inputs": 16, "passes": 2, "levels": 30}}, Path(directory) / "both")
+            few = {"flat": flat | {"inputs": 9}, "overlay": {"inputs": 9, "passes": 2, "levels": 30}}
+            self.assertEqual(fa.compile_case(case, truth, plain | few, Path(directory) / "few"), old)
         shared = [style["selects"] for r in new for style in r["styles"] if len(style.get("selects", ())) == 3]
         self.assertEqual([sorted(s) for s in shared], [[7, 8, 9]])
         def depth(records, truth):
@@ -238,7 +240,7 @@ class FunctionAigTest(unittest.TestCase):
     def test_flat_covers_every_function_of_four_inputs(self):
         for source in ("def f(a): return a * a & 7", "def f(a): return 0", "def f(a): return 7", "def f(a): return a >> 1"):
             values = python_values([4], source)
-            for b, _ in flat.starts(values, 4, 3, {"selects": 3, "tries": 9, "joint_tries": 9}, lambda: fa.Builder(4)):
+            for b, _ in flat.starts(values, 4, 3, {"inputs": 4, "selects": 3, "tries": 9, "joint_tries": 9}, lambda: fa.Builder(4)):
                 got = [sum((b.table(o) >> x & 1) << k for k, o in enumerate(b.outputs)) for x in range(16)]
                 self.assertEqual(got, values)
 

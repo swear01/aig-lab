@@ -10,8 +10,9 @@ of their OR. Nothing here knows the function: a small divisor or an exponent is 
 import random
 from collections import Counter
 
-# most select inputs, tries for the split of one output and of all outputs together (0 tries build nothing)
-SETTINGS = {"selects", "tries", "joint_tries"}
+# most inputs of the function (more would need many gigabytes), most select inputs, tries for the split of one
+# output and of all outputs together (0 tries build nothing)
+SETTINGS = {"inputs", "selects", "tries", "joint_tries"}
 STARTS, STALL = 3, 30  # searches of one split, and moves without a gain that end one
 
 
@@ -184,7 +185,7 @@ class Synthesis:
 def starts(values, inputs, outputs, config, builder):
     """Yield one graph with an own split for every output, then one for each number of select inputs with a split
     that all outputs share, which is deeper and smaller."""
-    if inputs < 4:
+    if not 4 <= inputs <= config["inputs"]:
         return
     tables = [Table(int("".join(str(v >> bit & 1) for v in reversed(values)), 2), inputs) for bit in range(outputs)]
     rng, counts = random.Random(0), range(min(config["selects"], inputs - 4) + 1)
